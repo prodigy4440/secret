@@ -4,7 +4,9 @@ cd "$(dirname "$0")"
 terminal_test="$PWD/Integration/terminal.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+echo "Building fixture executable"
 swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project}.swift -o "$work/secret"
+echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"
 [ "$(secret list fixture/dev)" = fixture/dev ]
@@ -13,7 +15,9 @@ secret run --env SAMPLE=fixture/dev -- /bin/sh -c 'test "$SAMPLE" = fixture-valu
 secret init dev --env SAMPLE=fixture/dev
 if secret init 2>error; then exit 1; fi
 if secret add fixture/new </dev/null 2>error; then exit 1; fi
+echo "Checking pseudo-terminal interaction"
 python3 "$terminal_test"
+echo "Checking profiles and broker denial"
 secret run dev -- /bin/sh -c 'test "$SAMPLE" = fixture-value'
 if secret run --env SAMPLE=fixture/broker -- /usr/bin/true 2>error; then exit 1; fi
 grep -q 'Broker-only entry' error
@@ -33,12 +37,14 @@ secret exists ../invalid > result 2>error && exit 1 || [ "$?" = 1 ]
 printf 'BAD="fixture/broker"\nKEY="fixture/missing"\n' >> .secret.toml
 secret validate dev --json > result && exit 1 || [ "$?" = 2 ]
 grep -Fxq '{"brokerOnly":["fixture/broker"],"missing":["fixture/missing"]}' result
+echo "Checking diagnostics and generation"
 secret doctor --json > result
 grep -q '"keychain":true' result
 [ "$(secret generate fixture/new)" = 'Saved fixture/new' ]
 if secret generate fixture/dev > result 2>error; then exit 1; fi
 secret edit fixture/dev --description demo
 [ "$(secret run --env SAMPLE=fixture/dev -- /bin/echo --json)" = '--json' ]
+echo "Checking agent discovery"
 secret agents list --json > agents.json
 grep -q '"name":"orca","skill":"hosted"' agents.json
 if secret setup </dev/null > result 2>error; then exit 1; fi

@@ -18,6 +18,7 @@ jobs:
           persist-credentials: false
       - run: ./check.sh
       - run: ./integration.sh
+        timeout-minutes: 4
       - run: ./package.sh
       - uses: actions/upload-artifact@v4
         with:

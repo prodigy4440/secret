@@ -8,6 +8,7 @@ import time
 
 
 def exercise(args, steps, expected):
+    print("Terminal check", args[0], flush=True)
     pid, fd = pty.fork()
     if pid == 0:
         os.execv("./secret", ["secret", *args])
