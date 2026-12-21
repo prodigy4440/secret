@@ -44,9 +44,10 @@ struct Store {
     }
     guard try names().contains(name) else { throw Failure("Unknown fixture") }
     if name == "fixture/broker" {
+      let rotated = FileManager.default.fileExists(atPath: "fixture-rotated")
       let changed = FileManager.default.fileExists(atPath: "fixture-url-changed")
       let url = changed ? "https://changed.invalid" : "https://example.invalid"
-      return [kSecAttrGeneric as String: Data(url.utf8), kSecAttrModificationDate as String: Date(timeIntervalSince1970:0)]
+      return [kSecAttrGeneric as String: Data(url.utf8), kSecAttrModificationDate as String: Date(timeIntervalSince1970: rotated ? 1 : 0)]
     }
     return [:]
   }

@@ -58,6 +58,8 @@ func rejectToken(_ token: String, body: Data) throws -> Any {
   let secret = Data(token.utf8)
   guard body.range(of: secret) == nil else { throw Failure("Response contains credential") }
   let json = try JSONSerialization.jsonObject(with: body)
+  // Writing an infinite number raises an exception Swift cannot catch.
+  guard JSONSerialization.isValidJSONObject(json) else { throw Failure("Unsupported number") }
   let output = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
   // Decoded text also catches spellings such as "\/" that the encoded forms hide.
   guard output.range(of: secret) == nil, !mentions(token, in: json) else {

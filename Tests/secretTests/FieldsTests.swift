@@ -50,6 +50,27 @@ final class FieldsTests: XCTestCase {
     XCTAssertEqual(result.unavailable, names)
   }
 
+  func testHiddenTextCannotPassTheLimit() throws {
+    let accents = "a" + String(repeating: "\u{301}", count: 256)
+    XCTAssertEqual(accents.count, 1)
+    for text in [accents, "ok\u{E0101}", "ok\u{200B}", "ok\u{E0041}", "ok\u{3164}"] {
+      XCTAssertEqual(try FieldList("x").select(from: ["x": text]).unavailable, ["x"])
+    }
+  }
+
+  func testDecimalsPrintAsWritten() throws {
+    let body = #"{"a":19.99,"b":0.1,"c":-1.1,"d":9007199254740993,"e":true,"f":1e300,"g":1e-200}"#
+    let result = try FieldList("a,b,c,d,e,f,g").select(from: json(body))
+    let output = String(
+      decoding: try JSONSerialization.data(withJSONObject: result.fields, options: .sortedKeys),
+      as: UTF8.self)
+    XCTAssertTrue(
+      output.hasPrefix(#"{"a":19.99,"b":0.1,"c":-1.1,"d":9007199254740993,"e":true,"#), output)
+    let again = try json(output) as! [String: Any]
+    XCTAssertEqual(again["f"] as? Double, 1e300)
+    XCTAssertEqual(again["g"] as? Double, 1e-200)
+  }
+
   func testLongestTextAndTopLevelArray() throws {
     let longest = String(repeating: "é", count: 256)
     let fields = try FieldList("x")

@@ -58,6 +58,12 @@ final class BrokerTests: XCTestCase {
     XCTAssertThrowsError(try rejectToken("12345", body: Data(#"{"x":12345}"#.utf8)))
   }
 
+  func testOverflowingNumbersRefusedWithoutCrashing() {
+    for number in ["-1e400", "1e400"] {
+      XCTAssertThrowsError(try rejectToken("token", body: Data(#"{"x":\#(number)}"#.utf8)))
+    }
+  }
+
   func testSafeResponseIsDecoded() throws {
     let json = try rejectToken("ab/cd", body: Data(#"{"x":"ab-cd"}"#.utf8))
     XCTAssertEqual(json as? [String: String], ["x": "ab-cd"])

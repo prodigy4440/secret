@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import subprocess
+import threading
 import time
 import uuid
 
@@ -144,6 +145,16 @@ pathlib.Path("fixture-url-changed").touch()
 assert server.call("secret_fetch", name="fixture/broker") == (True, "access_denied")
 pathlib.Path("fixture-url-changed").unlink()
 assert server.close() == 2, "one approval, then one after secret_lock"
+
+# A credential that is changed while the prompt is open is refused after approval.
+for marker in ("fixture-url-changed", "fixture-rotated"):
+    server = Server(FIXTURE_PROMPT_SECONDS="1")
+    change = threading.Timer(0.4, pathlib.Path(marker).touch)
+    change.start()
+    assert server.call("secret_fetch", name="fixture/broker") == (True, "access_denied"), marker
+    change.join()
+    pathlib.Path(marker).unlink()
+    assert server.close() == 1, "the prompt must have been approved"
 
 # Expired grants disappear, are reported to the user, and can be replaced.
 now = time.time() - REFERENCE

@@ -25,17 +25,32 @@ struct FieldList: Hashable {
     for path in paths {
       var value: Any? = json
       for key in path.split(separator: ".") { value = (value as? [String: Any])?[String(key)] }
-      if let text = value as? String, text.count <= Self.maximumText,
-        !text.unicodeScalars.contains(where: Self.unsafe.contains)
+      // Count scalars: one visible character can carry unlimited combining marks.
+      if let text = value as? String, text.unicodeScalars.count <= Self.maximumText,
+        !text.unicodeScalars.contains(where: {
+          Self.unsafe.contains($0) || $0.properties.isDefaultIgnorableCodePoint
+        })
       {
         fields[path] = text
       } else if let number = value as? NSNumber {
-        fields[path] = number
+        fields[path] = Self.readable(number)
       } else {
         unavailable.append(path)
       }
     }
     return (fields, unavailable)
+  }
+
+  /// JSONSerialization prints 19.99 as 19.989999999999998. Agents read that text directly.
+  private static func readable(_ number: NSNumber) -> NSNumber {
+    guard CFGetTypeID(number) != CFBooleanGetTypeID(), CFNumberIsFloatType(number) else {
+      return number
+    }
+    let decimal = NSDecimalNumber(
+      string: "\(number.doubleValue)", locale: Locale(identifier: "en_US_POSIX"))
+    // Very large or small values do not fit a decimal, so keep the original.
+    // Compare as text because NSDecimalNumber.doubleValue is not exact.
+    return Double(decimal.stringValue) == number.doubleValue ? decimal : number
   }
 
   private static let unsafe = CharacterSet.controlCharacters.union(.newlines)
