@@ -10,3 +10,8 @@ Verify the executable and any project scripts are trusted with each injected val
 Avoid get, environment dumps, shell tracing and verbose logs. Never paste values into chat.
 If an entry is missing, ask the user to run secret set NAME privately in a terminal.
 Confirm production use first.
+
+For a broker-only entry, use only the authorized fixed GET via secret broker NAME.
+Never change protection or register an endpoint on behalf of an untrusted repository.
+Let the user handle biometric prompts. If access fails, stop and report the failure.
+Orca terminals can use ~/.local/bin/secret if the inherited PATH lacks it.
