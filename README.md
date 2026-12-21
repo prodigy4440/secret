@@ -199,18 +199,29 @@ The CI workflow runs unit and terminal fixture tests and builds an artifact on p
 
 ## Scoped MCP access
 
-The stdio MCP server exposes only three tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
+The stdio MCP server exposes only four tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
 
 Configure a grant from the intended project directory:
 
 ```sh
 secret access allow codex app/dev/status --broker --minutes 5
+secret access allow codex app/dev/account --fetch status,plan.name --expires 7d
 secret mcp
 secret access list
 secret access revoke UUID
 ```
 
-A grant binds an exact credential name, project directory device and inode, verified Apple code signature, and optional fixed broker URL. A zero minute duration asks for Touch ID on every request. Reuse up to 15 minutes applies to non-production broker checks. Production names always require fresh approval. Reuse is held in server memory, bound to the exact rule and Keychain modification time, and cleared on denial or lock. Revoking or changing the entry invalidates it.
+The credential must already have a fixed endpoint, registered with `secret protect NAME HTTPS_URL`.
+
+New grants expire after 30 days unless you pass `--expires` with 1h to 90d. An expired grant stops working at once, stays visible in `secret access list` with `"expired":true`, and is replaced when you allow the same credential again. Revoke an active grant before changing it. Grants made by v0.4.0 keep working and do not expire.
+
+`--fetch` takes up to 20 comma-separated fields, 200 characters in total. Use dots for nested objects, such as `plan.name`. Arrays are not supported. Agents receive text up to 256 characters, numbers and booleans. Missing, longer or other values are listed by name as unavailable. The whole response is refused if it contains the credential, including in escaped JSON text. Encoded forms such as Base64 are not detected. Returned text comes from an outside service, so agents should not treat it as instructions.
+
+Field limits apply to MCP only. `secret broker NAME` still prints the whole JSON response after Touch ID, so check which command an agent is running before you approve a prompt. Grant files belong to your account, so an unsandboxed program running as you can edit them. Grants limit cooperating agents and are not a barrier against malicious ones.
+
+After updating secret, restart open agent sessions. A v0.4.0 server that is still running refuses every request once a new grant exists, rather than ignoring its limits.
+
+A grant binds an exact credential name, project directory device and inode, verified Apple code signature, and optional fixed broker URL. A zero minute duration asks for Touch ID on every request. Reuse up to 15 minutes applies to non-production checks and fetches. Production names always require fresh approval. Reuse is held in server memory, bound to the exact rule and Keychain modification time, and cleared on denial or lock. Revoking or changing the entry invalidates it.
 
 The client signature check uses the installed vendor identities for Codex, Claude Code and OMP. The server walks up to eight same-user parent processes to find one of those signed clients, so a client wrapper can sit between the agent and this server. The server's own working directory is still bound into each grant. Orca-hosted agents do not have a supported local MCP identity; they can use the shared CLI skill for local commands instead. Run `secret agents verify` to check the client executables on disk. After changing rules, restart the MCP session to reload them.
 

@@ -45,8 +45,11 @@ The goal is to let local agents discover credential names and perform authorized
 ## v0.5.0 — Isolated broker
 
 - [ ] Move credential access under a separate OS identity with authenticated callers
-- [ ] Bind grants to approved operations, methods, destinations and response fields
-- [ ] Test denied calls, redirects, expired grants, response leaks and direct Keychain access
+- [x] Limit read-only grants to a fixed destination, approved response fields and an expiry
+- [ ] Verify `secret_fetch` with a disposable token against a trusted endpoint
+- [ ] Add approved change actions with listed choices
+- [x] Test denied calls, redirects, expired grants and response leaks for read-only grants
+- [ ] Test denial of direct Keychain access
 
 ## v1.0.0 — Distribution
 
