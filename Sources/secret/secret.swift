@@ -168,7 +168,12 @@ struct CLI {
     case ("broker", 2):
       let url = try endpoint(store.authorize(name, "broker"))
       let token = try store.read(name)
-      do { try await Broker().fetch(url, token: token) } catch {
+      do {
+        let reply = try await Broker().fetch(url, token: token)
+        let output = try JSONSerialization.data(
+          withJSONObject: reply.json ?? [:], options: [.sortedKeys])
+        FileHandle.standardOutput.write(output + Data([10]))
+      } catch {
         throw Failure("Broker request failed or response rejected")
       }
     case ("rename", 3):
