@@ -47,7 +47,7 @@ Use `secret run dev -- ./my-app`. Review mappings before use. Store references o
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -debug-info-format none
 ```
 
-The unit tests cover mapping validation. Run ./smoke.sh from a logged-in macOS terminal with Keychain access for a disposable integration test. The script attempts cleanup on exit.
+The unit tests cover mapping validation. Run ./smoke.sh from a logged-in macOS terminal with Keychain access for a disposable integration test. The script generates a temporary value, compares a direct read with the injected value without displaying either, and verifies deletion. No typing is required.
 
 ## Local workflows
 
