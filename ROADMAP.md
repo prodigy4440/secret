@@ -30,13 +30,17 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Add authenticated removal for explicit login Keychain rules and recovery guidance
 - [ ] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
 - [x] Record access outcomes and test that logs omit credentials and command arguments
-- [ ] Define per-agent and per-workspace permissions, verified identities and expiring grants
+- [x] Define per-agent and per-workspace grants, signed client identities and timed broker approval reuse
 
 ## v0.4.0 — Agent integrations
 
 - [x] Detect installed agents, configure selected integrations and report actionable failures
-- [ ] Test discovery and injection in fresh Claude Code, Codex, OMP and Orca sessions
-- [ ] Provide MCP tools for metadata and approved actions with stable error codes and no raw credential retrieval
+- [x] Verify Codex MCP discovery and workspace-scoped metadata grants in a live session
+- [x] Verify CLI environment injection with a disposable credential in fresh Codex, Claude Code and OMP sessions without printing its value. Codex requires the opt-in sandbox profile described in the README.
+- [x] Verify fresh-session MCP metadata calls in Codex and Claude Code
+- [x] Verify shared skill use in Orca-hosted Claude Code and OMP sessions
+- [ ] Verify a successful `secret_check` with a disposable token against a trusted endpoint
+- [x] Provide stdio MCP metadata, fixed-endpoint status check and approval lock tools
 
 ## v0.5.0 — Isolated broker
 

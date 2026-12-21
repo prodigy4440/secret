@@ -10,23 +10,31 @@ struct Store {
   let native: Bool
   let audit = Audit()
   init(native: Bool = false) { self.native = native }
+  func agent(_ pid:pid_t) throws -> Client { .codex }
+  func checkEndpoint(_ url:URL,name:String) async throws {
+    guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else { throw Denied("Bad target") }
+  }
   func confirm(_ reason: String) throws {
     guard
-      reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
+      reason.hasPrefix("Allow ") || reason.hasPrefix("GET https://example.invalid ") || reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
     else {
       throw Denied("Simulated biometric cancellation")
     }
     FileHandle.standardError.write(Data("Fixture confirmation requested\n".utf8))
   }
   func checkBackend() throws { if native { throw Failure("Native unavailable in fixture") } }
-  func names() throws -> [String] { ["fixture/dev", "fixture/broker"] }
+  func names() throws -> [String] {
+    let entries = ["fixture/dev", "fixture/broker"]
+    return ProcessInfo.processInfo.environment["FIXTURE_MISSING_DEV"] == "1"
+      ? entries.filter { $0 != "fixture/dev" } : entries
+  }
   func attributes(_ name: String) throws -> [String: Any] {
     if ["fixture/locked", "fixture/cancel", "fixture/prod/key"].contains(name) {
       return [kSecAttrGeneric as String: Data("touch".utf8)]
     }
     guard try names().contains(name) else { throw Failure("Unknown fixture") }
     if name == "fixture/broker" {
-      return [kSecAttrGeneric as String: Data("https://example.invalid".utf8)]
+      return [kSecAttrGeneric as String: Data("https://example.invalid".utf8), kSecAttrModificationDate as String: Date(timeIntervalSince1970:0)]
     }
     return [:]
   }

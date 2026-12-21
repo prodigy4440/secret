@@ -2,11 +2,15 @@ import Foundation
 import Security
 
 let usage = """
+  secret mcp                            Run the local stdio server
+  secret access list | revoke UUID      Manage MCP workspace rules
+  secret access allow AGENT NAME [--broker [--minutes 0..15]]
   secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)
   secret unprotect NAME --yes            Remove explicit Touch ID after approval
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
   secret add [NAME]                     Create a new credential interactively
   secret setup                          Choose detected agent skills interactively
+  secret agents verify                  Verify installed MCP client signatures
   secret agents list [--json]           Check PATH and skill files
   secret agents install [AGENT...]      Link selected or detected skills
   secret doctor | version               Optional trailing --json
@@ -20,7 +24,7 @@ let usage = """
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
-  secret history                         Show access attempts
+  secret history [--agent AGENT]         Show access attempts and results
   secret completions zsh|bash|fish
   secret list [PREFIX] [--json]   List names
   secret search TEXT [--json]     Find names
@@ -116,6 +120,8 @@ struct CLI {
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
+    case ("mcp",1) where !store.native: try await MCPServer(store:store).serve()
+    case ("access",_) where !store.native: try AccessFile().manage(Array(args.dropFirst()),store:store)
     case ("init", _):
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))
     case ("add", 1...2):
@@ -132,6 +138,15 @@ struct CLI {
       _ = try store.authorize(name, "edit")
       try store.update(name, [kSecAttrComment as String: args[3]])
     case ("completions", 2): print(try completions(name))
+    case ("history",3) where name == "--agent":
+      guard let agent = Client(rawValue:args[2]) else { throw Failure(usage) }
+      let lines = String(decoding:try Audit.history(),as:UTF8.self).split(separator:"\n")
+      for line in lines {
+        let fields = line.split(separator:" ")
+        guard fields.count >= 3 else { continue }
+        let components = fields[1].split(separator:"/")
+        if components.count >= 2 && ["mcp","allow","revoke"].contains(components[0]) && components[1] == agent.rawValue { print(line) }
+      }
     case ("history", 1):
       FileHandle.standardOutput.write(try Audit.history())
     case ("info", 2):

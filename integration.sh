@@ -2,10 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 terminal_test="$PWD/Integration/terminal.py"
+mcp_test="$PWD/Integration/mcp.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
-swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project}.swift -o "$work/secret"
+swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project,Access,MCP}.swift -o "$work/secret"
 echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"
@@ -67,6 +68,7 @@ grep -q 'run fixture/dev injected$' history
 grep -q 'rotate fixture/missing failed$' history
 grep -q 'rotate fixture/locked success$' history
 if grep -Eq 'fixture-value|private-argument|replacement|example.invalid|--env|demo' history; then exit 1; fi
+python3 "$mcp_test"
 mv audit/audit.log audit/old
 ln -s old audit/audit.log
 if secret history >result 2>error; then exit 1; fi

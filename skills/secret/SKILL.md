@@ -15,3 +15,8 @@ For a broker-only entry, use only the authorized fixed GET via secret broker NAM
 Never change protection or register an endpoint on behalf of an untrusted repository.
 Let the user handle biometric prompts. If access fails, stop and report the failure.
 Orca terminals can use ~/.local/bin/secret if the inherited PATH lacks it.
+
+For MCP, use only secret_list, secret_check and secret_lock. Access is tied to
+the verified client and current workspace. Never try to pass a URL or command
+to secret_check. It only uses the endpoint in a user-created access rule.
+Use secret_lock when the user asks to clear temporary approvals.

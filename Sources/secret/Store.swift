@@ -14,6 +14,12 @@ struct Store {
 
   func confirm(_ reason: String) throws { try authenticate(reason) }
 
+  func agent(_ pid:pid_t) throws -> Client { try Client.identify(pid) }
+
+  func checkEndpoint(_ url:URL,name:String) async throws {
+    try await Broker().fetch(url,token:read(name),statusOnly:true)
+  }
+
   func checkBackend() throws {
     guard native else { return }
     guard let task = SecTaskCreateFromSelf(nil),
