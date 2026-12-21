@@ -41,7 +41,7 @@ with subprocess.Popen(["./secret", "mcp"], stdin=subprocess.PIPE, stdout=subproc
     assert send("initialize", {"protocolVersion": "2025-11-25"})["result"]["protocolVersion"] == "2025-11-25"
     send("notifications/initialized", notify=True)
     names = {t["name"] for t in send("tools/list")["result"]["tools"]}
-    assert names == {"secret_list", "secret_lock", "secret_check", "secret_fetch"}
+    assert names == {"secret_list", "secret_lock", "secret_check", "secret_fetch", "secret_act"}
     assert call("get")["isError"]
     assert call("secret_list", agent="claude")["isError"]
     listed = json.loads(call("secret_list")["content"][0]["text"])

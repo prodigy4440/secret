@@ -183,6 +183,16 @@ struct Action: Hashable {
   }
 }
 
+extension Action.Value: Encodable {
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .text(let text): try container.encode(text)
+    case .number(let number): try container.encode(number)
+    }
+  }
+}
+
 // Stored as its definition, so loading a grant repeats every check above.
 extension Action: Codable {
   init(from decoder: Decoder) throws {

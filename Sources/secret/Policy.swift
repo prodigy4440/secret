@@ -11,7 +11,10 @@ struct Denied: Error, CustomStringConvertible {
   init(_ message: String) { description = message }
 }
 
-func authenticate(_ reason: String) throws {
+/// A cancelled request closes the prompt without approving it.
+func authenticate(
+  _ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil
+) throws {
   let context = LAContext()
   context.localizedFallbackTitle = ""
   var error: NSError?
@@ -26,7 +29,13 @@ func authenticate(_ reason: String) throws {
     result.ok = ok
     done.signal()
   }
-  guard done.wait(timeout: .now() + 60) == .success, result.ok else {
+  cancellation?.onCancel {
+    context.invalidate()
+    done.signal()
+  }
+  guard done.wait(timeout: .now() + seconds) == .success, result.ok,
+    cancellation?.isCancelled != true
+  else {
     context.invalidate()
     throw Denied("Authentication failed")
   }
