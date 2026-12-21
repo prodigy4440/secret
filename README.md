@@ -172,3 +172,22 @@ See [the roadmap](ROADMAP.md) for milestones and outstanding live checks.
 Run `./check.sh`, `./integration.sh` and `./package.sh` on macOS with full Xcode. The last step creates a universal archive and SHA-256 file in dist. The binary has a local ad hoc signature. See [release notes](RELEASE.md) for installation and limitations.
 
 The CI workflow runs unit and terminal fixture tests and builds an artifact on pull requests and branch pushes. The release workflow runs on a VERSION change on main or by manual dispatch on main. Update VERSION, the CLI version and RELEASE.md together. Publication uses the tested archive and creates a matching GitHub tag. Never run the live smoke test against a personal Keychain in CI.
+
+## Scoped MCP access
+
+The stdio MCP server exposes only three tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
+
+Configure a grant from the intended project directory:
+
+```sh
+secret access allow codex app/dev/status --broker --minutes 5
+secret mcp
+secret access list
+secret access revoke UUID
+```
+
+A grant binds an exact credential name, project directory device and inode, verified Apple code signature, and optional fixed broker URL. A zero minute duration asks for Touch ID on every request. Reuse up to 15 minutes applies to non-production broker checks. Production names always require fresh approval. Reuse is held in server memory, bound to the exact rule and Keychain modification time, and cleared on denial or lock. Revoking or changing the entry invalidates it.
+
+The client signature check uses the installed vendor identities for Codex, Claude Code and OMP. The server walks up to eight same-user parent processes to find one of those signed clients, so a client wrapper can sit between the agent and this server. The server's own working directory is still bound into each grant. Orca-hosted agents do not have a supported local MCP identity; they can use the shared CLI skill for local commands instead. Run `secret agents verify` to check the client executables on disk. After changing rules, restart the MCP session to reload them.
+
+Add `secret mcp` as a stdio server in the client. For Codex use `codex mcp add secret -- secret mcp`. For Claude Code use `claude mcp add secret -- secret mcp`. Other clients can launch the same command from their project-scoped MCP settings. MCP grants do not grant access to `secret get` or shell commands. Restrict MCP setup to trusted project directories.

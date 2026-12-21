@@ -18,7 +18,7 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     completionHandler(nil)
   }
 
-  func fetch(_ url: URL, token: String) async throws {
+  func fetch(_ url: URL, token: String, statusOnly: Bool = false) async throws {
     try validateBearer(token)
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
@@ -33,6 +33,7 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
       throw Failure("Request rejected")
     }
+    if statusOnly { return }
     var body = Data()
     for try await byte in bytes {
       guard body.count < 1_048_576 else { throw Failure("Response exceeds 1 MiB") }
