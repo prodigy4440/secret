@@ -16,7 +16,8 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Diagnose Keychain metadata access, biometric availability and agent skill installation
 - [x] Support machine-readable discovery, existence checks, profile validation and version output
 - [x] Generate passwords directly into Keychain and edit descriptions without reading values
-- [ ] Add setup wizard, project initialization, guided add, fuzzy picker and argument completion
+- [x] Add an interactive agent setup wizard
+- [ ] Add project initialization, guided add, fuzzy picker and argument completion
 - [ ] Add encrypted backup and recovery with a tested restore procedure
 
 ## v0.3.0 — Credential protection
@@ -28,7 +29,7 @@ The goal is to let local agents discover credential names and perform authorized
 
 ## v0.4.0 — Agent integrations
 
-- [ ] Detect installed agents, configure selected integrations and report actionable failures
+- [x] Detect installed agents, configure selected integrations and report actionable failures
 - [ ] Test discovery and injection in fresh Claude Code, Codex, OMP and Orca sessions
 - [ ] Provide MCP tools for metadata and approved actions with stable error codes and no raw credential retrieval
 

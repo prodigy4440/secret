@@ -24,12 +24,10 @@ struct Diagnostics: Encodable {
   init(store: Store) {
     keychain = (try? store.names()) != nil
     biometrics = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-    let fm = FileManager.default
-    let home = fm.homeDirectoryForCurrentUser
-    let roots = ["claude": ".claude", "codex": ".agents", "omp": ".omp/agent"]
-    skills = roots.mapValues {
-      fm.isReadableFile(atPath: home.appendingPathComponent($0 + "/skills/secret/SKILL.md").path)
-    }
+    skills = Dictionary(
+      uniqueKeysWithValues: Agents().status().filter { $0.name != "orca" }.map {
+        ($0.name, $0.skill == "present")
+      })
   }
 }
 
