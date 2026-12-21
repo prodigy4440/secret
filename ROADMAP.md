@@ -36,8 +36,8 @@ The goal is to let local agents discover credential names and perform authorized
 
 - [x] Detect installed agents, configure selected integrations and report actionable failures
 - [x] Verify Codex MCP discovery and workspace-scoped metadata grants in a live session
-- [x] Verify CLI environment injection with a disposable credential without printing its value
-- [ ] Verify fresh-session discovery and injection in Codex, Claude Code and OMP
+- [x] Verify CLI environment injection with a disposable credential in fresh Codex, Claude Code and OMP sessions without printing its value
+- [ ] Verify fresh-session MCP metadata calls in Codex and Claude Code
 - [ ] Verify shared skill use in an Orca-hosted session
 - [x] Provide stdio MCP metadata, fixed-endpoint status check and approval lock tools
 
