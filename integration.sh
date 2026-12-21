@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker}.swift -o "$work/secret"
+swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight}.swift -o "$work/secret"
 cd "$work"
 export PATH="$work:$PATH"
 [ "$(secret list fixture/dev)" = fixture/dev ]
@@ -19,4 +19,20 @@ grep -qx 'fixture/TOKEN' preview
 if grep -q fixture-value preview; then exit 1; fi
 secret completions bash | /bin/bash -n
 secret completions zsh | /bin/zsh -n
+[ "$(secret list fixture/dev --json)" = '["fixture/dev"]' ]
+[ "$(secret search BROKER --json)" = '["fixture/broker"]' ]
+[ "$(secret exists fixture/dev --json)" = '{"exists":true}' ]
+secret exists fixture/missing --json > result && exit 1 || [ "$?" = 2 ]
+grep -Fxq '{"exists":false}' result
+secret exists ../invalid > result 2>error && exit 1 || [ "$?" = 1 ]
+[ "$(secret validate dev --json)" = '{"brokerOnly":[],"missing":[]}' ]
+printf 'BAD="fixture/broker"\nKEY="fixture/missing"\n' >> .secret.toml
+secret validate dev --json > result && exit 1 || [ "$?" = 2 ]
+grep -Fxq '{"brokerOnly":["fixture/broker"],"missing":["fixture/missing"]}' result
+secret doctor --json > result
+grep -q '"keychain":true' result
+[ "$(secret generate fixture/new)" = 'Saved fixture/new' ]
+if secret generate fixture/dev > result 2>error; then exit 1; fi
+secret edit fixture/dev --description demo
+[ "$(secret run --env SAMPLE=fixture/dev -- /bin/echo --json)" = '--json' ]
 echo "Fixture integration passed"

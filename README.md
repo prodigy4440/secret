@@ -75,3 +75,39 @@ Run ./agents.sh to link the skill for Claude Code, OMP and global Codex discover
 - ./check.sh runs unit tests with Xcode.
 - ./integration.sh compiles a separate fixture binary and checks command injection, broker denial, preview and completions without using Keychain.
 - ./smoke.sh exercises the installed CLI with a disposable Keychain entry. It requires a normal logged-in terminal.
+
+## Before running a command
+
+Use the following checks from the directory containing .secret.toml. They inspect names and metadata without fetching credential values.
+
+```sh
+secret version
+secret doctor --json
+secret list app/dev/ --json
+secret search token --json
+secret exists app/dev/token --json
+secret validate dev --json
+```
+
+Doctor checks whether the process can enumerate Keychain metadata, whether biometric authentication is available and whether global skill files are readable. It returns 1 when Keychain enumeration fails. Optional skills and biometrics are informational. A readable file does not establish that an agent loaded it.
+
+List and search return arrays of names with --json. Exists checks an exact name and is silent in text mode. Validate checks the selected profile for missing names and entries restricted to the broker. Neither command prompts for biometrics or proves a future read will succeed.
+
+| Exit code | Meaning for exists and validate |
+|---|---|
+| 0 | Entry exists or all profile references pass |
+| 1 | Invalid input, configuration error or storage failure. Read stderr |
+| 2 | Entry absent or profile has missing or broker-only entries |
+
+The --json flag goes last. Errors from invalid input or storage use stderr. Arguments following the run separator pass through to the child unchanged.
+
+## Generate and describe a credential
+
+```sh
+secret generate app/dev/password 32
+secret edit app/dev/password --description 'Development database'
+```
+
+Generate creates a new entry using the system random generator. It accepts 16–512 characters, defaults to 32 and uses letters, digits, hyphens and underscores. It never replaces an existing item or prints the password. It does not update a remote service. Edit changes the visible description only. Keep sensitive data out of descriptions.
+
+See [the roadmap](ROADMAP.md) for milestones and outstanding live checks.
