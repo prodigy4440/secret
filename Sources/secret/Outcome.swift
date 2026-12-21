@@ -28,8 +28,9 @@ enum Outcome {
       if body.isEmpty { return .succeeded(status: status, reply: .empty) }
       let json = try? rejectToken(token, body: body)
       return .succeeded(status: status, reply: json.map(Reply.json) ?? .withheld)
+    // Redirects often follow a successful change, so only a clear refusal counts as one.
     case 408: return .unknown(status: status)
-    case 300..<500: return .rejected(status: status)
+    case 400..<500: return .rejected(status: status)
     default: return .unknown(status: status)
     }
   }
@@ -92,6 +93,20 @@ private final class Exchange: NSObject, URLSessionDataDelegate, @unchecked Senda
   ) {
     status = response.statusCode
     completionHandler(nil)
+  }
+
+  /// Without this, macOS answers a 401 sign-in challenge by sending the change again.
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) ->
+      Void
+  ) {
+    // TLS checks have no HTTP reply yet and keep their normal handling.
+    guard let response = challenge.failureResponse as? HTTPURLResponse else {
+      return completionHandler(.performDefaultHandling, nil)
+    }
+    status = response.statusCode
+    completionHandler(.cancelAuthenticationChallenge, nil)
   }
 
   func urlSession(

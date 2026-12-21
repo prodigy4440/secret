@@ -78,12 +78,15 @@ struct Action: Hashable {
 
   /// Refuses anything that was not listed, then fills the gaps.
   func choose(_ input: [String: Any]) throws -> (summary: String, body: Data?) {
-    guard Set(input.keys) == Set(choices.keys) else { throw Denied("Choices do not match") }
+    // Listed text is plain ASCII. Swift also calls some look-alike characters equal to it.
+    func plain(_ text: String) -> Bool { text.utf8.allSatisfy { $0 < 128 } }
+    guard Set(input.keys) == Set(choices.keys), input.keys.allSatisfy(plain) else {
+      throw Denied("Choices do not match")
+    }
     var chosen = [String: Value]()
     for (key, json) in input {
-      guard let value = Value(json), choices[key]?.contains(value) == true else {
-        throw Denied("Choice is not listed")
-      }
+      guard let value = Value(json), plain(value.display), choices[key]?.contains(value) == true
+      else { throw Denied("Choice is not listed") }
       chosen[key] = value
     }
     let summary = Self.describe(chosen)

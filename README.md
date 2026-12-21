@@ -244,14 +244,14 @@ The credential must be a broker entry, and the action must use the same host and
 - Actions last 7 days by default and 30 days at most.
 - Never put a credential in the body or choices. They are stored unencrypted in the grant file, and `secret_list` shows the choices to the agent.
 
-Every run asks for Touch ID, shows the chosen values and sends one request without retrying. The prompt closes after 30 seconds, or when the agent cancels or disconnects. The agent then sees one of four outcomes:
+Every run asks for Touch ID, shows the chosen values and sends one request without retrying. The prompt closes after 30 seconds, or when the agent cancels or disconnects. If a prompt is declined or closed, the agent sees `access_denied` and nothing is sent. `operation_failed` also means nothing was sent. Otherwise it sees one of four outcomes:
 
 | Outcome | Meaning |
 | --- | --- |
 | `succeeded` | The service answered with a 2xx status. The reply may be `empty`, or `withheld` if it could not be shared safely. |
-| `rejected` | The service refused the request. |
+| `rejected` | The service refused the request with a 4xx status other than 408. |
 | `not_sent` | The request never left this Mac. |
-| `unknown` | The change may have happened. Check the service before trying again. |
+| `unknown` | The change may have happened. This includes timeouts, server errors and redirects. Check the service before trying again. |
 
 After an unknown result, the prompt for the same action and values starts with `REPEAT: earlier result unknown`. This warning lasts until that action succeeds or the MCP server stops. The audit log records the action name and outcome, but not the choices, body or response.
 

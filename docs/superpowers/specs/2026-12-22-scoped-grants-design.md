@@ -137,7 +137,7 @@ The CLI sends each approved request once and never retries. macOS networking cou
 | Outcome | When |
 |---|---|
 | `succeeded` | 2xx. Fields are included when readable. An empty, oversized, non-JSON or token-bearing response is still `succeeded`, with `"response":"withheld"` or `"empty"` |
-| `rejected` | 3xx or 4xx except 408. Includes the status |
+| `rejected` | 4xx except 408. Includes the status. A 3xx is `unknown`, because services often redirect after a successful change |
 | `unknown` | 408, 5xx, timeout, and every other failure |
 | `not_sent` | The request was cancelled before sending, or name lookup, connection or TLS setup failed and macOS reports zero bytes sent |
 

@@ -77,6 +77,12 @@ final class DropServer: @unchecked Sendable {
       setsockopt(client, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<Darwin.linger>.size))
     case "/ok": reply(client, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{\"id\":1}")
     case "/hang": sleep(3)
+    case "/Basic", "/Digest", "/NTLM", "/Negotiate", "/Bearer":
+      let detail = path == "/Digest" ? #" realm="x", nonce="abc", qop="auth""# : ""
+      let scheme = path == "/Basic" ? #"Basic realm="x""# : path.dropFirst() + detail
+      reply(
+        client,
+        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: \(scheme)\r\nContent-Length: 2\r\n\r\n{}")
     default: break
     }
   }
@@ -104,10 +110,11 @@ final class OutcomeTests: XCTestCase {
   }
 
   func testRejectedAndUnknownStatuses() {
-    for status in [301, 307, 400, 401, 404, 409, 429] {
+    for status in [400, 401, 404, 409, 429] {
       XCTAssertEqual(classify(status, "{}"), "rejected \(status)")
     }
-    for status in [408, 500, 502, 503, 504] {
+    // A service often answers a successful POST with a redirect.
+    for status in [301, 302, 303, 307, 408, 500, 502, 503, 504] {
       XCTAssertEqual(classify(status, "{}"), "unknown \(status)")
     }
   }
@@ -153,6 +160,23 @@ final class OutcomeTests: XCTestCase {
     XCTAssertTrue(last.hasSuffix("\r\n\r\n{\"a\":1}"))
   }
 
+  func testSignInChallengeDoesNotRepeatTheChange() async throws {
+    let server = DropServer()
+    defer { server.stop() }
+    var sent = 0
+    for scheme in ["Basic", "Digest", "NTLM", "Negotiate", "Bearer"] {
+      for method in ["POST", "PUT", "PATCH"] {
+        let url = URL(string: "http://127.0.0.1:\(server.port)/\(scheme)")!
+        let outcome = try await Sender().send(
+          url, method: method, body: Data("{}".utf8), token: "t")
+        XCTAssertEqual(outcome.label, "rejected 401", "\(method) \(scheme)")
+        sent += 1
+        XCTAssertEqual(server.requests.count, sent, "\(method) \(scheme) was repeated")
+        sent = server.requests.count
+      }
+    }
+  }
+
   func testPartialReplyIsNeverReportedAsUnsent() async throws {
     let server = DropServer()
     defer { server.stop() }
@@ -176,7 +200,7 @@ final class OutcomeTests: XCTestCase {
     server.stop()
   }
 
-  func testRedirectIsRejectedAndLargeReplyWithheld() async throws {
+  func testRedirectIsNotFollowedAndLargeReplyWithheld() async throws {
     let url = URL(string: "https://example.invalid/act")!
     func send() async throws -> String {
       try await Sender(protocols: [StubProtocol.self]).send(
@@ -187,7 +211,7 @@ final class OutcomeTests: XCTestCase {
     StubProtocol.location = "https://elsewhere.invalid/"
     StubProtocol.body = Data()
     var label = try await send()
-    XCTAssertEqual(label, "rejected 307")
+    XCTAssertEqual(label, "unknown 307")
     XCTAssertEqual(StubProtocol.requests.map(\.url), [url])
     StubProtocol.status = 200
     StubProtocol.location = nil

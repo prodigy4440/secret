@@ -57,6 +57,18 @@ final class ActionTests: XCTestCase {
     }
   }
 
+  func testLookAlikeCharactersAreNotListedChoices() throws {
+    let action = try action(
+      #"{"name":"a","method":"POST","url":"https://a.example/","body":{"v":"{{K}}"},"#
+        + #""choices":{"K":["K1",";","`"]}}"#)
+    XCTAssertNoThrow(try action.choose(["K": "K1"]))
+    // Swift treats each of these as equal to a listed text, but its bytes differ.
+    for value in ["\u{212A}1", "\u{37E}", "\u{1FEF}"] {
+      XCTAssertThrowsError(try action.choose(["K": value]), value)
+    }
+    XCTAssertThrowsError(try action.choose(["\u{212A}": "K1"]))
+  }
+
   func testInvalidDefinitions() throws {
     let long = String(repeating: "a", count: 65)
     let cases: [(String, Any?)] = [
