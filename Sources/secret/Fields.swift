@@ -33,7 +33,7 @@ struct FieldList: Hashable {
       {
         fields[path] = text
       } else if let number = value as? NSNumber {
-        fields[path] = Self.readable(number)
+        fields[path] = readable(number)
       } else {
         unavailable.append(path)
       }
@@ -41,19 +41,22 @@ struct FieldList: Hashable {
     return (fields, unavailable)
   }
 
-  /// JSONSerialization prints 19.99 as 19.989999999999998. Agents read that text directly.
-  private static func readable(_ number: NSNumber) -> NSNumber {
-    guard CFGetTypeID(number) != CFBooleanGetTypeID(), CFNumberIsFloatType(number) else {
-      return number
-    }
-    let decimal = NSDecimalNumber(
-      string: "\(number.doubleValue)", locale: Locale(identifier: "en_US_POSIX"))
-    // Very large or small values do not fit a decimal, so keep the original.
-    // Compare as text because NSDecimalNumber.doubleValue is not exact.
-    return Double(decimal.stringValue) == number.doubleValue ? decimal : number
-  }
-
   private static let unsafe = CharacterSet.controlCharacters.union(.newlines)
+}
+
+/// JSONSerialization prints 19.99 as 19.989999999999998. Agents and services
+/// read that text directly.
+func readable(_ number: NSNumber) -> NSNumber {
+  // Already exact. Its doubleValue is not, so converting twice would change it.
+  if number is NSDecimalNumber { return number }
+  guard CFGetTypeID(number) != CFBooleanGetTypeID(), CFNumberIsFloatType(number) else {
+    return number
+  }
+  let decimal = NSDecimalNumber(
+    string: "\(number.doubleValue)", locale: Locale(identifier: "en_US_POSIX"))
+  // Very large or small values do not fit a decimal, so keep the original.
+  // Compare as text because NSDecimalNumber.doubleValue is not exact.
+  return Double(decimal.stringValue) == number.doubleValue ? decimal : number
 }
 
 extension FieldList: Codable {
