@@ -20,18 +20,6 @@ func copyValue(_ value: String, seconds: UInt32 = 30) throws {
   }
 }
 
-func pick(_ names: [String]) throws -> String {
-  guard isatty(STDIN_FILENO) == 1, !names.isEmpty else {
-    throw Failure("Need a terminal and a matching entry")
-  }
-  for (i, name) in names.enumerated() { print("\(i+1)  \(name)") }
-  print("Copy number (Return cancels): ", terminator: "")
-  guard let line = readLine(), let n = Int(line), (1...names.count).contains(n) else {
-    throw Failure("Cancelled")
-  }
-  return names[n - 1]
-}
-
 func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
   try validate(prefix)
   var seen = Set<String>()
@@ -59,7 +47,7 @@ func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
 }
 
 let commands =
-  "setup agents doctor exists validate version generate edit set get copy pick info rename delete list search run import protect history broker completions help"
+  "init add setup agents doctor exists validate version generate edit set get copy pick info rename delete list search run import protect history broker completions help"
 func completions(_ shell: String) throws -> String {
   switch shell {
   case "zsh": return "compdef '_arguments \"1:command:(\(commands))\"' secret"

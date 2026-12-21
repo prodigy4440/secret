@@ -15,6 +15,21 @@ secret delete app/dev/key --yes
 
 Set replaces an existing value. Get prints plaintext, so avoid it in agent sessions. Run passes the selected values into the command and its descendants along with your inherited environment. Only use trusted programs and review repository scripts first. This CLI provides no isolation between agents with the same account privileges.
 
+## Set up a project
+
+```sh
+secret add app/dev/token
+secret init dev --env API_KEY=app/dev/token
+secret validate dev
+secret run dev -- ./my-app
+```
+
+With no name, `secret add` asks for one. The description is visible metadata. The value prompt hides input and refuses non-terminal input. Add never replaces an existing item. Use `secret set NAME` for intentional replacements.
+
+`secret init` creates a commented starter profile in the current directory. Supply a profile and repeated `--env VARIABLE=NAME` references to create active mappings. Only use Keychain names as arguments. The command refuses to overwrite an existing .secret.toml. Uncomment and edit the example before validating a starter profile.
+
+Use `secret pick ghtk` to match names such as github/token. Type to filter and use the arrow keys to select. Return copies the selected value for up to 30 seconds. Escape or Ctrl-C cancels before any value is read.
+
 ## Profiles
 
 Create .secret.toml in the working directory. The supported TOML subset accepts profile headers, quoted references and # comments.
@@ -95,7 +110,7 @@ Restart agent sessions to refresh discovery. A present skill means a readable gu
 ### Verification
 
 - ./check.sh runs unit tests with Xcode.
-- ./integration.sh compiles a separate fixture binary and checks command injection, broker denial, preview and completions without using Keychain.
+- ./integration.sh compiles a separate fixture binary and checks command injection, broker denial, preview and completions without using Keychain. Python 3 runs pseudo-terminal checks for hidden entry, duplicate rejection and picker cancellation.
 - ./smoke.sh exercises the installed CLI with a disposable Keychain entry. It requires a normal logged-in terminal.
 
 ## Before running a command

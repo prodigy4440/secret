@@ -17,7 +17,8 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Support machine-readable discovery, existence checks, profile validation and version output
 - [x] Generate passwords directly into Keychain and edit descriptions without reading values
 - [x] Add an interactive agent setup wizard
-- [ ] Add project initialization, guided add, fuzzy picker and argument completion
+- [x] Add project initialization, guided add and live fuzzy selection
+- [ ] Add argument completion
 - [ ] Add encrypted backup and recovery with a tested restore procedure
 
 ## v0.3.0 — Credential protection
