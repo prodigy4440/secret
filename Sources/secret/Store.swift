@@ -14,6 +14,8 @@ struct Store {
 
   func confirm(_ reason: String) throws { try authenticate(reason) }
 
+  func review(_ text: String) throws { try showReview(text) }
+
   func agent(_ pid:pid_t) throws -> Client { try Client.identify(pid) }
 
   func checkEndpoint(_ url:URL,name:String) async throws {

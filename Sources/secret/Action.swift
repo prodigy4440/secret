@@ -34,7 +34,7 @@ struct Action: Hashable {
   let choices: [String: [Value]]
   let fields: FieldList?
   /// The complete definition in one fixed form. This is what gets stored and reviewed.
-  private let definition: String
+  let definition: String
 
   init(file: Data) throws {
     guard file.count <= Self.maximumSize else { throw Failure("Action files are limited to 16 KiB") }
@@ -143,18 +143,23 @@ struct Action: Hashable {
   }
 
   private static func findGaps(in json: Any, _ gaps: inout Set<String>) throws {
-    func plain(_ text: String) -> Bool { !text.contains("{{") && !text.contains("}}") }
+    func plain(_ text: String) throws -> Bool {
+      guard !hasHiddenText(text) else {
+        throw Failure("Remove line breaks and invisible characters from the action")
+      }
+      return !text.contains("{{") && !text.contains("}}")
+    }
     switch json {
     case let text as String:
       if let key = gap(text) {
         gaps.insert(key)
-      } else if !plain(text) {
+      } else if try !plain(text) {
         throw Failure("A {{gap}} must be the whole value")
       }
     case let list as [Any]: for item in list { try findGaps(in: item, &gaps) }
     case let object as [String: Any]:
       for (key, value) in object {
-        guard plain(key) else { throw Failure("A {{gap}} cannot be a key") }
+        guard try plain(key) else { throw Failure("A {{gap}} cannot be a key") }
         try findGaps(in: value, &gaps)
       }
     default: break

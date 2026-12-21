@@ -14,6 +14,10 @@ struct Store {
   func checkEndpoint(_ url:URL,name:String) async throws {
     guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else { throw Denied("Bad target") }
   }
+  func review(_ text: String) throws {
+    if FileManager.default.fileExists(atPath: "fixture-review-refused") { throw Denied("Refused") }
+    FileHandle.standardError.write(Data("Fixture review requested\n\(text)\n".utf8))
+  }
   /// Pretend service response. Only approved fields may reach the agent.
   func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
     try await checkEndpoint(url, name: name)

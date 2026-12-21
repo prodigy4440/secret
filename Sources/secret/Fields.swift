@@ -27,9 +27,7 @@ struct FieldList: Hashable {
       for key in path.split(separator: ".") { value = (value as? [String: Any])?[String(key)] }
       // Count scalars: one visible character can carry unlimited combining marks.
       if let text = value as? String, text.unicodeScalars.count <= Self.maximumText,
-        !text.unicodeScalars.contains(where: {
-          Self.unsafe.contains($0) || $0.properties.isDefaultIgnorableCodePoint
-        })
+        !hasHiddenText(text)
       {
         fields[path] = text
       } else if let number = value as? NSNumber {
@@ -41,7 +39,14 @@ struct FieldList: Hashable {
     return (fields, unavailable)
   }
 
-  private static let unsafe = CharacterSet.controlCharacters.union(.newlines)
+}
+
+/// Line breaks, control characters and invisible characters can disguise what a person reads.
+func hasHiddenText(_ text: String) -> Bool {
+  let unsafe = CharacterSet.controlCharacters.union(.newlines)
+  return text.unicodeScalars.contains {
+    unsafe.contains($0) || $0.properties.isDefaultIgnorableCodePoint
+  }
 }
 
 /// JSONSerialization prints 19.99 as 19.989999999999998. Agents and services

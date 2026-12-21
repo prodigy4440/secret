@@ -84,7 +84,7 @@ final class MCPServer {
     }
     let fetching = tool == "secret_fetch"
     guard let name = args["name"] as? String,
-          let rule = rules.first(where: { $0.name == name }),let url = rule.url,
+          let rule = rules.first(where: { $0.name == name && $0.kind != .action }),let url = rule.url,
           !fetching || rule.kind == .fetch else {
       throw Denied("No matching permission")
     }

@@ -87,6 +87,20 @@ final class ActionTests: XCTestCase {
     for text in ["", "[]", "{", #"{"name":"a"}"#] { XCTAssertThrowsError(try action(text), text) }
   }
 
+  func testHiddenTextCannotDisguiseTheReview() throws {
+    let hidden = ["\u{202E}", "\u{200B}", "\u{E0041}", "\u{2028}", "\n", "\u{1B}"]
+    for text in hidden {
+      for body in [["note": "a\(text)b"], ["a\(text)b": "note"]] {
+        let data = try JSONSerialization.data(withJSONObject: [
+          "name": "go", "method": "POST", "url": "https://a.example/x", "body": body,
+        ])
+        XCTAssertThrowsError(try Action(file: data), "\(body)".debugDescription)
+      }
+    }
+    XCTAssertNoThrow(
+      try action(#"{"name":"go","method":"POST","url":"https://a.example/x","body":{"n":"café"}}"#))
+  }
+
   func testSizeLimits() throws {
     func definition(keys: Int, length: Int) -> String {
       let names = (0..<keys).map { "k\($0)" }

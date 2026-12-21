@@ -34,6 +34,64 @@ final class GrantTests: XCTestCase {
       created: start, expires: start.addingTimeInterval(seconds))
   }
 
+  func actionGrant(
+    _ name: String = "restart", url: String? = nil, minutes: Int = 0, fields: String? = nil,
+    seconds: TimeInterval = 3600, kind: AccessRule.Kind = .action
+  ) throws -> AccessRule {
+    let action = try Action(
+      file: Data(#"{"name":"\#(name)","method":"POST","url":"https://a.example/x"}"#.utf8))
+    return AccessRule(
+      id: UUID(), agent: .codex, workspace: project, name: "app/dev/key", url: url ?? action.url,
+      minutes: minutes, kind: kind, fields: try fields.map { try FieldList($0) }, action: action,
+      created: start, expires: start.addingTimeInterval(seconds))
+  }
+
+  func testActionsSitBesideOneNormalGrant() throws {
+    let normal = try grant(), restart = try actionGrant(), deploy = try actionGrant("deploy")
+    for rule in [normal, restart, deploy] { try file.insert(rule) }
+    XCTAssertEqual(Set(try file.matching(.codex, project, now: start)), [normal, restart, deploy])
+    try file.insert(actionGrant())
+    XCTAssertThrowsError(try file.matching(.codex, project, now: start))
+  }
+
+  func testActionLimits() throws {
+    let day: TimeInterval = 86400
+    XCTAssertNoThrow(try actionGrant(seconds: 30 * day).validateRule())
+    for rule in [
+      try actionGrant(seconds: 30 * day + 1), try actionGrant(minutes: 1),
+      try actionGrant(fields: "id"), try actionGrant(url: "https://a.example/other"),
+      try actionGrant(kind: .check), try grant(kind: .action, fields: nil),
+    ] {
+      XCTAssertThrowsError(try rule.validateRule())
+    }
+  }
+
+  func testEditedActionIsRefused() throws {
+    let rule = try actionGrant()
+    try file.insert(rule)
+    try edit(rule) { json in
+      var inner = json["grant"] as! [String: Any]
+      inner["action"] = (inner["action"] as! String).replacingOccurrences(of: "POST", with: "DELETE")
+      json["grant"] = inner
+    }
+    XCTAssertThrowsError(try file.rules())
+  }
+
+  func testActionMustUseTheRegisteredHost() throws {
+    let url = "https://api.example.com/restart"
+    for registered in [
+      "https://api.example.com/account", "https://API.example.com", "https://api.example.com:443/x",
+    ] {
+      XCTAssertNoThrow(try checkHost(of: url, matches: registered), registered)
+    }
+    for registered in [
+      "https://example.com/", "https://api.example.com:8443/", "https://api.example.com.evil.test/",
+      "touch", "",
+    ] {
+      XCTAssertThrowsError(try checkHost(of: url, matches: registered), registered)
+    }
+  }
+
   func edit(_ rule: AccessRule, _ change: (inout [String: Any]) -> Void) throws {
     let path = file.file(rule.id)
     var json = try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
