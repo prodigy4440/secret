@@ -148,3 +148,9 @@ secret edit app/dev/password --description 'Development database'
 Generate creates a new entry using the system random generator. It accepts 16–512 characters, defaults to 32 and uses letters, digits, hyphens and underscores. It never replaces an existing item or prints the password. It does not update a remote service. Edit changes the visible description only. Keep sensitive data out of descriptions.
 
 See [the roadmap](ROADMAP.md) for milestones and outstanding live checks.
+
+## Release builds
+
+Run `./check.sh`, `./integration.sh` and `./package.sh` on macOS with full Xcode. The last step creates a universal archive and SHA-256 file in dist. The binary has a local ad hoc signature. See [release notes](RELEASE.md) for installation and limitations.
+
+The CI workflow runs unit and terminal fixture tests and builds an artifact on pull requests and branch pushes. The release workflow runs on a VERSION change on main or by manual dispatch on main. Update VERSION, the CLI version and RELEASE.md together. Publication uses the tested archive and creates a matching GitHub tag. Never run the live smoke test against a personal Keychain in CI.

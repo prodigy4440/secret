@@ -7,9 +7,10 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Keychain storage, metadata, namespace search, rename, copy, picker and delete
 - [x] Environment injection, project profiles, import previews, shell completion and shared agent skill
 - [x] CLI biometric prompts, production namespace checks, attempt history and fixed HTTPS GET broker
-- [ ] Verify save, overwrite, read, rename, injection and cleanup in a logged-in Mac session
+- [x] Verify saving, reading, command injection, biometric approval and deletion on a logged-in Mac
+- [ ] Verify overwrite and rename in a logged-in Mac session
 - [ ] Verify create-only generation and description edits against disposable login Keychain entries
-- [ ] Verify clipboard expiry, picker, import, biometric approval and cancellation, and a disposable broker token against a trusted endpoint
+- [ ] Verify clipboard expiry, picker, import, biometric cancellation, and a disposable broker token against a trusted endpoint
 
 ## v0.2.0 — Agent preflight and local setup
 
@@ -42,7 +43,8 @@ The goal is to let local agents discover credential names and perform authorized
 
 ## v1.0.0 — Distribution
 
-- [ ] Add macOS CI, tagged releases, Apple Silicon and Intel builds, signing and notarization
+- [x] Implement macOS CI and tagged release packaging for Apple Silicon and Intel
+- [ ] Verify hosted release runs and Intel execution, add Developer ID signing and notarization
 - [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials
 - [ ] Document troubleshooting, recovery and security boundaries. Choose a license before distribution.
 

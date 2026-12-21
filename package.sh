@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+version=$(cat VERSION)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+swift build "$@" -c release -debug-info-format none --arch arm64 --arch x86_64 --scratch-path .build/universal
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+name="secret-$version-macos-universal"
+root="$stage/$name"
+mkdir -p "$root/skills/secret" dist
+install -m 755 .build/universal/release/secret "$root/secret"
+cp README.md smoke.sh "$root/"
+cp skills/secret/SKILL.md "$root/skills/secret/"
+install -m 755 install-binary.sh "$root/install.sh"
+codesign --force --sign - --timestamp=none "$root/secret"
+codesign --verify --strict --all-architectures "$root/secret"
+architectures=$(lipo -archs "$root/secret")
+for arch in arm64 x86_64; do
+  grep -qw "$arch" <<< "$architectures"
+done
+[ "$("$root/secret" version)" = "secret $version" ]
+COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
+cd dist
+shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+shasum -a 256 -c "$name.tar.gz.sha256"
