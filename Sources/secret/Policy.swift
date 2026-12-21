@@ -6,12 +6,17 @@ func production(_ name: String) -> Bool {
   name.lowercased().split(separator: "/").contains { ["prod", "production"].contains($0) }
 }
 
+struct Denied: Error, CustomStringConvertible {
+  let description: String
+  init(_ message: String) { description = message }
+}
+
 func authenticate(_ reason: String) throws {
   let context = LAContext()
   context.localizedFallbackTitle = ""
   var error: NSError?
   guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-    throw Failure("Biometric authentication unavailable")
+    throw Denied("Biometric authentication unavailable")
   }
   let done = DispatchSemaphore(value: 0)
   final class Result: @unchecked Sendable { var ok = false }
@@ -23,26 +28,59 @@ func authenticate(_ reason: String) throws {
   }
   guard done.wait(timeout: .now() + 60) == .success, result.ok else {
     context.invalidate()
-    throw Failure("Authentication failed")
+    throw Denied("Authentication failed")
   }
 }
 
-enum Audit {
-  static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-    ".local/state/secret")
+final class Audit {
+  private var pending: [(String, String)] = []
+  func begin(_ action: String, _ name: String, native: Bool) throws {
+    let label = (native ? "native/" : "") + action
+    try Self.record(label, name, "attempt")
+    pending.append((label, name))
+  }
+  func finish(_ result: String) {
+    for (action, name) in pending {
+      do { try Self.record(action, name, result) } catch {
+        FileHandle.standardError.write(Data("Warning: audit outcome could not be recorded\n".utf8))
+      }
+    }
+    pending.removeAll()
+  }
+  #if FIXTURE
+    static let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+      .appendingPathComponent("audit")
+  #else
+    static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+      ".local/state/secret")
+  #endif
   static let path = directory.appendingPathComponent("audit.log").path
-  static func record(_ action: String, _ name: String) throws {
+  private static func verify(_ fd: Int32) throws {
+    var st = stat()
+    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1,
+      st.st_uid == getuid(), st.st_mode & 0o077 == 0
+    else { throw Failure("Unsafe audit log") }
+  }
+
+  static func history() throws -> Data {
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    if fd < 0 && errno == ENOENT { return Data() }
+    guard fd >= 0 else { throw Failure("Cannot read audit log") }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? file.close() }
+    try verify(fd)
+    return try file.readToEnd() ?? Data()
+  }
+
+  private static func record(_ action: String, _ name: String, _ result: String) throws {
     try validate(name)
     try FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
     guard fd >= 0 else { throw Failure("Cannot open audit log") }
     defer { close(fd) }
-    var st = stat()
-    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1,
-      st.st_uid == getuid(), st.st_mode & 0o077 == 0
-    else { throw Failure("Unsafe audit log") }
-    let line = "\(ISO8601DateFormatter().string(from:Date())) \(action) \(name)\n"
+    try verify(fd)
+    let line = "\(ISO8601DateFormatter().string(from:Date())) \(action) \(name) \(result)\n"
     guard write(fd, line, line.utf8.count) == line.utf8.count else {
       throw Failure("Audit write failed")
     }
@@ -63,15 +101,18 @@ extension Store {
     detail: String = ""
   ) throws -> String {
     try validate(name)
-    try Audit.record(action, name)
+    try audit.begin(action, name, native: native)
     let rule = creating ? "" : try policy(name)
     if !rule.isEmpty && rule != "touch"
       && !["broker", "delete", "rename", "rotate"].contains(action)
     {
-      throw Failure("Broker-only entry")
+      throw Denied("Broker-only entry")
     }
-    if force || production(name) || !rule.isEmpty {
-      try authenticate("\(action) \(name) \(detail) \(rule)")
+    if action == "unprotect" {
+      try checkRemovable(name: name, rule: rule, native: native)
+    }
+    if force || production(name) || !rule.isEmpty || native {
+      try confirm("\(action) \(name) \(detail) \(rule)")
     }
     return rule
   }
@@ -86,5 +127,20 @@ extension Store {
     }
     guard try policy(name) == rule else { throw Failure("Policy changed. Retry rotation.") }
     try update(name, [kSecValueData as String: Data(replacement.utf8)])
+  }
+}
+
+func checkRemovable(name: String, rule: String, native: Bool) throws {
+  guard !native, !production(name), rule == "touch" else {
+    throw Denied("Only explicit Touch ID protection on non-production login entries can be removed")
+  }
+}
+
+extension Store {
+  func unprotect(_ name: String) throws {
+    let rule = try authorize(
+      name, "unprotect", force: true, detail: "Remove Touch ID protection from this credential")
+    guard try policy(name) == rule else { throw Denied("Policy changed. Retry unprotect.") }
+    try update(name, [kSecAttrGeneric as String: Data()])
   }
 }

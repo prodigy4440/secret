@@ -87,7 +87,19 @@ Run `secret rotate NAME` in a private terminal. This prompts for a new value aft
 
 Create a replacement credential at the provider first. After updating the local copy, test the authorized operation before revoking the old credential at the provider. Rotation does not revoke remote credentials or update processes that already inherited the old value.
 
-These are checks inside the CLI. They do not install Keychain biometric ACLs or run a separate privileged daemon. Other programs with access to the same Keychain item can bypass them. The log in ~/.local/state/secret/audit.log records attempted value access and changes, including failures and test fixtures. It omits values, results, commands and metadata lookups. The local user can edit it.
+### Remove a login Keychain rule
+
+Run `secret unprotect NAME --yes` and approve the biometric prompt to remove an explicit Touch ID rule. Users of the same account could then read the entry through the CLI without approval. The command refuses production names, broker-only entries, native entries and entries without a Touch ID rule. If biometrics are unavailable, restore access with macOS or recover the credential from the provider. Keep independent recovery access before applying any rule.
+
+### Native mode for provisioned builds
+
+Normal login Keychain operations retain CLI-level checks. Other programs with independent access to those items can bypass them. The experimental `--native` flag selects a separate Data Protection Keychain service for the entire command. It requires a signed build with a provisioned application identifier and working Keychain entitlements. The ad hoc release fails closed. It never switches to login Keychain on a native failure.
+
+In a provisioned build, use `secret --native add app/dev/token` and `secret --native run --env TOKEN=app/dev/token -- ./my-app`. Repeat the flag on every command. There is no migration or synchronization between stores. New native items require the current biometric enrollment and this unlocked device. Enrollment changes may make them inaccessible. Until upgrade and recovery tests pass, use only disposable credentials. An authorized child process can still read injected values.
+
+### Audit history
+
+`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
 
 ## Agents and checks
 

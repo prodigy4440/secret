@@ -2,6 +2,8 @@ import Foundation
 import Security
 
 let usage = """
+  secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)
+  secret unprotect NAME --yes            Remove explicit Touch ID after approval
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
   secret add [NAME]                     Create a new credential interactively
   secret setup                          Choose detected agent skills interactively
@@ -82,6 +84,7 @@ func launch(_ args: [String], store: Store) throws -> Never {
     let value = try store.read(name)
     guard setenv(key, value, 1) == 0 else { throw Failure("Cannot set environment") }
   }
+  store.audit.finish("injected")
   execvp(command[0]!, command)
   throw Failure("Cannot execute command")
 }
@@ -96,7 +99,19 @@ struct CLI {
   }
 
   static func run(_ args: [String]) async throws {
-    let store = Store()
+    let native = args.first == "--native"
+    let store = Store(native: native)
+    try store.checkBackend()
+    do {
+      try await execute(native ? Array(args.dropFirst()) : args, store: store)
+      store.audit.finish("success")
+    } catch {
+      store.audit.finish(error is Denied ? "denied" : "failed")
+      throw error
+    }
+  }
+
+  static func execute(_ args: [String], store: Store) async throws {
     if let status = try preflight(args, store: store) { exit(status) }
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
@@ -118,9 +133,7 @@ struct CLI {
       try store.update(name, [kSecAttrComment as String: args[3]])
     case ("completions", 2): print(try completions(name))
     case ("history", 1):
-      if FileManager.default.fileExists(atPath: Audit.path) {
-        print(try String(contentsOfFile: Audit.path, encoding: .utf8), terminator: "")
-      }
+      FileHandle.standardOutput.write(try Audit.history())
     case ("info", 2):
       try validate(name)
       let attrs = try store.attributes(name)
@@ -128,20 +141,25 @@ struct CLI {
       print("Description", attrs[kSecAttrComment as String] as? String ?? "")
       if let date = attrs[kSecAttrModificationDate as String] as? Date { print("Updated", date) }
       let rule = try store.policy(name)
-      print("Policy", rule.isEmpty ? (production(name) ? "touch" : "default") : rule)
+      if store.native { print("Backend: native biometric Keychain") }
+      print("CLI policy", rule.isEmpty ? (production(name) ? "touch" : "default") : rule)
+    case ("unprotect", 3) where args.last == "--yes":
+      try store.unprotect(name)
+      print("Removed explicit protection from \(name)")
     case ("protect", 2...3):
       let rule = args.count == 3 ? try endpoint(args[2]).absoluteString : "touch"
       _ = try store.authorize(name, "protect", force: true, detail: rule)
       try store.update(name, [kSecAttrGeneric as String: Data(rule.utf8)])
     case ("broker", 2):
       let url = try endpoint(store.authorize(name, "broker"))
-      do { try await Broker().fetch(url, token: store.read(name)) } catch {
+      let token = try store.read(name)
+      do { try await Broker().fetch(url, token: token) } catch {
         throw Failure("Broker request failed or response rejected")
       }
     case ("rename", 3):
       try validate(args[2])
       _ = try store.authorize(name, "rename", force: production(args[2]), detail: args[2])
-      try Audit.record("rename-to", args[2])
+      try store.audit.begin("rename-to", args[2], native: store.native)
       try store.update(name, [kSecAttrAccount as String: args[2]])
     case ("copy", 2), ("pick", 1...2):
       let entry = args[0] == "copy" ? name : try pick(store.names(), query: name)
@@ -162,6 +180,7 @@ struct CLI {
       for (key, value) in rows {
         _ = try store.authorize(key, "import", creating: true)
         try store.save(key, value, replace: false)
+        store.audit.finish("success")
       }
     case ("rotate", 2):
       try store.rotate(name, prompt: hiddenValue)
