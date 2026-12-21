@@ -3,6 +3,10 @@ import Prompt
 import Security
 
 let usage = """
+  secret doctor | version               Optional trailing --json
+  secret exists NAME | validate PROFILE Optional trailing --json
+  secret generate NAME [LENGTH]         Create only, default 32 characters
+  secret edit NAME --description TEXT
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [PREFIX]       Clipboard expires after 30s
@@ -11,8 +15,8 @@ let usage = """
   secret broker NAME                     Authenticated GET to registered URL
   secret history                         Show access attempts
   secret completions zsh|bash|fish
-  secret list [PREFIX]            List names
-  secret search TEXT              Find names
+  secret list [PREFIX] [--json]   List names
+  secret search TEXT [--json]     Find names
   secret get NAME                 Print the value
   secret delete NAME --yes        Remove an entry
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
@@ -88,17 +92,20 @@ struct CLI {
 
   static func run(_ args: [String]) async throws {
     let store = Store()
+    if let status = try preflight(args, store: store) { exit(status) }
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
     case ("run", _): try launch(Array(args.dropFirst()), store: store)
-    case ("list", 1...2), ("search", 2):
-      for entry in try store.names() {
-        if args[0] == "list" ? entry.hasPrefix(name) : entry.localizedCaseInsensitiveContains(name)
-        {
-          print(entry)
-        }
-      }
+    case ("generate", 2...3):
+      let length = args.count == 3 ? Int(args[2]) ?? 0 : 32
+      let value = try password(length: length)
+      _ = try store.authorize(name, "generate", creating: true)
+      try store.save(name, value, replace: false)
+      print("Saved \(name)")
+    case ("edit", 4) where args[2] == "--description":
+      _ = try store.authorize(name, "edit")
+      try store.update(name, [kSecAttrComment as String: args[3]])
     case ("completions", 2): print(try completions(name))
     case ("history", 1):
       if FileManager.default.fileExists(atPath: Audit.path) {

@@ -57,3 +57,18 @@ final class PolicyTests: XCTestCase {
     XCTAssertThrowsError(try completions("unknown"))
   }
 }
+
+final class GenerationTests: XCTestCase {
+  func testLimits() {
+    for size in [Int.min, 0, 15, 513, Int.max] {
+      XCTAssertThrowsError(try password(length: size))
+    }
+  }
+  func testAlphabetAndLength() throws {
+    for size in [16, 32, 512] {
+      let value = try password(length: size)
+      XCTAssertEqual(value.utf8.count, size)
+      XCTAssertNotNil(value.wholeMatch(of: #/[a-zA-Z0-9_-]+/#))
+    }
+  }
+}

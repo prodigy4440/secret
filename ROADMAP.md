@@ -1,12 +1,49 @@
-# Implementation and verification
+# Roadmap
 
-| Phase | Implemented | Remaining live checks |
-|---|---|---|
-| 1 Core | Keychain CRUD, list, search, rename, info, copy | Run smoke.sh and check clipboard expiry on a disposable value |
-| 2 Execution | Namespaces, explicit variables, profile files | Verify injection from login Keychain |
-| 3 Agents | Shared skill, link installer, repo Codex link, fixture integration | Global Codex link and real sessions in Orca, Claude, OMP and Codex |
-| 4 Security | Audit attempts, CLI Touch ID checks, production path policy | Check approval and cancellation with Touch ID |
-| 5 Convenience | Picker, command completion, import preview and apply | Exercise interactive picker and import to Keychain |
-| 6 Broker | Fixed HTTPS GET with biometric approval | Test against an authorized service with a disposable token |
+The goal is to let local agents discover credential names and perform authorized work without putting secret values into prompts, logs or project files. Each milestone below is a target. A checked box indicates implemented code. Live checks are tracked separately.
 
-A broker running under a separate OS identity remains future work.
+## v0.1.0 — Verify the existing CLI
+
+- [x] Keychain storage, metadata, namespace search, rename, copy, picker and delete
+- [x] Environment injection, project profiles, import previews, shell completion and shared agent skill
+- [x] CLI biometric prompts, production namespace checks, attempt history and fixed HTTPS GET broker
+- [ ] Verify save, overwrite, read, rename, injection and cleanup in a logged-in Mac session
+- [ ] Verify create-only generation and description edits against disposable login Keychain entries
+- [ ] Verify clipboard expiry, picker, import, biometric approval and cancellation, and a disposable broker token against a trusted endpoint
+
+## v0.2.0 — Agent preflight and local setup
+
+- [x] Diagnose Keychain metadata access, biometric availability and agent skill installation
+- [x] Support machine-readable discovery, existence checks, profile validation and version output
+- [x] Generate passwords directly into Keychain and edit descriptions without reading values
+- [ ] Add setup wizard, project initialization, guided add, fuzzy picker and argument completion
+- [ ] Add encrypted backup and recovery with a tested restore procedure
+
+## v0.3.0 — Credential protection
+
+- [ ] Enforce biometric access with native Keychain controls and test denial outside the CLI
+- [ ] Support authorized rotation and removal of protection with recovery documentation
+- [ ] Record access outcomes and test that logs omit credentials and command arguments
+- [ ] Define per-agent and per-workspace permissions, verified identities and expiring grants
+
+## v0.4.0 — Agent integrations
+
+- [ ] Detect installed agents, configure selected integrations and report actionable failures
+- [ ] Test discovery and injection in fresh Claude Code, Codex, OMP and Orca sessions
+- [ ] Provide MCP tools for metadata and approved actions with stable error codes and no raw credential retrieval
+
+## v0.5.0 — Isolated broker
+
+- [ ] Move credential access under a separate OS identity with authenticated callers
+- [ ] Bind grants to approved operations, methods, destinations and response fields
+- [ ] Test denied calls, redirects, expired grants, response leaks and direct Keychain access
+
+## v1.0.0 — Distribution
+
+- [ ] Add macOS CI, tagged releases, Apple Silicon and Intel builds, signing and notarization
+- [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials
+- [ ] Document troubleshooting, recovery and security boundaries. Choose a license before distribution.
+
+## Current security boundary
+
+The current broker and Touch ID checks run in the CLI. A program with independent access to the same Keychain item can bypass those checks. Injected values are visible to the launched process and its descendants. Use disposable values for live verification.

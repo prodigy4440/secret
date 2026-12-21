@@ -20,8 +20,16 @@ struct Store {
     return "fixture-value"
   }
   func save(_ name: String, _ value: String, replace: Bool, description: String? = nil) throws {
-    fatalError()
+    guard !replace, name == "fixture/new", value.count == 32, description == nil else {
+      throw Failure("Expected a new 32-character entry")
+    }
   }
   func delete(_ name: String) throws { fatalError() }
-  func update(_ name: String, _ changes: [String: Any]) throws { fatalError() }
+  func update(_ name: String, _ changes: [String: Any]) throws {
+    guard name == "fixture/dev", changes.count == 1,
+      changes[kSecAttrComment as String] as? String == "demo"
+    else {
+      throw Failure("Expected a metadata-only update")
+    }
+  }
 }

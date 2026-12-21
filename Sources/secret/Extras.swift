@@ -59,7 +59,7 @@ func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
 }
 
 let commands =
-  "set get copy pick info rename delete list search run import protect history broker completions help"
+  "doctor exists validate version generate edit set get copy pick info rename delete list search run import protect history broker completions help"
 func completions(_ shell: String) throws -> String {
   switch shell {
   case "zsh": return "compdef '_arguments \"1:command:(\(commands))\"' secret"
