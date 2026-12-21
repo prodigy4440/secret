@@ -65,7 +65,9 @@ final class MCPServer {
     if tool == "secret_lock" { approvals.clear(); return "Locked" }
     let rules = try files.matching(agent,workspace)
     if tool == "secret_list" {
-      let entries = rules.map { ["name":$0.name,"scope":$0.url == nil ? "metadata" : "check"] }
+      let existing = Set(try store.names())
+      let entries = rules.filter { existing.contains($0.name) }
+        .map { ["name":$0.name,"scope":$0.url == nil ? "metadata" : "check"] }
       return String(decoding:try JSONEncoder().encode(entries),as:UTF8.self)
     }
     guard let name = args["name"] as? String,

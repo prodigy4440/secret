@@ -23,7 +23,11 @@ struct Store {
     FileHandle.standardError.write(Data("Fixture confirmation requested\n".utf8))
   }
   func checkBackend() throws { if native { throw Failure("Native unavailable in fixture") } }
-  func names() throws -> [String] { ["fixture/dev", "fixture/broker"] }
+  func names() throws -> [String] {
+    let entries = ["fixture/dev", "fixture/broker"]
+    return ProcessInfo.processInfo.environment["FIXTURE_MISSING_DEV"] == "1"
+      ? entries.filter { $0 != "fixture/dev" } : entries
+  }
   func attributes(_ name: String) throws -> [String: Any] {
     if ["fixture/locked", "fixture/cancel", "fixture/prod/key"].contains(name) {
       return [kSecAttrGeneric as String: Data("touch".utf8)]

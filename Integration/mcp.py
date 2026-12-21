@@ -1,5 +1,6 @@
 """Use the integration binary's in-memory client identity and offline broker."""
 import json
+import os
 import subprocess
 
 
@@ -8,11 +9,14 @@ def cli(*args):
 
 
 cli("access", "allow", "claude", "fixture/dev")
+cli("access", "allow", "codex", "fixture/dev")
 cli("access", "allow", "codex", "fixture/broker", "--broker", "--minutes", "5")
 rules = json.loads(cli("access", "list"))
-grant = next(item for item in rules if item["agent"] == "codex")
+grant = next(item for item in rules if item["agent"] == "codex" and item["name"] == "fixture/broker")
+assert any(item["agent"] == "codex" and item["name"] == "fixture/dev" for item in rules)
 with subprocess.Popen(["./secret", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                      stderr=subprocess.PIPE, text=True) as server:
+                      stderr=subprocess.PIPE, text=True,
+                      env={**os.environ, "FIXTURE_MISSING_DEV": "1"}) as server:
     def send(method, params=None, notify=False):
         msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if not notify:
