@@ -99,7 +99,7 @@ In a provisioned build, use `secret --native add app/dev/token` and `secret --na
 
 ### Audit history
 
-`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
+`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed, rejected, unknown or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
 
 ## Agents and checks
 
@@ -199,7 +199,7 @@ The CI workflow runs unit and terminal fixture tests and builds an artifact on p
 
 ## Scoped MCP access
 
-The stdio MCP server exposes only four tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
+The stdio MCP server exposes only five tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_act` runs a change you defined, using only choices you listed. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
 
 Configure a grant from the intended project directory:
 
@@ -217,7 +217,47 @@ New grants expire after 30 days unless you pass `--expires` with 1h to 90d. An e
 
 `--fetch` takes up to 20 comma-separated fields, 200 characters in total. Use dots for nested objects, such as `plan.name`. Arrays are not supported. Agents receive text up to 256 characters, numbers and booleans. Missing or longer values, other types, and text containing line breaks, control characters or invisible characters are listed by name as unavailable. The whole response is refused if it contains the credential, including in escaped JSON text. Encoded forms such as Base64 are not detected. Returned text comes from an outside service, so agents should not treat it as instructions.
 
-Field limits apply to MCP only. `secret broker NAME` still prints the whole JSON response after Touch ID, so check which command an agent is running before you approve a prompt. Grant files belong to your account, so an unsandboxed program running as you can edit them. Grants limit cooperating agents and are not a barrier against malicious ones.
+### Change actions
+
+An action lets an agent make one specific change. You write the whole request, and the agent only picks from the values you list. Save this as `restart.json`:
+
+```json
+{
+  "name": "restart-staging",
+  "method": "POST",
+  "url": "https://api.example.com/restart",
+  "body": {"environment": "staging", "service": "{{service}}"},
+  "choices": {"service": ["web", "worker"]},
+  "return": ["id", "status"]
+}
+```
+
+```sh
+secret access allow codex app/dev/deploy --action restart.json --expires 7d
+```
+
+The credential must be a broker entry, and the action must use the same host and port that you registered for it. A window shows the full definition before Touch ID, so granting an action needs a logged-in desktop session. Editing the file afterwards changes nothing. To change an action, revoke its grant and allow it again. A credential can have several actions beside one `--broker` or `--fetch` grant.
+
+- Actions use POST, PUT or PATCH. The URL is fixed and cannot contain choices.
+- A `{{gap}}` must be a whole value in the body. Use up to 5 lists, each with 1 to 20 whole numbers or plain texts of up to 64 characters. The longest combination, with its names, must fit in 200 characters.
+- `return` follows the `--fetch` field rules. Without it, the agent only learns the outcome and status.
+- Actions last 7 days by default and 30 days at most.
+- Never put a credential in the body or choices. They are stored unencrypted in the grant file, and `secret_list` shows the choices to the agent.
+
+Every run asks for Touch ID, shows the chosen values and sends one request without retrying. The prompt closes after 30 seconds, or when the agent cancels or disconnects. If a prompt is declined or closed, the agent sees `access_denied` and nothing is sent. `operation_failed` also means nothing was sent. Otherwise it sees one of four outcomes:
+
+| Outcome | Meaning |
+| --- | --- |
+| `succeeded` | The service answered with a 2xx status. The reply may be `empty`, or `withheld` if it could not be shared safely. |
+| `rejected` | The service refused the request with a 4xx status other than 408. |
+| `not_sent` | The request never left this Mac. |
+| `unknown` | The change may have happened. This includes timeouts, server errors and redirects. Check the service before trying again. |
+
+After an unknown result, the prompt for the same action and values starts with `REPEAT: earlier result unknown`. This warning lasts until that action succeeds or the MCP server stops. The audit log records the action name and outcome, but not the choices, body or response.
+
+### Limits
+
+Field and action limits apply to MCP only. `secret broker NAME` still prints the whole JSON response after Touch ID, so check which command an agent is running before you approve a prompt. Grant files belong to your account, so an unsandboxed program running as you can edit them. Grants limit cooperating agents and are not a barrier against malicious ones.
 
 After updating secret, restart open agent sessions. A v0.4.0 server that is still running refuses every request once a new grant exists, rather than ignoring its limits.
 

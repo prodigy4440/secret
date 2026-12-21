@@ -12,7 +12,13 @@ struct Store {
 
   init(native: Bool = false) { self.native = native }
 
-  func confirm(_ reason: String) throws { try authenticate(reason) }
+  func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil)
+    throws
+  {
+    try authenticate(reason, seconds: seconds, cancellation: cancellation)
+  }
+
+  func review(_ text: String) throws { try showReview(text) }
 
   func agent(_ pid:pid_t) throws -> Client { try Client.identify(pid) }
 
@@ -22,6 +28,16 @@ struct Store {
 
   func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
     try await Broker().fetch(url, token: read(name))
+  }
+
+  /// Calls `begin` after reading the credential, immediately before sending.
+  func sendAction(
+    _ url: URL, method: String, body: Data?, name: String, begin: () throws -> Void
+  ) async throws -> Outcome {
+    let token = try read(name)
+    try validateBearer(token)
+    try begin()
+    return try await Sender().send(url, method: method, body: body, token: token)
   }
 
   func checkBackend() throws {

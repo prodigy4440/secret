@@ -12,7 +12,7 @@ final class AllowTests: XCTestCase {
     XCTAssertEqual(
       try parse("codex app/dev/key"),
       AllowRequest(
-        agent: .codex, name: "app/dev/key", kind: .metadata, fields: nil, minutes: 0,
+        agent: .codex, name: "app/dev/key", kind: .metadata, fields: nil, action: nil, minutes: 0,
         lifetime: 30 * day))
     XCTAssertEqual(try parse("claude app/dev/key --broker --minutes 5").kind, .check)
   }
@@ -20,11 +20,58 @@ final class AllowTests: XCTestCase {
   func testOptionsInAnyOrder() throws {
     let expected = AllowRequest(
       agent: .omp, name: "app/dev/key", kind: .fetch, fields: try FieldList("status,plan.name"),
+      action: nil,
       minutes: 5, lifetime: 7 * day)
     XCTAssertEqual(
       try parse("omp app/dev/key --fetch status,plan.name --minutes 5 --expires 7d"), expected)
     XCTAssertEqual(
       try parse("omp app/dev/key --expires 7d --minutes 5 --fetch status,plan.name"), expected)
+  }
+
+  func testActionFile() throws {
+    let file = Data(ActionTests.example.utf8)
+    func parse(_ text: String) throws -> AllowRequest {
+      try parseAllow(text.split(separator: " ").map(String.init)) { path in
+        XCTAssertEqual(path, "restart.json")
+        return file
+      }
+    }
+    let request = try parse("codex app/dev/key --action restart.json")
+    XCTAssertEqual(request.kind, .action)
+    XCTAssertEqual(request.action, try Action(file: file))
+    XCTAssertEqual(request.lifetime, 7 * day)
+    XCTAssertEqual(
+      try parse("codex app/prod/key --expires 30d --action restart.json").lifetime, 30 * day)
+    for extra in ["--expires 31d", "--minutes 0", "--minutes 5", "--broker", "--fetch id"] {
+      XCTAssertThrowsError(try parse("codex a --action restart.json \(extra)"), extra)
+    }
+  }
+
+  func testActionPrompts() throws {
+    let action = try Action(file: Data(ActionTests.example.utf8))
+    let rule = AccessRule(
+      id: UUID(), agent: .codex, workspace: Workspace(path: "/work/app", device: 1, inode: 2),
+      name: "app/dev/key", url: action.url, minutes: 0, kind: .action, action: action,
+      created: Date(timeIntervalSince1970: 1_800_000_000),
+      expires: Date(timeIntervalSince1970: 1_800_086_400))
+    XCTAssertEqual(
+      rule.actPrompt("count=2, service=web"),
+      "Run restart-staging with count=2, service=web: POST api.example.com/restart"
+        + " using app/dev/key for codex in /work/app")
+    XCTAssertEqual(
+      rule.actPrompt(""),
+      "Run restart-staging: POST api.example.com/restart using app/dev/key for codex in /work/app")
+    XCTAssertTrue(rule.approval.contains("run restart-staging"), rule.approval)
+    for part in ["codex", "app/dev/key", "/work/app", "2027-01-16", action.review] {
+      XCTAssertTrue(rule.reviewText.contains(part), part)
+    }
+    XCTAssertTrue(
+      rule.reviewText.hasPrefix(
+        "Action: restart-staging\nSends: POST https://api.example.com/restart\nAgent: codex\n"))
+    let data = try JSONEncoder().encode(rule.summary(at: rule.created!))
+    let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    XCTAssertEqual(json["action"] as? String, "restart-staging")
+    XCTAssertTrue((json["definition"] as? String)?.contains("staging") == true)
   }
 
   func testExpiryLimits() throws {

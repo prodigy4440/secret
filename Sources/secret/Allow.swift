@@ -5,18 +5,22 @@ struct AllowRequest: Equatable {
   let name: String
   let kind: AccessRule.Kind
   let fields: FieldList?
+  let action: Action?
   let minutes: Int
   let lifetime: TimeInterval
 }
 
-func parseAllow(_ args: [String]) throws -> AllowRequest {
+func parseAllow(
+  _ args: [String], read: (String) throws -> Data = readActionFile
+) throws -> AllowRequest {
   guard args.count >= 2, let agent = Client(rawValue: args[0]) else { throw Failure(usage) }
   let name = args[1]
   try validate(name)
   var kind = AccessRule.Kind.metadata
   var fields: FieldList?
   var minutes = 0
-  var lifetime: TimeInterval = 30 * 86400
+  var action: Action?
+  var lifetime: TimeInterval?
   var seen = Set<String>()
   var rest = args.dropFirst(2)
   while let option = rest.popFirst() {
@@ -25,12 +29,15 @@ func parseAllow(_ args: [String]) throws -> AllowRequest {
       kind = .check
       continue
     }
-    guard ["--fetch", "--minutes", "--expires"].contains(option), let value = rest.popFirst()
+    guard ["--fetch", "--action", "--minutes", "--expires"].contains(option), let value = rest.popFirst()
     else { throw Failure(usage) }
     switch option {
     case "--fetch":
       kind = .fetch
       fields = try FieldList(value)
+    case "--action":
+      kind = .action
+      action = try Action(file: read(value))
     case "--minutes":
       guard let number = Int(value), (0...15).contains(number) else {
         throw Failure("Use 0–15 minutes")
@@ -39,17 +46,28 @@ func parseAllow(_ args: [String]) throws -> AllowRequest {
     default: lifetime = try parseLifetime(value)
     }
   }
-  guard !seen.isSuperset(of: ["--broker", "--fetch"]) else {
-    throw Failure("Choose --broker or --fetch")
+  guard seen.intersection(["--broker", "--fetch", "--action"]).count <= 1 else {
+    throw Failure("Choose one of --broker, --fetch or --action")
   }
-  guard !seen.contains("--minutes") || kind != .metadata else {
+  guard action == nil || lifetime ?? 0 <= AccessRule.actionLifetime else {
+    throw Failure("Actions expire after 30 days at most")
+  }
+  guard !seen.contains("--minutes") || kind == .check || kind == .fetch else {
     throw Failure("Use --minutes with --broker or --fetch")
   }
   guard minutes == 0 || !production(name) else {
     throw Failure("Production credentials need approval every time")
   }
   return AllowRequest(
-    agent: agent, name: name, kind: kind, fields: fields, minutes: minutes, lifetime: lifetime)
+    agent: agent, name: name, kind: kind, fields: fields, action: action, minutes: minutes,
+    lifetime: lifetime ?? (action == nil ? 30 : 7) * 86400)
+}
+
+func readActionFile(_ path: String) throws -> Data {
+  guard let file = FileHandle(forReadingAtPath: path) else { throw Failure("Cannot read \(path)") }
+  defer { try? file.close() }
+  // One extra byte lets the size check notice a file that is too large.
+  return try file.read(upToCount: Action.maximumSize + 1) ?? Data()
 }
 
 private func parseLifetime(_ text: String) throws -> TimeInterval {
@@ -69,6 +87,8 @@ extension AccessRule {
     case .check: scope = "check \(url ?? "") using \(name)"
     case .fetch:
       scope = "read \(fields?.paths.joined(separator: ", ") ?? "") from \(url ?? "") using \(name)"
+    case .action:
+      scope = "run \(action?.name ?? "") (\(action?.method ?? "") \(url ?? "")) using \(name)"
     }
     let until = expires.map { " until \($0.formatted(.iso8601))" } ?? ""
     return "Allow \(agent.rawValue) to \(scope) in \(workspace.path)\(until). Reuse: \(minutes) min"
@@ -84,10 +104,33 @@ extension AccessRule {
       + " Reuse: \(minutes) min"
   }
 
+  /// Everything the user should read before allowing a change.
+  var reviewText: String {
+    """
+    Action: \(action?.name ?? "")
+    Sends: \(action?.method ?? "") \(url ?? "")
+    Agent: \(agent.rawValue)
+    Project: \(workspace.path)
+    Credential: \(name)
+    Expires: \(expires?.formatted(.iso8601) ?? "never")
+
+    \(action?.review ?? "")
+    """
+  }
+
+  /// Text for the approval prompt before each change. The parts that vary come first.
+  func actPrompt(_ choices: String) -> String {
+    let values = choices.isEmpty ? "" : " with \(choices)"
+    let address = (url ?? "").dropFirst("https://".count)
+    return "Run \(action?.name ?? "")\(values): \(action?.method ?? "") \(address)"
+      + " using \(name) for \(agent.rawValue) in \(workspace.path)"
+  }
+
   func summary(at now: Date) -> GrantSummary {
     GrantSummary(
       id: id, agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
-      kind: kind, fields: fields, expires: expires.map { $0.formatted(.iso8601) },
+      kind: kind, fields: fields, action: action?.name, definition: action?.definition,
+      expires: expires.map { $0.formatted(.iso8601) },
       expired: !active(at: now))
   }
 }
@@ -102,6 +145,8 @@ struct GrantSummary: Encodable {
   let minutes: Int
   let kind: AccessRule.Kind
   let fields: FieldList?
+  let action: String?
+  let definition: String?
   let expires: String?
   let expired: Bool
 }

@@ -14,13 +14,57 @@ struct Store {
   func checkEndpoint(_ url:URL,name:String) async throws {
     guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else { throw Denied("Bad target") }
   }
+  func review(_ text: String) throws {
+    if FileManager.default.fileExists(atPath: "fixture-review-refused") { throw Denied("Refused") }
+    FileHandle.standardError.write(Data("Fixture review requested\n\(text)\n".utf8))
+  }
   /// Pretend service response. Only approved fields may reach the agent.
   func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
     try await checkEndpoint(url, name: name)
     return Broker.Reply(
       status: 200, json: ["status": "ok", "plan": ["name": "pro"], "email": "private-field"])
   }
-  func confirm(_ reason: String) throws {
+  /// Records what would be sent, then returns the outcome the test asked for.
+  func sendAction(
+    _ url: URL, method: String, body: Data?, name: String, begin: () throws -> Void
+  ) async throws -> Outcome {
+    guard name == "fixture/broker" else { throw Denied("Bad target") }
+    // Stands in for a slow Keychain read after the user approved.
+    if let delay = ProcessInfo.processInfo.environment["FIXTURE_READ_SECONDS"].flatMap(Double.init) {
+      FileHandle.standardError.write(Data("Reading credential\n".utf8))
+      try await Task.sleep(nanoseconds: UInt64(delay * 1e9))
+    }
+    try begin()
+    let line = "\(method) \(url) \(String(decoding: body ?? Data(), as: UTF8.self))\n"
+    let old = (try? String(contentsOfFile: "fixture-sent", encoding: .utf8)) ?? ""
+    try (old + line).write(toFile: "fixture-sent", atomically: true, encoding: .utf8)
+    if let delay = ProcessInfo.processInfo.environment["FIXTURE_SEND_SECONDS"].flatMap(Double.init) {
+      try await Task.sleep(nanoseconds: UInt64(delay * 1e9))
+    }
+    switch try? String(contentsOfFile: "fixture-outcome", encoding: .utf8) {
+    case "rejected": return .rejected(status: 409)
+    case "not_sent": return .notSent
+    case "unknown": return .unknown(status: nil)
+    case "empty": return .succeeded(status: 204, reply: .empty)
+    case "withheld": return .succeeded(status: 200, reply: .withheld)
+    default:
+      let json: [String: Any] = ["status": "ok", "plan": ["name": "pro"], "email": "private-field"]
+      return .succeeded(status: 200, reply: .json(json))
+    }
+  }
+  func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil) throws {
+    FileHandle.standardError.write(Data("Prompt: \(reason)\n".utf8))
+    if let cancellation {
+      guard seconds == 30 else { throw Denied("Expected a 30-second prompt") }
+      let closed = DispatchSemaphore(value: 0)
+      cancellation.onCancel { closed.signal() }
+      let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init)
+      if closed.wait(timeout: .now() + (delay ?? 0)) == .success {
+        FileHandle.standardError.write(Data("Prompt closed\n".utf8))
+        throw Denied("Cancelled")
+      }
+      return
+    }
     if let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) {
       Thread.sleep(forTimeInterval: delay)
     }

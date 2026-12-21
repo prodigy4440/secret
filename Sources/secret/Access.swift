@@ -71,7 +71,7 @@ struct Workspace: Codable, Hashable {
 
 struct AccessRule: Codable, Hashable {
   /// What the agent may do with the credential. None of these return its value.
-  enum Kind: String, Codable { case metadata, check, fetch }
+  enum Kind: String, Codable { case metadata, check, fetch, action }
 
   let id: UUID
   let agent: Client
@@ -81,13 +81,15 @@ struct AccessRule: Codable, Hashable {
   let minutes: Int
   let kind: Kind
   let fields: FieldList?
+  let action: Action?
   // Grants written by v0.4.0 have no dates and never expire.
   let created: Date?
   let expires: Date?
 
   init(
     id: UUID, agent: Client, workspace: Workspace, name: String, url: String?, minutes: Int,
-    kind: Kind? = nil, fields: FieldList? = nil, created: Date? = nil, expires: Date? = nil
+    kind: Kind? = nil, fields: FieldList? = nil, action: Action? = nil, created: Date? = nil,
+    expires: Date? = nil
   ) {
     self.id = id
     self.agent = agent
@@ -97,6 +99,7 @@ struct AccessRule: Codable, Hashable {
     self.minutes = minutes
     self.kind = kind ?? (url == nil ? .metadata : .check)
     self.fields = fields
+    self.action = action
     self.created = created
     self.expires = expires
   }
@@ -112,20 +115,30 @@ struct AccessRule: Codable, Hashable {
       throw Failure("Use 0–15 minutes for non-production broker checks only")
     }
     if let url { _ = try endpoint(url) }
-    guard (kind == .metadata) == (url == nil), (kind == .fetch) == (fields != nil) else {
+    guard (kind == .metadata) == (url == nil), (kind == .fetch) == (fields != nil),
+      (kind == .action) == (action != nil), action == nil || (action?.url == url && minutes == 0)
+    else {
       throw Failure("Grant type does not match its limits")
     }
     switch (created, expires) {
     case (nil, nil): break
     case (let created?, let expires?):
-      guard Self.lifetime.contains(expires.timeIntervalSince(created)) else {
-        throw Failure("Grants last from 1 hour to 90 days")
+      let seconds = expires.timeIntervalSince(created)
+      guard Self.lifetime.contains(seconds), kind != .action || seconds <= Self.actionLifetime else {
+        throw Failure("Grants last from 1 hour to 90 days, or 30 days for actions")
       }
     default: throw Failure("Incomplete grant dates")
     }
   }
 
   static let lifetime: ClosedRange<TimeInterval> = 3600...(90 * 86400)
+  static let actionLifetime: TimeInterval = 30 * 86400
+
+  /// A credential can have one normal grant, plus any number of differently named actions.
+  func conflicts(with other: AccessRule) -> Bool {
+    agent == other.agent && workspace == other.workspace && name == other.name
+      && action?.name == other.action?.name
+  }
 }
 
 /// Grants are nested under "grant" so v0.4.0 refuses them instead of ignoring newer limits.
@@ -143,7 +156,9 @@ enum GrantFormat {
     let minutes: Int
   }
   private static let oldKeys: Set = ["id", "agent", "workspace", "name", "url", "minutes"]
-  private static let newKeys = oldKeys.union(["kind", "fields", "created", "expires"])
+  private static let newKeys = oldKeys.union([
+    "kind", "fields", "action", "created", "expires",
+  ])
 
   static func encode(_ rule: AccessRule) throws -> Data {
     guard rule.created != nil, rule.expires != nil else { throw Failure("New grants must expire") }
@@ -170,6 +185,14 @@ enum GrantFormat {
     }
     return envelope.grant
   }
+}
+
+/// The credential only ever goes to the host the user registered for it.
+func checkHost(of url: String, matches registered: String) throws {
+  let target = try endpoint(url), known = try endpoint(registered)
+  guard target.host?.lowercased() == known.host?.lowercased(),
+    target.port ?? 443 == known.port ?? 443
+  else { throw Denied("Actions must use the host registered with secret protect") }
 }
 
 struct AccessFile {
@@ -209,7 +232,9 @@ struct AccessFile {
 
   func matching(_ agent:Client,_ workspace:Workspace,now:Date = Date()) throws -> [AccessRule] {
     let selected = try rules().filter { $0.agent == agent && $0.workspace == workspace && $0.active(at: now) }
-    guard Set(selected.map(\.name)).count == selected.count else { throw Denied("Duplicate rules") }
+    for (index, rule) in selected.enumerated() {
+      guard !selected[..<index].contains(where: rule.conflicts) else { throw Denied("Duplicate rules") }
+    }
     return selected
   }
 
@@ -227,19 +252,23 @@ struct AccessFile {
     let agent = request.agent, name = request.name, workspace = try Workspace.current()
     try store.audit.begin("allow/\(agent.rawValue)/\(workspace.label)",name,native:false)
     let policy = try store.policy(name)
-    let url = request.kind == .metadata ? nil : try endpoint(policy).absoluteString
-    guard try !matching(agent,workspace).contains(where: { $0.name == name }) else { throw Failure("Revoke the existing rule first") }
+    if let action = request.action { try checkHost(of: action.url, matches: policy) }
+    let url = try request.kind == .metadata
+      ? nil : request.action?.url ?? endpoint(policy).absoluteString
     // Whole seconds keep the stored, displayed and enforced times the same.
     let created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     let rule = AccessRule(
       id: UUID(), agent: agent, workspace: workspace, name: name, url: url,
-      minutes: request.minutes, kind: request.kind, fields: request.fields, created: created,
-      expires: created.addingTimeInterval(request.lifetime))
+      minutes: request.minutes, kind: request.kind, fields: request.fields,
+      action: request.action, created: created, expires: created.addingTimeInterval(request.lifetime))
     try rule.validateRule()
-    try store.confirm(rule.approval)
-    let expired = try rules().filter {
-      $0.agent == agent && $0.workspace == workspace && $0.name == name && !$0.active(at: Date())
+    guard try !rules().contains(where: { $0.conflicts(with: rule) && $0.active(at: Date()) }) else {
+      throw Failure("Revoke the existing rule first")
     }
+    // Terminal output may go to an agent, so the user reviews a change in a window.
+    if rule.action != nil { try store.review(rule.reviewText) }
+    try store.confirm(rule.approval)
+    let expired = try rules().filter { $0.conflicts(with: rule) && !$0.active(at: Date()) }
     try insert(rule)
     for old in expired { try FileManager.default.removeItem(at: file(old.id)) }
     print("Allowed \(rule.id)")
