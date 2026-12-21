@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight}.swift -o "$work/secret"
+swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents}.swift -o "$work/secret"
 cd "$work"
 export PATH="$work:$PATH"
 [ "$(secret list fixture/dev)" = fixture/dev ]
@@ -35,4 +35,8 @@ grep -q '"keychain":true' result
 if secret generate fixture/dev > result 2>error; then exit 1; fi
 secret edit fixture/dev --description demo
 [ "$(secret run --env SAMPLE=fixture/dev -- /bin/echo --json)" = '--json' ]
+secret agents list --json > agents.json
+grep -q '"name":"orca","skill":"hosted"' agents.json
+if secret setup </dev/null > result 2>error; then exit 1; fi
+grep -q 'interactive terminal' error
 echo "Fixture integration passed"

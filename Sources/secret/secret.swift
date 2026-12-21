@@ -3,6 +3,9 @@ import Prompt
 import Security
 
 let usage = """
+  secret setup                          Choose detected agent skills interactively
+  secret agents list [--json]           Check PATH and skill files
+  secret agents install [AGENT...]      Link selected or detected skills
   secret doctor | version               Optional trailing --json
   secret exists NAME | validate PROFILE Optional trailing --json
   secret generate NAME [LENGTH]         Create only, default 32 characters
@@ -96,6 +99,7 @@ struct CLI {
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
+    case ("setup", _), ("agents", _): try Agents().run(args)
     case ("run", _): try launch(Array(args.dropFirst()), store: store)
     case ("generate", 2...3):
       let length = args.count == 3 ? Int(args[2]) ?? 0 : 32

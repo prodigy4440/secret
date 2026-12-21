@@ -1,0 +1,116 @@
+import Foundation
+
+struct AgentStatus: Encodable {
+  let name: String
+  let detected: Bool
+  let skill: String
+}
+
+struct Agents {
+  static let roots = ["claude": ".claude", "codex": ".agents", "omp": ".omp/agent"]
+  private let fm = FileManager.default
+  let home: URL
+  let paths: [String]
+  var source: URL { home.appendingPathComponent(".local/share/secret/skills/secret") }
+
+  init(
+    home: URL = FileManager.default.homeDirectoryForCurrentUser,
+    path: String = ProcessInfo.processInfo.environment["PATH"] ?? ""
+  ) {
+    self.home = home
+    paths = path.split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+  }
+
+  func destination(_ key: String) throws -> URL {
+    guard let root = Self.roots[key] else {
+      throw Failure("Choose claude, codex or omp. Orca uses its hosted agent's skill.")
+    }
+    return home.appendingPathComponent(root + "/skills/secret", isDirectory: false)
+  }
+
+  func status() -> [AgentStatus] {
+    (Array(Self.roots.keys) + ["orca"]).sorted().map { key in
+      let detected = paths.contains { fm.isExecutableFile(atPath: $0 + "/" + key) }
+      guard let target = try? destination(key) else {
+        return AgentStatus(name: key, detected: detected, skill: "hosted")
+      }
+      let file = target.appendingPathComponent("SKILL.md")
+      let skill: String
+      if fm.isReadableFile(atPath: file.path) {
+        skill = "present"
+      } else if fm.fileExists(atPath: target.path)
+        || (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil
+      {
+        skill = "conflict"
+      } else {
+        skill = "missing"
+      }
+      return AgentStatus(name: key, detected: detected, skill: skill)
+    }
+  }
+
+  func install(_ name: String) throws {
+    let target = try destination(name)
+    let guide = source.appendingPathComponent("SKILL.md")
+    guard fm.isReadableFile(atPath: guide.path) else {
+      throw Failure("Missing shared skill. Run ./install.sh first.")
+    }
+    if fm.contentsEqual(atPath: guide.path, andPath: target.appendingPathComponent("SKILL.md").path)
+    {
+      return
+    }
+    let parent = target.deletingLastPathComponent()
+    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+    // symlink creation fails atomically if any file or dangling link already occupies the path.
+    try fm.createSymbolicLink(at: target, withDestinationURL: source)
+  }
+
+  func run(_ args: [String]) throws {
+    let rows = status()
+    let detected = rows.filter { $0.detected && $0.name != "orca" }.map(\.name)
+    var selected: [String]
+    if args == ["agents", "list", "--json"] {
+      try emitJSON(rows)
+      return
+    }
+    if args == ["agents", "list"] || args == ["setup"] {
+      for row in rows {
+        print("\(row.name): \(row.detected ? "on PATH" : "not on PATH"), skill \(row.skill)")
+      }
+      print("Orca uses the skill of the agent running in its terminal.")
+      if args[0] == "agents" { return }
+      guard isatty(STDIN_FILENO) == 1 else {
+        throw Failure("Use an interactive terminal or secret agents install AGENT...")
+      }
+      selected = []
+      for row in rows where row.detected && row.skill == "missing" {
+        print("Link \(row.name) skill at \(try destination(row.name).path)? [y/N] ", terminator: "")
+        fflush(stdout)
+        guard let answer = readLine() else { throw Failure("Setup cancelled") }
+        if ["y", "yes"].contains(answer.lowercased()) { selected.append(row.name) }
+      }
+      if selected.isEmpty {
+        print("No changes.")
+        return
+      }
+    } else if args.starts(with: ["agents", "install"]) {
+      selected = args.count == 2 ? detected : Array(args.dropFirst(2))
+      guard !selected.isEmpty else { throw Failure("No supported agent CLIs found on PATH") }
+    } else {
+      throw Failure(usage)
+    }
+    for key in selected { _ = try destination(key) }
+    var failures = [String]()
+    for key in selected {
+      do {
+        try install(key)
+        print("\(key): skill ready")
+      } catch {
+        let message = (error as? Failure)?.description ?? error.localizedDescription
+        failures.append("\(key): \(message) at \(try destination(key).path)")
+      }
+    }
+    if !failures.isEmpty { throw Failure(failures.joined(separator: "\n")) }
+    print("Restart agent sessions to refresh skill discovery.")
+  }
+}

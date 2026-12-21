@@ -70,7 +70,29 @@ These are checks inside the CLI. They do not install Keychain biometric ACLs or 
 
 ## Agents and checks
 
-Run ./agents.sh to link the skill for Claude Code, OMP and global Codex discovery. The repository also contains a local Codex link. Restart agent sessions to refresh discovery. In Orca, use the configured agent's skill and ensure ~/.local/bin is on PATH.
+Run `./install.sh` first. It installs the CLI and a copy of the shared guide in `~/.local/share/secret/skills/secret`. Run it again after updating the guide.
+
+```sh
+secret agents list          # Inspect CLI and skill discovery
+secret agents list --json   # Same inventory for scripts
+secret setup                # Choose missing skills interactively
+secret agents install codex # Explicit selection, no prompts
+```
+
+Setup checks absolute directories on PATH without launching agents. It asks separately for each detected CLI with a missing skill. Return skips the skill. For unattended setup, `secret agents install` links all detected supported agents. Pass one or more names to select targets even when their CLIs are absent from PATH.
+
+| Target | Skill location |
+|---|---|
+| claude | `~/.claude/skills/secret` |
+| codex | `~/.agents/skills/secret` |
+| omp | `~/.omp/agent/skills/secret` |
+| orca | Uses the agent running in its terminal |
+
+The installer leaves existing files and links intact. A matching guide counts as installed. If a target conflicts or is read-only, installation continues for the remaining targets and exits with an error. Inspect any conflicts before retrying. The older `./agents.sh` script links directly to the checkout. The repository also contains a local Codex link.
+
+Restart agent sessions to refresh discovery. A present skill means a readable guide exists. It does not confirm that an agent loaded it or can access Keychain. In Orca, make sure `~/.local/bin` is on PATH in the terminal running your agent.
+
+### Verification
 
 - ./check.sh runs unit tests with Xcode.
 - ./integration.sh compiles a separate fixture binary and checks command injection, broker denial, preview and completions without using Keychain.
