@@ -22,10 +22,11 @@ struct Store {
         }
     }
 
-    func save(_ name: String, _ value: String) throws {
-        let data = [kSecValueData as String: Data(value.utf8)]
+    func save(_ name: String, _ value: String, replace: Bool = true, description: String? = nil) throws {
+        var data: [String:Any] = [kSecValueData as String: Data(value.utf8)]
+        if let description { data[kSecAttrComment as String] = description }
         let status = SecItemAdd(query(name).merging(data) { _, v in v } as CFDictionary, nil)
-        if status == errSecDuplicateItem {
+        if replace && status == errSecDuplicateItem {
             try check(SecItemUpdate(query(name) as CFDictionary, data as CFDictionary))
         } else { try check(status) }
     }
@@ -50,6 +51,19 @@ struct Store {
         try check(status)
         guard let rows = items as? [[String: Any]] else { throw Failure("Invalid Keychain response") }
         return rows.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
+    }
+
+    func attributes(_ name: String) throws -> [String:Any] {
+        var q = query(name)
+        q[kSecReturnAttributes as String] = true
+        var item: CFTypeRef?
+        try check(SecItemCopyMatching(q as CFDictionary, &item))
+        guard let attrs = item as? [String:Any] else { throw Failure("Missing attributes") }
+        return attrs
+    }
+
+    func update(_ name: String, _ changes: [String:Any]) throws {
+        try check(SecItemUpdate(query(name) as CFDictionary, changes as CFDictionary))
     }
 
     func delete(_ name: String) throws {
