@@ -6,7 +6,7 @@ mcp_test="$PWD/Integration/mcp.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
-swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project,Access,MCP}.swift -o "$work/secret"
+swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project,Access,Allow,Fields,MCP}.swift -o "$work/secret"
 echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"

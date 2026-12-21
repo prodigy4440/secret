@@ -70,12 +70,41 @@ struct Workspace: Codable, Hashable {
 }
 
 struct AccessRule: Codable, Hashable {
-  let id:UUID
-  let agent:Client
-  let workspace:Workspace
-  let name:String
-  let url:String?
-  let minutes:Int
+  /// What the agent may do with the credential. None of these return its value.
+  enum Kind: String, Codable { case metadata, check, fetch }
+
+  let id: UUID
+  let agent: Client
+  let workspace: Workspace
+  let name: String
+  let url: String?
+  let minutes: Int
+  let kind: Kind
+  let fields: FieldList?
+  // Grants written by v0.4.0 have no dates and never expire.
+  let created: Date?
+  let expires: Date?
+
+  init(
+    id: UUID, agent: Client, workspace: Workspace, name: String, url: String?, minutes: Int,
+    kind: Kind? = nil, fields: FieldList? = nil, created: Date? = nil, expires: Date? = nil
+  ) {
+    self.id = id
+    self.agent = agent
+    self.workspace = workspace
+    self.name = name
+    self.url = url
+    self.minutes = minutes
+    self.kind = kind ?? (url == nil ? .metadata : .check)
+    self.fields = fields
+    self.created = created
+    self.expires = expires
+  }
+
+  func active(at now: Date) -> Bool {
+    guard let created, let expires else { return created == nil && expires == nil }
+    return created <= now && now < expires
+  }
 
   func validateRule() throws {
     try validate(name)
@@ -83,6 +112,63 @@ struct AccessRule: Codable, Hashable {
       throw Failure("Use 0–15 minutes for non-production broker checks only")
     }
     if let url { _ = try endpoint(url) }
+    guard (kind == .metadata) == (url == nil), (kind == .fetch) == (fields != nil) else {
+      throw Failure("Grant type does not match its limits")
+    }
+    switch (created, expires) {
+    case (nil, nil): break
+    case (let created?, let expires?):
+      guard Self.lifetime.contains(expires.timeIntervalSince(created)) else {
+        throw Failure("Grants last from 1 hour to 90 days")
+      }
+    default: throw Failure("Incomplete grant dates")
+    }
+  }
+
+  static let lifetime: ClosedRange<TimeInterval> = 3600...(90 * 86400)
+}
+
+/// Grants are nested under "grant" so v0.4.0 refuses them instead of ignoring newer limits.
+enum GrantFormat {
+  private struct Envelope: Codable {
+    let version: Int
+    let grant: AccessRule
+  }
+  private struct V040: Codable {
+    let id: UUID
+    let agent: Client
+    let workspace: Workspace
+    let name: String
+    let url: String?
+    let minutes: Int
+  }
+  private static let oldKeys: Set = ["id", "agent", "workspace", "name", "url", "minutes"]
+  private static let newKeys = oldKeys.union(["kind", "fields", "created", "expires"])
+
+  static func encode(_ rule: AccessRule) throws -> Data {
+    guard rule.created != nil, rule.expires != nil else { throw Failure("New grants must expire") }
+    return try JSONEncoder().encode(Envelope(version: 2, grant: rule))
+  }
+
+  static func decode(_ data: Data) throws -> AccessRule {
+    guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      throw Failure("Expected a grant")
+    }
+    if json["version"] == nil {
+      guard Set(json.keys).isSubset(of: oldKeys) else { throw Failure("Unknown grant setting") }
+      let old = try JSONDecoder().decode(V040.self, from: data)
+      return AccessRule(
+        id: old.id, agent: old.agent, workspace: old.workspace, name: old.name, url: old.url,
+        minutes: old.minutes)
+    }
+    guard Set(json.keys) == ["version", "grant"], let grant = json["grant"] as? [String: Any],
+      Set(grant.keys).isSubset(of: newKeys)
+    else { throw Failure("Unknown grant setting") }
+    let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+    guard envelope.version == 2, envelope.grant.created != nil, envelope.grant.expires != nil else {
+      throw Failure("Unsupported grant")
+    }
+    return envelope.grant
   }
 }
 
@@ -95,30 +181,40 @@ struct AccessFile {
     guard FileManager.default.fileExists(atPath:directory.path) else { return [] }
     let urls = try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)
     return try urls.filter { $0.pathExtension == "json" }.map { url in
-      let info = try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
-      guard info.isRegularFile == true, info.isSymbolicLink != true else { throw Denied("Invalid rule file") }
-      let rule = try JSONDecoder().decode(AccessRule.self,from:Data(contentsOf:url))
-      guard file(rule.id).lastPathComponent == url.lastPathComponent else { throw Denied("Rule ID mismatch") }
-      try rule.validateRule()
-      return rule
+      do {
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true else {
+          throw Failure("Not a regular file")
+        }
+        let rule = try GrantFormat.decode(Data(contentsOf: url))
+        guard file(rule.id).lastPathComponent == url.lastPathComponent else {
+          throw Failure("Grant ID mismatch")
+        }
+        try rule.validateRule()
+        return rule
+      } catch {
+        // One unreadable grant blocks all of them, so say which file needs attention.
+        throw Denied(
+          "Invalid or newer grant file. Update secret, or remove the file and grant again: \(url.path)")
+      }
     }.sorted { $0.id.uuidString < $1.id.uuidString }
   }
 
   func insert(_ rule:AccessRule) throws {
     try rule.validateRule()
     try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-    let data = try JSONEncoder().encode(rule)
+    let data = try GrantFormat.encode(rule)
     try data.write(to:file(rule.id),options:.withoutOverwriting)
   }
 
-  func matching(_ agent:Client,_ workspace:Workspace) throws -> [AccessRule] {
-    let selected = try rules().filter { $0.agent == agent && $0.workspace == workspace }
+  func matching(_ agent:Client,_ workspace:Workspace,now:Date = Date()) throws -> [AccessRule] {
+    let selected = try rules().filter { $0.agent == agent && $0.workspace == workspace && $0.active(at: now) }
     guard Set(selected.map(\.name)).count == selected.count else { throw Denied("Duplicate rules") }
     return selected
   }
 
   func manage(_ args:[String],store:Store) throws {
-    if args == ["list"] { try emitJSON(rules()); return }
+    if args == ["list"] { try emitJSON(rules().map { $0.summary(at: Date()) }); return }
     if args.count == 2, args[0]=="revoke", let id = UUID(uuidString:args[1]) {
       guard let rule = try rules().first(where: { $0.id == id }) else { throw Failure("Unknown rule") }
       try store.audit.begin("revoke/\(rule.agent.rawValue)/\(rule.workspace.label)",rule.name,native:false)
@@ -126,19 +222,26 @@ struct AccessFile {
       print("Revoked \(id)")
       return
     }
-    guard [3,4,6].contains(args.count), args[0]=="allow", let agent=Client(rawValue:args[1]),
-          args.count == 3 || args[3]=="--broker", args.count != 6 || args[4]=="--minutes" else { throw Failure(usage) }
-    let name = args[2], workspace = try Workspace.current()
-    let minutes = args.count == 6 ? Int(args[5]) ?? -1 : 0
-    try validate(name)
+    guard args.first == "allow" else { throw Failure(usage) }
+    let request = try parseAllow(Array(args.dropFirst()))
+    let agent = request.agent, name = request.name, workspace = try Workspace.current()
     try store.audit.begin("allow/\(agent.rawValue)/\(workspace.label)",name,native:false)
     let policy = try store.policy(name)
-    let url = args.count > 3 ? try endpoint(policy).absoluteString : nil
-    let rule = AccessRule(id:UUID(),agent:agent,workspace:workspace,name:name,url:url,minutes:minutes)
-    try rule.validateRule()
+    let url = request.kind == .metadata ? nil : try endpoint(policy).absoluteString
     guard try !matching(agent,workspace).contains(where: { $0.name == name }) else { throw Failure("Revoke the existing rule first") }
-    try store.confirm("Allow \(agent.rawValue) in \(workspace.path) to see \(name): \(url ?? "metadata only"), reuse \(minutes) min")
+    // Whole seconds keep the stored, displayed and enforced times the same.
+    let created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    let rule = AccessRule(
+      id: UUID(), agent: agent, workspace: workspace, name: name, url: url,
+      minutes: request.minutes, kind: request.kind, fields: request.fields, created: created,
+      expires: created.addingTimeInterval(request.lifetime))
+    try rule.validateRule()
+    try store.confirm(rule.approval)
+    let expired = try rules().filter {
+      $0.agent == agent && $0.workspace == workspace && $0.name == name && !$0.active(at: Date())
+    }
     try insert(rule)
+    for old in expired { try FileManager.default.removeItem(at: file(old.id)) }
     print("Allowed \(rule.id)")
   }
 }

@@ -4,7 +4,8 @@ import Security
 let usage = """
   secret mcp                            Run the local stdio server
   secret access list | revoke UUID      Manage MCP workspace rules
-  secret access allow AGENT NAME [--broker [--minutes 0..15]]
+  secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD]
+                      [--minutes 0..15] [--expires 1h..90d]
   secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)
   secret unprotect NAME --yes            Remove explicit Touch ID after approval
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
