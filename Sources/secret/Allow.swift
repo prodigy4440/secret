@@ -74,6 +74,16 @@ extension AccessRule {
     return "Allow \(agent.rawValue) to \(scope) in \(workspace.path)\(until). Reuse: \(minutes) min"
   }
 
+  /// Text for the approval prompt each time the grant is used. It always names the fields a
+  /// fetch grant can read, because one approval can cover both a check and a fetch.
+  var usePrompt: String {
+    let request =
+      fields.map { "Read \($0.paths.joined(separator: ", ")) from \(url ?? "")" }
+      ?? "GET \(url ?? "")"
+    return "\(request) using \(name) for \(agent.rawValue) in \(workspace.path)."
+      + " Reuse: \(minutes) min"
+  }
+
   func summary(at now: Date) -> GrantSummary {
     GrantSummary(
       id: id, agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,

@@ -20,6 +20,10 @@ struct Store {
     _ = try await Broker().fetch(url,token:read(name),statusOnly:true)
   }
 
+  func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
+    try await Broker().fetch(url, token: read(name))
+  }
+
   func checkBackend() throws {
     guard native else { return }
     guard let task = SecTaskCreateFromSelf(nil),

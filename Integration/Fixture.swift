@@ -14,9 +14,19 @@ struct Store {
   func checkEndpoint(_ url:URL,name:String) async throws {
     guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else { throw Denied("Bad target") }
   }
+  /// Pretend service response. Only approved fields may reach the agent.
+  func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
+    try await checkEndpoint(url, name: name)
+    return Broker.Reply(
+      status: 200, json: ["status": "ok", "plan": ["name": "pro"], "email": "private-field"])
+  }
   func confirm(_ reason: String) throws {
+    if let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) {
+      Thread.sleep(forTimeInterval: delay)
+    }
     guard
-      reason.hasPrefix("Allow ") || reason.hasPrefix("GET https://example.invalid ") || reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
+      reason.hasPrefix("Allow ") || reason.hasPrefix("GET https://example.invalid ")
+        || reason.hasPrefix("Read status, plan.name, missing from https://example.invalid ") || reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
     else {
       throw Denied("Simulated biometric cancellation")
     }
@@ -34,7 +44,9 @@ struct Store {
     }
     guard try names().contains(name) else { throw Failure("Unknown fixture") }
     if name == "fixture/broker" {
-      return [kSecAttrGeneric as String: Data("https://example.invalid".utf8), kSecAttrModificationDate as String: Date(timeIntervalSince1970:0)]
+      let changed = FileManager.default.fileExists(atPath: "fixture-url-changed")
+      let url = changed ? "https://changed.invalid" : "https://example.invalid"
+      return [kSecAttrGeneric as String: Data(url.utf8), kSecAttrModificationDate as String: Date(timeIntervalSince1970:0)]
     }
     return [:]
   }
