@@ -7,16 +7,54 @@ struct Failure: Error, CustomStringConvertible {
 }
 
 struct Store {
-  private func query(_ name: String? = nil) -> [String: Any] {
+  let native: Bool
+  let audit = Audit()
+
+  init(native: Bool = false) { self.native = native }
+
+  func confirm(_ reason: String) throws { try authenticate(reason) }
+
+  func checkBackend() throws {
+    guard native else { return }
+    guard let task = SecTaskCreateFromSelf(nil),
+      let identity = SecTaskCopyValueForEntitlement(
+        task, "com.apple.application-identifier" as CFString, nil) as? String,
+      !identity.isEmpty
+    else {
+      throw Failure(
+        "Native mode requires a signed build with a provisioned application identifier. No login Keychain fallback."
+      )
+    }
+  }
+
+  func query(_ name: String? = nil) -> [String: Any] {
     var q: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "local.secret.cli.v1",
+      kSecAttrService as String: native ? "local.secret.native.v1" : "local.secret.cli.v1",
     ]
+    if native { q[kSecUseDataProtectionKeychain as String] = true }
     if let name { q[kSecAttrAccount as String] = name }
     return q
   }
 
+  func creationAttributes(_ name: String) throws -> [String: Any] {
+    var attrs = query(name)
+    if native {
+      guard
+        let acl = SecAccessControlCreateWithFlags(
+          nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, nil)
+      else { throw Failure("Unable to create biometric access control") }
+      attrs[kSecAttrAccessControl as String] = acl
+    }
+    return attrs
+  }
+
   private func check(_ status: OSStatus) throws {
+    if status == errSecAuthFailed || status == errSecUserCanceled
+      || status == errSecInteractionNotAllowed
+    {
+      throw Denied("Keychain authentication denied")
+    }
     if status != errSecSuccess {
       throw Failure(SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status)")
     }
@@ -27,7 +65,8 @@ struct Store {
   {
     var data: [String: Any] = [kSecValueData as String: Data(value.utf8)]
     if let description { data[kSecAttrComment as String] = description }
-    let status = SecItemAdd(query(name).merging(data) { _, v in v } as CFDictionary, nil)
+    let item = try creationAttributes(name).merging(data) { _, v in v }
+    let status = SecItemAdd(item as CFDictionary, nil)
     if replace && status == errSecDuplicateItem {
       try check(SecItemUpdate(query(name) as CFDictionary, data as CFDictionary))
     } else {

@@ -17,7 +17,7 @@ name="secret-$version-macos-universal"
 root="$stage/$name"
 mkdir -p "$root/skills/secret" dist
 install -m 755 "$bin/secret" "$root/secret"
-cp README.md smoke.sh "$root/"
+cp README.md smoke.sh verify-protection.sh "$root/"
 cp skills/secret/SKILL.md "$root/skills/secret/"
 install -m 755 install-binary.sh "$root/install.sh"
 codesign --force --sign - --timestamp=none "$root/secret"

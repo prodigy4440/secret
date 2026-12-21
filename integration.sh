@@ -5,7 +5,7 @@ terminal_test="$PWD/Integration/terminal.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
-swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project}.swift -o "$work/secret"
+swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project}.swift -o "$work/secret"
 echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"
@@ -49,4 +49,26 @@ secret agents list --json > agents.json
 grep -q '"name":"orca","skill":"hosted"' agents.json
 if secret setup </dev/null > result 2>error; then exit 1; fi
 grep -q 'interactive terminal' error
+echo "Checking protection and audit outcomes"
+secret unprotect fixture/locked --yes 2>error
+grep -q 'Fixture confirmation requested' error
+for key in fixture/cancel fixture/broker fixture/prod/key fixture/dev; do
+  if secret unprotect "$key" --yes 2>error; then exit 1; fi
+done
+if secret unprotect fixture/locked 2>error; then exit 1; fi
+if secret --native get fixture/dev > result 2>error; then exit 1; fi
+test ! -s result
+secret run --env SAMPLE=fixture/dev -- /bin/echo private-argument >/dev/null
+secret history > history
+grep -q 'unprotect fixture/locked success$' history
+grep -q 'unprotect fixture/cancel denied$' history
+grep -q 'run fixture/broker denied$' history
+grep -q 'run fixture/dev injected$' history
+grep -q 'rotate fixture/missing failed$' history
+grep -q 'rotate fixture/locked success$' history
+if grep -Eq 'fixture-value|private-argument|replacement|example.invalid|--env|demo' history; then exit 1; fi
+mv audit/audit.log audit/old
+ln -s old audit/audit.log
+if secret history >result 2>error; then exit 1; fi
+test ! -s result
 echo "Fixture integration passed"

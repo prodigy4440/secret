@@ -49,3 +49,9 @@ exercise(["pick"], [(b"Filter:", b"\x1b[B"), (b"> fixture/dev", b"fxbr"),
                     (b"Filter: fxbr", b"\x03"), (b"Cancelled", None)], 1)
 exercise(["add", "fixture/new"], [(b"optional", b"\n"), (b"Enter secret:", b"\n"),
                                   (b"secret: Use an interactive terminal", None)], 1)
+exercise(["rotate", "fixture/dev"], [(b"Enter secret:", b"replacement\n"),
+                                     (b"Updated fixture/dev", None)], 0)
+exercise(["rotate", "fixture/missing"], [(b"Unknown fixture", None)], 1)
+exercise(["rotate", "fixture/locked"], [(b"Fixture confirmation requested", None),
+                                         (b"Enter secret:", b"replacement\n"),
+                                         (b"Updated fixture/locked", None)], 0)
