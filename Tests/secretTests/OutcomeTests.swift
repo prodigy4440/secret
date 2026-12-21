@@ -40,9 +40,9 @@ final class DropServer: @unchecked Sendable {
     }
     precondition(bound)
     port = UInt16(bigEndian: address.sin_port)
-    let listener = listener
+    let socket = listener
     Thread.detachNewThread { [weak self] in
-      while case let client = accept(listener, nil, nil), client >= 0 {
+      while case let client = accept(socket, nil, nil), client >= 0 {
         Thread.detachNewThread { self?.serve(client) }
       }
     }
