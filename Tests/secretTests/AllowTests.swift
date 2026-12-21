@@ -1,0 +1,83 @@
+import XCTest
+
+@testable import secret
+
+final class AllowTests: XCTestCase {
+  let day: TimeInterval = 86400
+  func parse(_ text: String) throws -> AllowRequest {
+    try parseAllow(text.split(separator: " ").map(String.init))
+  }
+
+  func testDefaults() throws {
+    XCTAssertEqual(
+      try parse("codex app/dev/key"),
+      AllowRequest(
+        agent: .codex, name: "app/dev/key", kind: .metadata, fields: nil, minutes: 0,
+        lifetime: 30 * day))
+    XCTAssertEqual(try parse("claude app/dev/key --broker --minutes 5").kind, .check)
+  }
+
+  func testOptionsInAnyOrder() throws {
+    let expected = AllowRequest(
+      agent: .omp, name: "app/dev/key", kind: .fetch, fields: try FieldList("status,plan.name"),
+      minutes: 5, lifetime: 7 * day)
+    XCTAssertEqual(
+      try parse("omp app/dev/key --fetch status,plan.name --minutes 5 --expires 7d"), expected)
+    XCTAssertEqual(
+      try parse("omp app/dev/key --expires 7d --minutes 5 --fetch status,plan.name"), expected)
+  }
+
+  func testExpiryLimits() throws {
+    XCTAssertEqual(try parse("codex a --expires 1h").lifetime, 3600)
+    XCTAssertEqual(try parse("codex a --expires 90d").lifetime, 90 * day)
+    for value in ["0h", "91d", "2161h", "7", "d", "-1d", "1.5d", "7D", "99999999999999999999d"] {
+      XCTAssertThrowsError(try parse("codex a --expires \(value)"), value)
+    }
+  }
+
+  func testInvalidRequests() {
+    for text in [
+      "", "codex", "other a", "codex ../a", "codex a --broker --fetch x", "codex a --minutes 5",
+      "codex a --broker --broker", "codex a --fetch x --fetch y", "codex a --fetch",
+      "codex a --broker --minutes 16", "codex a --broker --minutes x", "codex a --unknown",
+      "codex a b", "codex a --expires 1d --expires 2d", "codex app/prod/a --broker --minutes 1",
+    ] {
+      XCTAssertThrowsError(try parse(text), text)
+    }
+  }
+
+  func rule(_ kind: AccessRule.Kind, fields: String? = nil) throws -> AccessRule {
+    AccessRule(
+      id: UUID(), agent: .codex, workspace: Workspace(path: "/work/app", device: 1, inode: 2),
+      name: "app/dev/key", url: kind == .metadata ? nil : "https://example.invalid/account",
+      minutes: 0, kind: kind, fields: try fields.map { try FieldList($0) },
+      created: Date(timeIntervalSince1970: 1_800_000_000),
+      expires: Date(timeIntervalSince1970: 1_800_086_400))
+  }
+
+  func testApprovalNamesEveryLimit() throws {
+    let text = try rule(.fetch, fields: "status,plan.name").approval
+    for part in [
+      "codex", "status, plan.name", "https://example.invalid/account", "app/dev/key", "/work/app",
+      "2027-01-16",
+    ] {
+      XCTAssertTrue(text.contains(part), "\(part) missing from: \(text)")
+    }
+    XCTAssertTrue(try rule(.metadata).approval.contains("name only"))
+  }
+
+  func testSummaryKeepsOldKeysAndShowsExpiry() throws {
+    func json(_ rule: AccessRule, _ now: Date) throws -> [String: Any] {
+      let data = try JSONEncoder().encode(rule.summary(at: now))
+      return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    }
+    let grant = try rule(.fetch, fields: "status")
+    let active = try json(grant, grant.created!)
+    XCTAssertEqual(
+      Set(active.keys),
+      ["id", "agent", "workspace", "name", "url", "minutes", "kind", "fields", "expires", "expired"])
+    XCTAssertEqual(active["expires"] as? String, "2027-01-16T08:00:00Z")
+    XCTAssertEqual(active["expired"] as? Bool, false)
+    XCTAssertEqual(try json(grant, grant.expires!)["expired"] as? Bool, true)
+  }
+}

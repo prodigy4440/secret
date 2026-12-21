@@ -17,7 +17,11 @@ struct Store {
   func agent(_ pid:pid_t) throws -> Client { try Client.identify(pid) }
 
   func checkEndpoint(_ url:URL,name:String) async throws {
-    try await Broker().fetch(url,token:read(name),statusOnly:true)
+    _ = try await Broker().fetch(url,token:read(name),statusOnly:true)
+  }
+
+  func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
+    try await Broker().fetch(url, token: read(name))
   }
 
   func checkBackend() throws {

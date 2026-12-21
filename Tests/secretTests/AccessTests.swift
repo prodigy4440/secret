@@ -6,7 +6,8 @@ import XCTest
 final class AccessTests:XCTestCase {
   let project = Workspace(path:"/work/app",device:42,inode:7)
   func rule(name:String="app/dev/key", minutes:Int=5) -> AccessRule {
-    AccessRule(id:UUID(),agent:.codex,workspace:project,name:name,url:"https://example.invalid",minutes:minutes)
+    AccessRule(id:UUID(),agent:.codex,workspace:project,name:name,url:"https://example.invalid",minutes:minutes,
+               created:Date(timeIntervalSinceNow:-60),expires:Date(timeIntervalSinceNow:86400))
   }
 
   func testExpiryAndRotation() throws {

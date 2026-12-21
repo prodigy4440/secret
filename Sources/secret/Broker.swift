@@ -9,6 +9,15 @@ func endpoint(_ text: String) throws -> URL {
 }
 
 final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  struct Reply {
+    let status: Int
+    let json: Any?
+  }
+
+  private let protocols: [AnyClass]
+  /// Tests pass a stub protocol here. Normal use keeps the system defaults.
+  init(protocols: [AnyClass] = []) { self.protocols = protocols }
+
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -18,9 +27,10 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     completionHandler(nil)
   }
 
-  func fetch(_ url: URL, token: String, statusOnly: Bool = false) async throws {
+  func fetch(_ url: URL, token: String, statusOnly: Bool = false) async throws -> Reply {
     try validateBearer(token)
     let config = URLSessionConfiguration.ephemeral
+    if !protocols.isEmpty { config.protocolClasses = protocols }
     config.urlCache = nil
     config.httpCookieStorage = nil
     config.urlCredentialStorage = nil
@@ -33,21 +43,39 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
       throw Failure("Request rejected")
     }
-    if statusOnly { return }
+    if statusOnly { return Reply(status: http.statusCode, json: nil) }
     var body = Data()
     for try await byte in bytes {
       guard body.count < 1_048_576 else { throw Failure("Response exceeds 1 MiB") }
       body.append(byte)
     }
-    guard body.range(of: Data(token.utf8)) == nil else {
-      throw Failure("Response contains credential")
-    }
-    let json = try JSONSerialization.jsonObject(with: body)
-    let output = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
-    guard output.range(of: Data(token.utf8)) == nil else {
-      throw Failure("Response contains credential")
-    }
-    FileHandle.standardOutput.write(output + Data([10]))
+    return Reply(status: http.statusCode, json: try rejectToken(token, body: body))
+  }
+}
+
+/// Decodes a JSON response, refusing it if the credential appears anywhere in it.
+func rejectToken(_ token: String, body: Data) throws -> Any {
+  let secret = Data(token.utf8)
+  guard body.range(of: secret) == nil else { throw Failure("Response contains credential") }
+  let json = try JSONSerialization.jsonObject(with: body)
+  // Writing an infinite number raises an exception Swift cannot catch.
+  guard JSONSerialization.isValidJSONObject(json) else { throw Failure("Unsupported number") }
+  let output = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+  // Decoded text also catches spellings such as "\/" that the encoded forms hide.
+  guard output.range(of: secret) == nil, !mentions(token, in: json) else {
+    throw Failure("Response contains credential")
+  }
+  return json
+}
+
+private func mentions(_ token: String, in json: Any) -> Bool {
+  func found(_ text: String) -> Bool { Data(text.utf8).range(of: Data(token.utf8)) != nil }
+  switch json {
+  case let text as String: return found(text)
+  case let list as [Any]: return list.contains { mentions(token, in: $0) }
+  case let object as [String: Any]:
+    return object.contains { found($0.key) || mentions(token, in: $0.value) }
+  default: return false
   }
 }
 
