@@ -1,0 +1,12 @@
+---
+name: secret
+description: Use the local macOS secret CLI to supply stored credentials to authorized commands or discover available credential names.
+---
+
+Use secret search TERM or secret list PREFIX for names only. Prefer explicit bindings such as
+`secret run --env API_KEY=app/dev/key -- trusted-command`.
+Review .secret.toml before using `secret run dev -- trusted-command`.
+Verify the executable and any project scripts are trusted with each injected value.
+Avoid get, environment dumps, shell tracing and verbose logs. Never paste values into chat.
+If an entry is missing, ask the user to run secret set NAME privately in a terminal.
+Confirm production use first.
