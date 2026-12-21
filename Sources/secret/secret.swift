@@ -1,8 +1,9 @@
 import Foundation
-import Prompt
 import Security
 
 let usage = """
+  secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
+  secret add [NAME]                     Create a new credential interactively
   secret setup                          Choose detected agent skills interactively
   secret agents list [--json]           Check PATH and skill files
   secret agents install [AGENT...]      Link selected or detected skills
@@ -12,7 +13,7 @@ let usage = """
   secret edit NAME --description TEXT
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret info NAME | rename OLD NEW
-  secret copy NAME | pick [PREFIX]       Clipboard expires after 30s
+  secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
@@ -99,6 +100,10 @@ struct CLI {
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
+    case ("init", _):
+      try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))
+    case ("add", 1...2):
+      try addEntry(args.dropFirst().first, store: store)
     case ("setup", _), ("agents", _): try Agents().run(args)
     case ("run", _): try launch(Array(args.dropFirst()), store: store)
     case ("generate", 2...3):
@@ -138,7 +143,7 @@ struct CLI {
       try Audit.record("rename-to", args[2])
       try store.update(name, [kSecAttrAccount as String: args[2]])
     case ("copy", 2), ("pick", 1...2):
-      let entry = args[0] == "copy" ? name : try pick(store.names().filter { $0.hasPrefix(name) })
+      let entry = args[0] == "copy" ? name : try pick(store.names(), query: name)
       _ = try store.authorize(entry, "copy")
       try copyValue(store.read(entry))
     case ("import", 3...4):
@@ -160,11 +165,7 @@ struct CLI {
     case ("set", 2), ("set", 4):
       guard args.count == 2 || args[2] == "--description" else { throw Failure(usage) }
       try validate(name)
-      var buffer = [CChar](repeating: 0, count: 8194)
-      let size = buffer.count
-      guard readpassphrase("Enter secret: ", &buffer, size, RPP_REQUIRE_TTY) != nil,
-        let value = String(validatingUTF8: buffer), (1...8192).contains(value.utf8.count)
-      else { throw Failure("Use an interactive terminal and 1–8192 bytes of UTF-8 text") }
+      let value = try hiddenValue()
       let exists = try store.names().contains(name)
       _ = try store.authorize(name, "set", creating: !exists)
       try store.save(name, value, replace: exists, description: args.count == 4 ? args[3] : nil)

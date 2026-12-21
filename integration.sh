@@ -1,15 +1,19 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
+terminal_test="$PWD/Integration/terminal.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents}.swift -o "$work/secret"
+swiftc -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Preflight,Agents,Project}.swift -o "$work/secret"
 cd "$work"
 export PATH="$work:$PATH"
 [ "$(secret list fixture/dev)" = fixture/dev ]
 [ "$(secret search BROKER)" = fixture/broker ]
 secret run --env SAMPLE=fixture/dev -- /bin/sh -c 'test "$SAMPLE" = fixture-value'
-printf '[dev]\nSAMPLE="fixture/dev"\n' > .secret.toml
+secret init dev --env SAMPLE=fixture/dev
+if secret init 2>error; then exit 1; fi
+if secret add fixture/new </dev/null 2>error; then exit 1; fi
+python3 "$terminal_test"
 secret run dev -- /bin/sh -c 'test "$SAMPLE" = fixture-value'
 if secret run --env SAMPLE=fixture/broker -- /usr/bin/true 2>error; then exit 1; fi
 grep -q 'Broker-only entry' error
