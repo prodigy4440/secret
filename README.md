@@ -125,6 +125,30 @@ The installer leaves existing files and links intact. A matching guide counts as
 
 Restart agent sessions to refresh discovery. A present skill means a readable guide exists. It does not confirm that an agent loaded it or can access Keychain. In Orca, make sure `~/.local/bin` is on PATH in the terminal running your agent.
 
+### Codex sandbox
+
+Codex's default sandbox blocks `secret run` twice. It denies writes to the audit log, and it exposes the macOS Keychain service only when network access is enabled. Create an opt-in profile at `~/.codex/secret.config.toml`, replacing `/Users/YOU` with your home directory:
+
+```toml
+default_permissions = "secret-cli"
+
+[features]
+network_proxy = true
+
+[permissions.secret-cli]
+extends = ":workspace"
+
+[permissions.secret-cli.filesystem]
+"/Users/YOU/.local/state/secret/audit.log" = "write"
+
+[permissions.secret-cli.network]
+enabled = true
+```
+
+Run any `secret` command that writes the log once outside Codex first, so that the file exists. Then start Codex with `codex -p secret`. Do not add `--sandbox`, which selects a different policy.
+
+With no allowed domains, the Codex proxy blocks internet requests. A command that needs a service also needs its exact host under `[permissions.secret-cli.network.domains]`. Commands in that session could then send injected values to that host. Allow only the log file. Its parent folder also holds MCP access grants, so making the folder writable would let an agent create its own grants. Commands in this profile can alter the audit log and request any Keychain entry that does not require Touch ID.
+
 ### Verification
 
 - ./check.sh runs unit tests with Xcode.
