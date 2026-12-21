@@ -65,12 +65,26 @@ extension Store {
     try validate(name)
     try Audit.record(action, name)
     let rule = creating ? "" : try policy(name)
-    if !rule.isEmpty && rule != "touch" && !["broker", "delete", "rename"].contains(action) {
+    if !rule.isEmpty && rule != "touch"
+      && !["broker", "delete", "rename", "rotate"].contains(action)
+    {
       throw Failure("Broker-only entry")
     }
     if force || production(name) || !rule.isEmpty {
       try authenticate("\(action) \(name) \(detail) \(rule)")
     }
     return rule
+  }
+}
+
+extension Store {
+  func rotate(_ name: String, prompt: () throws -> String) throws {
+    let rule = try authorize(name, "rotate")
+    let replacement = try prompt()
+    if !rule.isEmpty && rule != "touch" {
+      try validateBearer(replacement)
+    }
+    guard try policy(name) == rule else { throw Failure("Policy changed. Retry rotation.") }
+    try update(name, [kSecValueData as String: Data(replacement.utf8)])
   }
 }

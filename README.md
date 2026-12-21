@@ -79,7 +79,13 @@ secret protect app/dev/token https://api.example.org/account
 secret broker app/dev/token
 ```
 
-Only register a service authorized to receive that token. Check the URL in the biometric prompt. The broker rejects redirects, query strings, fragments and URL credentials. It accepts JSON objects or arrays up to 1 MiB. It rejects a literal token echo. A service can still return sensitive or encoded data. The CLI blocks get, copy, run, replacement and reconfiguration for broker entries. To rotate, prepare a replacement entry with a fresh token before deleting the old one.
+Only register a service authorized to receive that token. Check the URL in the biometric prompt. The broker rejects redirects, query strings, fragments and URL credentials. It accepts JSON objects or arrays up to 1 MiB. It rejects a literal token echo. A service can still return sensitive or encoded data. The CLI blocks get, copy, run, set and endpoint reconfiguration for broker entries.
+
+### Rotate a stored credential
+
+Run `secret rotate NAME` in a private terminal. This prompts for a new value after checking the existing entry and its access policy. It updates only the value. The description, biometric rule and fixed broker endpoint stay in place. Broker entries require bearer-token syntax. This operation never creates a missing entry.
+
+Create a replacement credential at the provider first. After updating the local copy, test the authorized operation before revoking the old credential at the provider. Rotation does not revoke remote credentials or update processes that already inherited the old value.
 
 These are checks inside the CLI. They do not install Keychain biometric ACLs or run a separate privileged daemon. Other programs with access to the same Keychain item can bypass them. The log in ~/.local/state/secret/audit.log records attempted value access and changes, including failures and test fixtures. It omits values, results, commands and metadata lookups. The local user can edit it.
 

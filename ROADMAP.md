@@ -25,7 +25,8 @@ The goal is to let local agents discover credential names and perform authorized
 ## v0.3.0 — Credential protection
 
 - [ ] Enforce biometric access with native Keychain controls and test denial outside the CLI
-- [ ] Support authorized rotation and removal of protection with recovery documentation
+- [x] Add an update-only rotation prompt with policy checks
+- [ ] Verify rotation on protected items and implement removal of protection with recovery documentation
 - [ ] Record access outcomes and test that logs omit credentials and command arguments
 - [ ] Define per-agent and per-workspace permissions, verified identities and expiring grants
 
@@ -51,3 +52,9 @@ The goal is to let local agents discover credential names and perform authorized
 ## Current security boundary
 
 The current broker and Touch ID checks run in the CLI. A program with independent access to the same Keychain item can bypass those checks. Injected values are visible to the launched process and its descendants. Use disposable values for live verification.
+
+## Native access-control experiment
+
+Compile with `swiftc Integration/native-probe.swift -o .build/native-probe` after creating .build. Running the result without arguments checks construction of an access control object and does not access saved entries. On an enrolled Mac in an appropriately signed environment, pass `--live` to test an isolated disposable entry in the Data Protection Keychain. This requires biometric approval. The test checks silent denial, reads the item with authentication and attempts cleanup.
+
+The release CLI remains on its original Keychain service. Before changing that default, verify a stable signing identity and Keychain entitlements across upgrades. Test denial from another process, biometric enrollment changes and recovery. Do not migrate live entries during the experiment.

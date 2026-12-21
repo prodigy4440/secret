@@ -72,3 +72,12 @@ final class GenerationTests: XCTestCase {
     }
   }
 }
+
+final class RotationTests: XCTestCase {
+  func testBearerValidationBeforeUpdatingBroker() {
+    XCTAssertNoThrow(try validateBearer("test-value.1=="))
+    for input in ["", "invalid value", "value\nheader"] {
+      XCTAssertThrowsError(try validateBearer(input))
+    }
+  }
+}

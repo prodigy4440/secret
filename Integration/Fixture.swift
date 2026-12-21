@@ -26,6 +26,11 @@ struct Store {
   }
   func delete(_ name: String) throws { fatalError() }
   func update(_ name: String, _ changes: [String: Any]) throws {
+    if name == "fixture/dev", changes.count == 1,
+      changes[kSecValueData as String] as? Data == Data("replacement".utf8)
+    {
+      return
+    }
     guard name == "fixture/dev", changes.count == 1,
       changes[kSecAttrComment as String] as? String == "demo"
     else {

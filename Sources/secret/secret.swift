@@ -11,6 +11,7 @@ let usage = """
   secret exists NAME | validate PROFILE Optional trailing --json
   secret generate NAME [LENGTH]         Create only, default 32 characters
   secret edit NAME --description TEXT
+  secret rotate NAME                   Replace an existing value with hidden input
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
@@ -162,6 +163,9 @@ struct CLI {
         _ = try store.authorize(key, "import", creating: true)
         try store.save(key, value, replace: false)
       }
+    case ("rotate", 2):
+      try store.rotate(name, prompt: hiddenValue)
+      print("Updated \(name)")
     case ("set", 2), ("set", 4):
       guard args.count == 2 || args[2] == "--description" else { throw Failure(usage) }
       try validate(name)

@@ -19,9 +19,7 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   }
 
   func fetch(_ url: URL, token: String) async throws {
-    guard token.wholeMatch(of: #/[a-zA-Z0-9._~+\/-]+=*/#) != nil else {
-      throw Failure("Expected a bearer token")
-    }
+    try validateBearer(token)
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
     config.httpCookieStorage = nil
@@ -49,5 +47,11 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       throw Failure("Response contains credential")
     }
     FileHandle.standardOutput.write(output + Data([10]))
+  }
+}
+
+func validateBearer(_ token: String) throws {
+  guard token.wholeMatch(of: #/[a-zA-Z0-9._~+\/-]+=*/#) != nil else {
+    throw Failure("Expected a bearer token")
   }
 }
