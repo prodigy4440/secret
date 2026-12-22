@@ -39,9 +39,16 @@ def run(*args, ok=True, text="", cwd=work, **env):
     return done.stdout + done.stderr
 
 
+def names():
+    """Isolated entries. service.sh leaves a damaged one, which `list` mentions on stderr."""
+    done = subprocess.run([program, "list", "--json"], env=environment, cwd=work, capture_output=True,
+                          text=True, timeout=60, check=True)
+    return json.loads(done.stdout)
+
+
 # Entries that were there before are not ours to delete.
 store.write_text("{}")
-KEEP = set(json.loads(run("list", "--json"))) if INSTALLED else set()
+KEEP = set(names()) if INSTALLED else set()
 
 
 def login(**entries):
@@ -64,7 +71,7 @@ def requests():
 def reset(*names, plain=()):
     """Starts with these broker-only entries in the service, and nothing else."""
     if INSTALLED:
-        for name in json.loads(run("list", "--json")):
+        for name in names():
             if name not in KEEP:
                 run("delete", name, "--yes")
         run("access", "revoke", "--all")
