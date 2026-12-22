@@ -5,7 +5,7 @@ fail() {
   echo "Smoke test failed: $1" >&2
   exit 1
 }
-secret generate "$name" 32 || fail "create disposable credential"
+secret generate "$name" 32 --login || fail "create disposable credential"
 trap 'secret delete "$name" --yes || echo "Cleanup failed for $name" >&2' EXIT
 secret exists "$name" || fail "find credential"
 # Compare independent reads inside the child. Never print the generated value.
