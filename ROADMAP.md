@@ -54,7 +54,19 @@ The goal is to let local agents discover credential names and perform authorized
 ## v0.6.0 — Isolated broker
 
 - [ ] Move credential access under a separate OS identity with authenticated callers
-- [ ] Test denial of direct Keychain access
+- [ ] Deny direct Keychain access from agent processes and unauthorized IPC callers
+- [ ] Verify revoked and expired grants, changed workspaces and invalid client identities are denied
+- [ ] Verify temporary approvals clear on broker restart or crash and no stale session access is reused
+
+## v0.7.0 — CLI authenticator support
+
+- [ ] Enroll TOTP credentials through hidden CLI input accepting a manual setup key or `otpauth://` URI
+- [ ] Support standalone TOTP credentials and TOTP credentials linked to a password, stored and authorized separately
+- [ ] Generate TOTP codes locally on demand without logging or caching codes or exposing the seed
+- [ ] Allow explicitly granted agents to request a current code without exposing the TOTP seed; require a separate OTP grant from password access
+- [ ] Test RFC 6238 vectors, time-step rollover, malformed enrollment data and audit-log redaction
+
+Optional follow-up: decode a user-selected local QR image for services that provide no manual setup key. Process it locally and treat the image as a secret.
 
 ## v1.0.0 — Distribution
 
