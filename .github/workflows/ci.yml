@@ -1,8 +1,9 @@
 name: macOS CI
 on:
   pull_request:
+  # Branches are checked by their pull request, so each update runs once.
   push:
-    branches: ['**']
+    branches: [main]
   workflow_call:
 
 permissions:
