@@ -63,6 +63,8 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 - [ ] Move credentials between the login Keychain and the service without losing one
 - [ ] Verify revoked and expired grants, changed workspaces and invalid client identities are denied
 - [ ] Verify temporary approvals clear on service restart or crash and no stale session access is reused
+- [ ] Add emergency grant revocation for all grants or a selected agent/workspace, clearing broker-side temporary approvals
+- [ ] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
 - [ ] Back up and restore isolated entries, and pass the attack checks and a security review
 
 ## v0.7.0 — CLI authenticator support
@@ -74,6 +76,18 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 - [ ] Test RFC 6238 vectors, time-step rollover, malformed enrollment data and audit-log redaction
 
 Optional follow-up: decode a user-selected local QR image for services that provide no manual setup key. Process it locally and treat the image as a secret.
+
+## v0.8.0 — Safer execution and credential review
+
+- [ ] Add opt-in `secret run --clean-env` with a documented minimal base environment and only explicitly mapped credential variables
+- [ ] Test that clean execution omits unrequested inherited variables and passes requested mappings
+- [ ] Add a read-only review of expired grants, explicit credential expiry dates and last-used information
+- [ ] Use provider-set or user-set expiry information; do not impose arbitrary password age expiration
+
+## v0.9.0 — File-backed credentials
+
+- [ ] Support SSH private keys and client certificates through `ssh-agent` or file descriptors without writing plaintext credential files to disk
+- [ ] Verify authorization, revocation and cleanup for file-backed credential use
 
 ## v1.0.0 — Distribution
 
