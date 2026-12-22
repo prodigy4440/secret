@@ -1,7 +1,7 @@
 import Foundation
 import LocalAuthentication
 
-let version = "0.5.0"
+let version = "0.5.1"
 
 func emitJSON<T: Encodable>(_ value: T) throws {
   let encoder = JSONEncoder()
