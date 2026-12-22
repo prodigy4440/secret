@@ -1,4 +1,4 @@
-# Authenticator codes (v0.7.0)
+# Logins and authenticator codes (v0.7.0)
 
 Status: waiting for the user's approval. Baseline: v0.6.0 plus `3ba3ee4`.
 
@@ -6,13 +6,15 @@ Status: waiting for the user's approval. Baseline: v0.6.0 plus `3ba3ee4`.
 
 Many sites ask for a 6-digit code from an authenticator app. `secret` will keep the **setup key** behind such codes and work out the current code when asked, so the user does not need to reach for a phone, and can let a chosen agent sign in without giving it the setup key.
 
+A code is mostly used together with a username and password. A **login** keeps the three under one name, such as `github`, so the user remembers one name instead of three.
+
 Two-step login helps because a stolen password is not enough. Keeping the setup key on the same Mac weakens that a little, so the design keeps the key where other programs cannot read it, and asks for a separate approval each time.
 
 ## Goals
 
 - Add a setup key by typing or pasting it, hidden, as plain text or as an `otpauth://` address.
 - Show or copy the current code after Touch ID.
-- Link a code to a password. Each still needs its own approval.
+- Save, find, use, change and remove a login by one name. Its password and code still need separate approvals.
 - Let an agent ask for a code through MCP only with its own kind of grant, and with Touch ID every time.
 - Outside adding, replacing, backing up and restoring, the setup key never enters a process owned by the user.
 - Never write a code or setup key to a log, error, history or program argument.
@@ -23,7 +25,8 @@ Two-step login helps because a stolen password is not enough. Keeping the setup 
 - Counter-based codes (HOTP), Steam codes, push approvals and passkeys.
 - Showing a stored setup key again, or exporting it to another app.
 - Codes in `secret run`, `.secret.toml` or `secret import`. A code expires too soon to be a setting.
-- Filling in codes in a browser. That belongs to v0.10.0.
+- Filling in websites, and storing a login's web address. Both belong to v0.10.0, which must match addresses safely.
+- Logins in the login Keychain, shared logins, and other fields such as security questions.
 
 ## Anti-goals
 
@@ -32,7 +35,9 @@ Two-step login helps because a stolen password is not enough. Keeping the setup 
 
 ## Decided with the user
 
-Setup keys are stored **only in the isolated service**. Without it, `secret otp` explains how to install it. On a Mac that cannot run the service, codes are not available. Allowing the login Keychain later stays possible. Taking it away later would break people's setups.
+Setup keys and logins are stored **only in the isolated service**. Without it, `secret otp` and `secret login` explain how to install it. On a Mac that cannot run the service, neither is available. Allowing the login Keychain later stays possible. Taking it away later would break people's setups.
+
+Logins are a complete feature of v0.7.0. The roadmap had them in v0.10.0.
 
 ## Approaches
 
@@ -42,26 +47,60 @@ Setup keys are stored **only in the isolated service**. Without it, `secret otp`
 | Encryption, approval, history, rename, backup | Existing code | Written and reviewed twice | Existing code |
 | Main cost | Every check of an entry's kind must be reviewed | Much more security code | Breaks the main goal |
 
+For logins:
+
+| | Entries that share a name (chosen) | Entries joined by stored links | One entry holding all three |
+|---|---|---|---|
+| Separate approvals for password and code | Yes | Yes | No, one key opens everything |
+| Existing passwords | Work once renamed to `NAME/password` | Need a link | Must be copied into a new form |
+| Main cost | Fixed names for the parts | Links that break on rename, delete and restore | Breaks the main rule |
+
 ## Commands
 
+### Logins
+
 ```sh
-secret otp add github/otp                          # Asks for the setup key, hidden
-secret otp add github/otp --for github/password    # Also links it
-secret otp github/otp                              # Touch ID, then the code
-secret otp github/password                         # The same, through the link
-secret otp github/otp --copy
-secret otp link github/otp github/password
-secret otp unlink github/otp
+secret login add github                    # Asks for username, password and optional setup key
+secret login add github --generate         # Creates the password instead of asking
+secret login list                          # Names, usernames and whether there is a code
+secret login github                        # Shows the username and what is saved
+secret login github --password             # Touch ID, then copies the password
+secret login github --otp                  # Touch ID, then copies the code
+secret login edit github --username NAME
+secret login rename github work/github
+secret login delete github --yes
 ```
 
+- `add` asks for everything and checks it before saving anything. It refuses if the login's password or code already exists, and says how to add the missing part instead. With `--generate`, it copies the new password. With a setup key, it prints the first code.
+- The username is optional and **visible without Touch ID**, like names and descriptions, because it tells accounts apart. The question says so.
+- `list` and `secret login github` need no approval and never show a password or code.
+- `rename` and `delete` cover the password and the code with one approval. `delete` first says that removing the code can lock the user out if the site still asks for one.
+- To change the password use `secret rotate github/password`. To add a code later use `secret otp add github/otp`.
+
+### Codes
+
+```sh
+secret otp add github/otp                  # Asks for the setup key, hidden
+secret otp github/otp                      # Touch ID, then the code
+secret otp github/otp --copy
+```
+
+- A code does not need a login. It can have any name.
 - `add` never replaces an entry. It accepts `--description` like `add` and `set`. It saves the key, then prints the current code, because most sites ask for one to finish the setup. That needs no Touch ID: the user has just typed the key. It also reminds the user to keep the site's recovery codes somewhere else.
 - `secret otp NAME` prints only the digits on standard output, and `Valid for 14 seconds` on standard error.
-- `--copy` clears the clipboard after 30 seconds, like `secret copy`.
-- `add`, `link` and `unlink` cannot be names of codes.
-- `delete`, `rename`, `edit` and `info` work as for other isolated entries. `rotate` asks for a new setup key.
-- `list` marks codes `(isolated, code)`. `info` shows the kind and the link. `list --json` keeps its current shape.
-- `get`, `copy`, `pick`, `run`, `protect`, `unprotect`, `broker`, `set` on an existing code, and `move --to login` refuse, and mention `secret otp NAME` where it helps. `validate` counts a code in a profile like a broker-only entry.
-- Tab completion offers the commands, and only codes and linked passwords as names.
+
+### Both
+
+- Copying clears the clipboard after 30 seconds, like `secret copy`.
+- Subcommand names, such as `add` and `list`, cannot be names of logins or codes.
+- `delete`, `rename`, `edit` and `info` work on each part as for other isolated entries. `rotate` asks for a new password or setup key.
+- `list` marks codes `(isolated, code)`. `info` shows a code's kind and a password's username. `list --json` keeps its current shape.
+- On a code, `get`, `copy`, `pick`, `run`, `protect`, `unprotect`, `broker`, `set` and `move --to login` refuse, and mention `secret otp NAME` where it helps. `validate` counts a code in a profile like a broker-only entry.
+- Tab completion offers the commands, login names and code names.
+
+### Clearer names for the login Keychain
+
+`--login` and `move --to login` mean the login Keychain, which would now be easy to confuse with a login. `--keychain` and `--to keychain` become the documented names. The old ones keep working.
 
 ## How it works
 
@@ -86,7 +125,7 @@ The service accepts only this exact form with rule `otp`, and refuses rule `otp`
 | Digits | 6 (default), 7 or 8 |
 | Period | 15 to 120 seconds, 30 by default |
 
-An address with another type, a repeated or unknown setting, or an invalid value is refused. The unknown settings `issuer` and `image` are common and are ignored. The error says which part is wrong and never repeats the input.
+An address with another type, a repeated or unknown setting, or an invalid value is refused. Only `issuer` and `image`, which are common, are ignored. The error says which part is wrong and never repeats the input.
 
 ### Deciding by kind
 
@@ -102,17 +141,17 @@ The code is worked out after the approval, so waiting at the prompt cannot give 
 
 Existing limits apply: one waiting prompt per connection, the pause after repeated refusals, and no short-term approval.
 
-### Links
+### Logins
 
-The code's entry stores the name of its password as a visible, tamper-proof detail. Both must be isolated, and a password has at most one code.
+A login is not stored anywhere as a separate thing. `github` is a login if there is an isolated password called `github/password`. Its code, if any, is `github/otp`. A password that is already isolated under such a name is a login without further steps, and others can be renamed.
 
-A link is only a shortcut for finding the code. It gives no access: approving one never releases the other, and grants never follow it. An agent must use the code's own name.
-
-- Adding with `--for` needs no approval, like adding any entry. `link` and `unlink` need one.
-- Renaming the password also updates the link. One approval covers both. The prompt ends with `and update its linked code`, which fits the limit of 200 bytes even with the longest names. The command prints the code's name. A crash halfway leaves the old name, the new name or both working, and never loses either entry.
-- Deleting the password, or moving it to the login Keychain, leaves the code. `info` then says that the linked password is missing.
-- Links work by name. If a password with that name is added later, the link finds it again. This is safe because a link gives no access, unlike a grant, which always ends with its entry.
-- `--for` and `link` need an existing isolated password. The service itself also accepts a missing one when adding, because a restore adds entries in name order. It always refuses a second code for the same password, and a link to another code.
+- The username is a new visible, tamper-proof detail of the password's entry. It has the same limits as a description. Setting it needs an approval, because the entry must be sealed again.
+- Only a normal password counts. A broker-only entry or a code called `github/password` is not a login.
+- `move --to login` refuses a password with a username, and says how to remove it first, so that it is never lost silently.
+- Login names are at most 71 bytes, so that `NAME/password` fits the limit of 80. The prompt for renaming, `rename the login A to B`, then fits the limit of 200.
+- Renaming saves both new entries before removing the old ones, and refuses if either new name is taken. A crash halfway can leave both names, never neither. `secret login list` then shows both, and the user deletes the one that is incomplete or no longer wanted. Agent access ends, as with any rename or delete.
+- Deleting removes the code first. A crash halfway then leaves a password, and the command can be run again.
+- Adding saves the password first, then the code. If the second step fails, the command says that the password is saved and how to add the code.
 
 ### Agents
 
@@ -121,7 +160,7 @@ secret access allow claude github/otp --otp --expires 7d
 ```
 
 - `--otp` is a new kind of grant, for codes only. It cannot be combined with `--broker`, `--fetch`, `--action` or `--minutes`. It lasts from 1 hour to 30 days, 7 days by default.
-- A grant to use the linked password gives nothing here, and the other way round. A name-only grant shows the name but gives no code.
+- Grants are for one entry, never a whole login. A grant for the password gives nothing here, and the other way round. A name-only grant shows the name but gives no code.
 - A new tool, `secret_otp`, takes a name and returns `{"code": "123456", "seconds_left": 14}`. `secret_list` shows the scope `otp`.
 - Every request needs Touch ID. The prompt names the agent, the folder and the code, and says that the agent will see it.
 - The service checks the grant again after the approval. Revoking it closes an open prompt.
@@ -134,17 +173,17 @@ History records `otp` or `otp-copy`, or `mcp/AGENT/FOLDER/otp`, with the name an
 
 ### Backup and restore
 
-- `secret backup` includes codes and their links, using format version 3 only when there are codes. v0.6.0 refuses that version instead of guessing. Newer versions still read 1 and 2.
+- `secret backup` includes codes and usernames, using format version 3 only when there are any. v0.6.0 refuses that version instead of guessing. Newer versions still read 1 and 2.
 - The approval prompt also says how many authenticator setup keys are included. The file then holds passwords and setup keys together, so the README stresses the passphrase.
 - `restore` puts codes only in the service. Without it, or with `--login`, it lists and skips them. `backup --login` leaves them out.
-- A link never stops a restore. A code whose password is missing keeps its link. If that password already has another code, the restored code is saved without a link. `restore` lists both cases.
+- `restore --login` puts passwords in the login Keychain, which has no place for a username. The list says so before anything is restored.
 - As today, `restore` never changes an existing entry.
 
 ### Updating and going back
 
-`secret service update` is enough. No stored entry changes. 
+`secret service update` is enough. No stored entry changes.
 
-After going back to v0.6.0, codes stay encrypted but cannot be used, and `secret backup` refuses while they exist. One command is unsafe there: v0.6.0 lets `secret move NAME --to login` move any kind of entry, so after Touch ID it would put the setup key in the login Keychain. Going back needs the administrator password. The release notes name this command and say to stay on v0.7.0 or later after adding codes.
+After going back to v0.6.0, codes stay encrypted but cannot be used, and `secret backup` refuses while they exist. One command is unsafe there: v0.6.0 lets `secret move NAME --to login` move any kind of entry, so after Touch ID it would put the setup key in the login Keychain. Going back needs the administrator password. v0.6.0 also leaves usernames out of its backups, and drops the username of any password it changes. The release notes say this, name the command, and advise users to stay on v0.7.0 or later after adding codes.
 
 ## What this protects
 
@@ -164,7 +203,7 @@ Still possible, and listed in the README:
 
 ## Errors
 
-Refuse, change nothing and say what to do next: service not installed, name taken, invalid setup key, password not isolated, password already linked, and not a code. If the site refuses codes, the README suggests checking the Mac's clock.
+Refuse, change nothing and say what to do next: service not installed, name taken, invalid setup key, not a login, and not a code. If the site refuses codes, the README suggests checking the Mac's clock.
 
 ## Tests
 
@@ -172,21 +211,23 @@ Refuse, change nothing and say what to do next: service not installed, name take
 - The last and first second of a period, and a prompt approved in a later period than it was opened.
 - Every accepted input form, and many damaged ones. No error, prompt, history line or argument contains the key or a code.
 - Every existing request and command, tried on a code. Each must work as listed above or refuse.
-- Links: rename with the longest names, delete, move, restore in name order, a missing password, two codes for one password, and a stop after each file written.
+- Logins: every command with and without a username and code, the longest names, taken names, a broker-only or code entry called `NAME/password`, and a stop after each file written.
+- `--login`, `--to login` and their new names behave the same.
 - Grants: password grant, name-only grant, other folder, other agent, expired, revoked during the prompt.
 - Backup versions 1, 2 and 3, with and without the service, and v0.6.0 refusing version 3.
 - The integration tests and the installed-service check in CI, with made-up keys.
-- One live check by the user with a made-up key: add, show, cancel, copy, agent, backup, delete.
+- One live check by the user with a made-up key: add a login, show, copy both parts, cancel, agent, backup, rename, delete.
 
 ## Delivery
 
 One pull request each, each leaving `main` working:
 
-1. Codes in the service, `secret otp`, links, and every refusal listed above. Backup refuses, with a clear message, while there are codes, so none is silently missed.
-2. Backup and restore.
-3. Agents.
-4. Documentation, the live check and the v0.7.0 release.
+1. The safer check by kind, codes in the service, and `secret otp`. Backup refuses, with a clear message, while there are codes, so none is silently missed.
+2. Logins and usernames, with the same rule for backup. The new names for the login Keychain.
+3. Backup and restore.
+4. Agents.
+5. Documentation, the live check and the v0.7.0 release.
 
 ## Left to the builder
 
-File layout, exact wording of messages, and how links are looked up. The wording must stay plain and within the existing prompt limits.
+File layout and exact wording of messages. The wording must stay plain and within the existing prompt limits.
