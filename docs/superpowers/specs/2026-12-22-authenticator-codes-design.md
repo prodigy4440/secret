@@ -13,7 +13,7 @@ Two-step login helps because a stolen password is not enough. Keeping the setup 
 - Add a setup key by typing or pasting it, hidden, as plain text or as an `otpauth://` address.
 - Show or copy the current code after Touch ID.
 - Link a code to a password. Each still needs its own approval.
-- Let an agent ask for a code only with its own kind of grant, and with Touch ID every time.
+- Let an agent ask for a code through MCP only with its own kind of grant, and with Touch ID every time.
 - Outside adding, replacing, backing up and restoring, the setup key never enters a process owned by the user.
 - Never write a code or setup key to a log, error, history or program argument.
 
@@ -67,7 +67,7 @@ secret otp unlink github/otp
 
 ### The entry
 
-A code is a normal isolated entry whose rule is `otp`. Today's rules are `touch` or an HTTPS address. v0.6.0 treats any other rule as broker-only and refuses to show it.
+A code is a normal isolated entry whose rule is `otp`. Today's rules are `touch` or an HTTPS address. v0.6.0 treats any other rule as broker-only and refuses to show it, except when moving it (see [Updating and going back](#updating-and-going-back)).
 
 The encrypted value is one exact form, whatever the user typed:
 
@@ -88,6 +88,10 @@ The service accepts only this exact form with rule `otp`, and refuses rule `otp`
 
 An address with another type, a repeated or unknown setting, or an invalid value is refused. The unknown settings `issuer` and `image` are common and are ignored. The error says which part is wrong and never repeats the input.
 
+### Deciding by kind
+
+Today the rule is plain text, and several places only ask whether it is `touch`. The service's check also lets request types it does not know pass. The first step replaces both: one type for the three kinds (password, broker-only, code), and a check that lists every request. The compiler then refuses new requests and kinds until someone decides about them.
+
 ### Asking for a code
 
 1. The command asks the service for a code. The request has the name and whether it is shown, copied or sent to another program. It has no time, so a caller cannot ask for future codes.
@@ -105,8 +109,10 @@ The code's entry stores the name of its password as a visible, tamper-proof deta
 A link is only a shortcut for finding the code. It gives no access: approving one never releases the other, and grants never follow it. An agent must use the code's own name.
 
 - Adding with `--for` needs no approval, like adding any entry. `link` and `unlink` need one.
-- Renaming the password also updates the link. The prompt names both, and one approval covers this one change. A crash halfway leaves the old name, the new name or both working, and never loses either entry.
+- Renaming the password also updates the link. One approval covers both. The prompt ends with `and update its linked code`, which fits the limit of 200 bytes even with the longest names. The command prints the code's name. A crash halfway leaves the old name, the new name or both working, and never loses either entry.
 - Deleting the password, or moving it to the login Keychain, leaves the code. `info` then says that the linked password is missing.
+- Links work by name. If a password with that name is added later, the link finds it again. This is safe because a link gives no access, unlike a grant, which always ends with its entry.
+- `--for` and `link` need an existing isolated password. The service itself also accepts a missing one when adding, because a restore adds entries in name order. It always refuses a second code for the same password, and a link to another code.
 
 ### Agents
 
@@ -131,11 +137,14 @@ History records `otp` or `otp-copy`, or `mcp/AGENT/FOLDER/otp`, with the name an
 - `secret backup` includes codes and their links, using format version 3 only when there are codes. v0.6.0 refuses that version instead of guessing. Newer versions still read 1 and 2.
 - The approval prompt also says how many authenticator setup keys are included. The file then holds passwords and setup keys together, so the README stresses the passphrase.
 - `restore` puts codes only in the service. Without it, or with `--login`, it lists and skips them. `backup --login` leaves them out.
+- A link never stops a restore. A code whose password is missing keeps its link. If that password already has another code, the restored code is saved without a link. `restore` lists both cases.
 - As today, `restore` never changes an existing entry.
 
 ### Updating and going back
 
-`secret service update` is enough. No stored entry changes. After going back to v0.6.0, codes stay encrypted but cannot be used, backed up or moved safely. The release notes say to stay on v0.7.0 or later after adding codes.
+`secret service update` is enough. No stored entry changes. 
+
+After going back to v0.6.0, codes stay encrypted but cannot be used, and `secret backup` refuses while they exist. One command is unsafe there: v0.6.0 lets `secret move NAME --to login` move any kind of entry, so after Touch ID it would put the setup key in the login Keychain. Going back needs the administrator password. The release notes name this command and say to stay on v0.7.0 or later after adding codes.
 
 ## What this protects
 
@@ -144,7 +153,8 @@ History records `otp` or `otp-copy`, or `mcp/AGENT/FOLDER/otp`, with the name an
 | A program running as the user reads the files or the Keychain | It finds no usable setup key |
 | It asks the service without the real `secret` | Refused |
 | It starts the real `secret otp` and waits | The user sees an unexpected prompt. Approving it gives away one code |
-| An agent with a password grant asks for a code | Refused |
+| An agent with only a password grant asks for a code through MCP | Refused |
+| An agent that can run commands starts `secret otp` itself | Same as any program: the user sees a prompt, which does not name the agent |
 
 Still possible, and listed in the README:
 
@@ -158,11 +168,11 @@ Refuse, change nothing and say what to do next: service not installed, name take
 
 ## Tests
 
-- RFC 6238 test values for all three algorithms, and leading zeros.
+- RFC 6238 test values for all three algorithms. They have 8 digits, and need 20, 32 and 64 byte keys for SHA1, SHA256 and SHA512, as in the RFC's sample code. Separate checks cover 6 and 7 digits and leading zeros.
 - The last and first second of a period, and a prompt approved in a later period than it was opened.
 - Every accepted input form, and many damaged ones. No error, prompt, history line or argument contains the key or a code.
-- Every existing request and command, tried on a code. Each must work as listed above or refuse. A new kind of request must not compile until someone decides.
-- Links: rename, delete, move, two codes for one password, and a stop after each file written.
+- Every existing request and command, tried on a code. Each must work as listed above or refuse.
+- Links: rename with the longest names, delete, move, restore in name order, a missing password, two codes for one password, and a stop after each file written.
 - Grants: password grant, name-only grant, other folder, other agent, expired, revoked during the prompt.
 - Backup versions 1, 2 and 3, with and without the service, and v0.6.0 refusing version 3.
 - The integration tests and the installed-service check in CI, with made-up keys.
