@@ -240,13 +240,14 @@ extension Store {
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
 
-  func restore(from path: String, apply: Bool) throws {
+  /// `isolated` names are treated as existing, so a name never ends up in two places.
+  func restore(from path: String, apply: Bool, isolated: [String] = []) throws {
     guard !native else { throw Failure("Native entries cannot be restored") }
     guard let source = Backup.fullPath(path) else { throw Failure("Cannot read the backup file") }
     guard !hasHiddenText(source) else { throw Failure("Use a plain file path") }
     let data = try Backup.read(source)
     let entries = try Backup.open(data, passphrase: hiddenValue("Backup passphrase: "))
-    let existing = Set(try names())
+    let existing = Set(try names()).union(isolated)
     for entry in entries {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       let isNew = !existing.contains(entry.name)

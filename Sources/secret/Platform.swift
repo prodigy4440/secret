@@ -18,6 +18,15 @@ enum Platform {
     else { throw Failure("Touch ID is not available") }
   }
 
+  /// Nil if there is no service on this Mac.
+  static func connect(seconds: TimeInterval) throws -> ServiceClient? {
+    guard Installer.exists(Installer.record) else { return nil }
+    return try ServiceClient.installed(seconds: seconds)
+  }
+
+  /// The CI build stops here to test interrupted moves.
+  static func reached(_ step: Move.Step) throws {}
+
   /// The CI build stops here to test that every stage can be undone.
   static func reached(_ stage: Installer.Stage) throws {}
 }

@@ -77,7 +77,7 @@ func mappings(_ options: [String], config: () throws -> String) throws -> [Strin
   return result
 }
 
-func launch(_ args: [String], store: Store) throws -> Never {
+func launch(_ args: [String], store: Store, places: Places) throws -> Never {
   guard let split = args.firstIndex(of: "--"), split + 1 < args.count else { throw Failure(usage) }
   let refs = try mappings(Array(args[..<split])) {
     try String(contentsOfFile: ".secret.toml", encoding: .utf8)
@@ -86,10 +86,15 @@ func launch(_ args: [String], store: Store) throws -> Never {
   guard command.dropLast().allSatisfy({ $0 != nil }) else {
     throw Failure("Cannot allocate arguments")
   }
-  for name in Set(refs.values).sorted() { _ = try store.authorize(name, "run") }
+  let names = Set(refs.values).sorted()
+  let isolated = try names.filter { try places.isIsolated($0) }
+  let login = names.filter { !isolated.contains($0) }
+  for name in login { _ = try store.authorize(name, "run") }
+  // Everything is read before anything is used, so a problem never starts the command.
+  var values = try places.read(isolated, .run(program: programLabel(args[split + 1])))
+  for name in login { values[name] = try store.read(name) }
   for (key, name) in refs {
-    let value = try store.read(name)
-    guard setenv(key, value, 1) == 0 else { throw Failure("Cannot set environment") }
+    guard let value = values[name], setenv(key, value, 1) == 0 else { throw Failure("Cannot set environment") }
   }
   store.audit.finish("injected")
   // Commands run on a thread that blocks most signals, and the new program would inherit that.
@@ -131,7 +136,11 @@ struct CLI {
   }
 
   static func execute(_ args: [String], store: Store) async throws {
-    if let status = try preflight(args, store: store) { exit(status) }
+    let places = Places(store)
+    if let status = try preflight(args, store: store, places: places) { exit(status) }
+    // Handles isolated entries. What remains is for the login Keychain.
+    let (remaining, login) = try places.run(args)
+    guard let args = remaining else { return }
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
@@ -140,9 +149,9 @@ struct CLI {
     case ("init", _):
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))
     case ("add", 1...2):
-      try addEntry(args.dropFirst().first, store: store)
+      try addEntry(args.dropFirst().first, store: store, places: places, login: login)
     case ("setup", _), ("agents", _): try Agents().run(args)
-    case ("run", _): try launch(Array(args.dropFirst()), store: store)
+    case ("run", _): try launch(Array(args.dropFirst()), store: store, places: places)
     case ("generate", 2...3):
       let length = args.count == 3 ? Int(args[2]) ?? 0 : 32
       let value = try password(length: length)
@@ -159,7 +168,7 @@ struct CLI {
       let completion = Completion(
         names: {
           try source.checkBackend()
-          return try source.names()
+          return try Places(source, seconds: 2).allNames(warn: false)
         },
         profiles: { try readProfiles(".secret.toml") },
         grants: { try AccessFile().rules().map(\.id.uuidString) })
@@ -229,8 +238,10 @@ struct CLI {
         store.audit.finish("success")
       }
     case ("backup", 2): try store.backup(to: name)
-    case ("restore", 2): try store.restore(from: name, apply: false)
-    case ("restore", 3) where args.last == "--apply": try store.restore(from: name, apply: true)
+    case ("restore", 2...3):
+      guard args.count == 2 || args[2] == "--apply" else { throw Failure(usage) }
+      try store.restore(
+        from: name, apply: args.count == 3, isolated: places.namesToKeep(applying: args.count == 3))
     case ("rotate", 2):
       try store.rotate(name) { try hiddenValue() }
       print("Updated \(name)")

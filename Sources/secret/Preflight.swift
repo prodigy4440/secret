@@ -36,19 +36,25 @@ struct ProfileCheck: Encodable {
   let brokerOnly: [String]
   var ready: Bool { missing.isEmpty && brokerOnly.isEmpty }
 
-  init(refs: [String: String], store: Store) throws {
-    let names = Set(try store.names())
+  init(refs: [String: String], store: Store, places: Places) throws {
     let required = Set(refs.values)
+    let login = Set(try store.names())
+    // Refuses the same entries as run: damaged ones, and those in both places.
+    for name in required { _ = try places.isIsolated(name) }
+    // An entry that is only in the service needs the service to answer.
+    let isolated = required.isSubset(of: login) ? [] : try places.entries()
+    let rules = Dictionary(uniqueKeysWithValues: isolated.map { ($0.name, $0.rule) })
+    let names = login.union(rules.keys)
     missing = required.subtracting(names).sorted()
     brokerOnly = try required.intersection(names).filter {
-      let rule = try store.policy($0)
+      let rule = try login.contains($0) ? store.policy($0) : rules[$0]!
       return !rule.isEmpty && rule != "touch"
     }.sorted()
   }
 }
 
 // Only preflight commands consume --json. Forward child arguments unchanged to run.
-func preflight(_ input: [String], store: Store) throws -> Int32? {
+func preflight(_ input: [String], store: Store, places: Places) throws -> Int32? {
   guard let command = input.first,
     ["doctor", "list", "search", "exists", "validate", "version", "--version"].contains(command)
   else { return nil }
@@ -74,18 +80,19 @@ func preflight(_ input: [String], store: Store) throws -> Int32? {
     return report.keychain ? 0 : 1
   case ("list", 0...1), ("search", 1):
     let term = args.first ?? ""
-    let entries = try store.names().filter {
+    let entries = try places.allNames().filter {
       command == "list" ? $0.hasPrefix(term) : $0.localizedCaseInsensitiveContains(term)
     }
-    if json { try emitJSON(entries) } else { for entry in entries { print(entry) } }
+    if json { try emitJSON(entries) } else { for entry in entries { print(places.label(entry)) } }
+    if command == "list" { places.reportDamaged() }
   case ("exists", 1):
     try validate(args[0])
-    let found = try store.names().contains(args[0])
+    let found = try places.contains(args[0])
     if json { try emitJSON(["exists": found]) }
     return found ? 0 : 2
   case ("validate", 1):
     let refs = try mappings(args) { try String(contentsOfFile: ".secret.toml", encoding: .utf8) }
-    let report = try ProfileCheck(refs: refs, store: store)
+    let report = try ProfileCheck(refs: refs, store: store, places: places)
     if json {
       try emitJSON(report)
     } else {

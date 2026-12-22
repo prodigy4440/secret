@@ -5,6 +5,8 @@ import Foundation
 enum ServiceRequest: Codable, Equatable {
   enum Purpose: Codable, Equatable {
     case show, copy
+    /// To the login Keychain. Afterwards `finishMove` may delete these entries.
+    case move
     case run(program: String)
   }
   /// One page, starting after this name. Empty for the first page.
@@ -17,6 +19,13 @@ enum ServiceRequest: Codable, Equatable {
   case describe(name: String, text: String)
   case rotate(name: String, value: String)
   case protect(name: String, rule: String)
+  /// Removes one entry that an approved move has just released on this connection.
+  case finishMove(name: String)
+  /// The next two let the client prove that an entry it has just added can be opened again.
+  case reopen(name: String)
+  case verify(name: String, value: String, key: Data)
+  /// Whether an entry holds this value. Never says what it holds.
+  case compare(name: String, value: String)
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
 }
@@ -32,6 +41,7 @@ enum ServiceMessage: Codable, Equatable {
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
   case values([String])
+  case lock(Data, unlockingHandle: Data)
   case status(version: String, enrolled: Bool, entries: Int)
   case done
   case failed(String, denied: Bool)

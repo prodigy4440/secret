@@ -482,6 +482,74 @@ final class ServiceTests: XCTestCase {
     XCTAssertNoThrow(try challenge(read("a")))
   }
 
+  func testMovingOutDeletesOnlyWhatWasApproved() throws {
+    try add("a", "value-a")
+    try add("b", "value-b")
+    try add("github/token", "tok_1", rule: "https://a.example/me")
+    let move = ServiceRequest.read(names: ["a", "github/token"], purpose: .move)
+    // Nothing can be removed before the move is approved.
+    assertDenied(try send(.request(.finishMove(name: "a"))))
+    XCTAssertEqual(
+      try challenge(move).text, "move a, github/token to the login Keychain")
+    _ = try send(.cancel)
+    assertDenied(try send(.request(.finishMove(name: "a"))))
+    // Moving is the one way to get a broker-only value back.
+    XCTAssertEqual(try approve(move), .values(["value-a", "tok_1"]))
+    assertDenied(try send(.request(.finishMove(name: "b"))))
+    let other = Peer(uid: alice.uid, connection: UUID())
+    assertDenied(try send(.request(.finishMove(name: "a")), from: other))
+    XCTAssertEqual(try send(.request(.finishMove(name: "a"))), .done)
+    assertDenied(try send(.request(.finishMove(name: "a"))))
+    XCTAssertEqual(try names(), ["b", "github/token"])
+    // A changed entry, a late request and a closed connection all end the approval.
+    XCTAssertEqual(try approve(.rotate(name: "github/token", value: "tok_2")), .done)
+    assertDenied(try send(.request(.finishMove(name: "github/token"))))
+    try approve(read("b", move: true))
+    now += 121
+    assertDenied(try send(.request(.finishMove(name: "b"))))
+    try approve(read("b", move: true))
+    service.disconnected(alice)
+    assertDenied(try send(.request(.finishMove(name: "b"))))
+    XCTAssertEqual(try names(), ["b", "github/token"])
+  }
+  func read(_ name: String, move: Bool) -> ServiceRequest {
+    .read(names: [name], purpose: .move)
+  }
+
+  func testNewEntryCanBeCheckedByItsOwnConnection() throws {
+    try add("a", "value-a")
+    guard case .lock(let lock, let handle) = try send(.request(.reopen(name: "a"))) else {
+      return XCTFail("No lock")
+    }
+    XCTAssertEqual(handle, keys.record.unlockingHandle)
+    let key = try Lock.key(keys.unlocking.publicKey, lock: lock) {
+      try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
+    }
+    func verify(_ value: String, _ key: Data, from peer: Peer? = nil) throws -> ServiceMessage {
+      try send(.request(.verify(name: "a", value: value, key: key)), from: peer)
+    }
+    XCTAssertEqual(try verify("value-a", key), .done)
+    assertFailed(try verify("value-b", key))
+    assertFailed(try verify("value-a", Data(count: 32)))
+    let other = Peer(uid: alice.uid, connection: UUID())
+    assertDenied(try send(.request(.reopen(name: "a")), from: other))
+    assertDenied(try verify("value-a", key, from: other))
+    service.disconnected(alice)
+    assertDenied(try verify("value-a", key))
+  }
+
+  func testComparingNeedsApprovalAndReleasesNothing() throws {
+    try add("github/token", "tok_1", rule: "https://a.example/me")
+    let same = ServiceRequest.compare(name: "github/token", value: "tok_1")
+    XCTAssertEqual(
+      try challenge(same).text, "compare github/token with its copy in the login Keychain")
+    _ = try send(.cancel)
+    XCTAssertEqual(try approve(same), .done)
+    assertFailed(try approve(.compare(name: "github/token", value: "tok_2")), "differ")
+    XCTAssertFalse(
+      String(decoding: try vault.history(uid: alice.uid), as: UTF8.self).contains("tok_"))
+  }
+
   func testRootSeesHowMuchIsReadable() throws {
     try add("a")
     try add("b")

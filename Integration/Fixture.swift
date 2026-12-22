@@ -69,7 +69,7 @@ struct Store {
       return
     }
     if Self.setting["FIXTURE_DENY"] != nil { throw Denied("Refused") }
-    if reason.hasPrefix("Export all ") || reason.hasPrefix("Restore ") { return }
+    if Self.setting["FIXTURE_STORE"] != nil { return }
     if let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) {
       Thread.sleep(forTimeInterval: delay)
     }
@@ -107,7 +107,11 @@ struct Store {
   }
   func checkBackend() throws { if native { throw Failure("Native unavailable in fixture") } }
   func names() throws -> [String] {
-    if let stored = try stored { return stored.keys.sorted() }
+    if let stored = try stored {
+      // The same name in two keychains.
+      let twice = Self.setting["FIXTURE_TWICE"].map { [$0] } ?? []
+      return (stored.keys + twice).sorted()
+    }
     let entries = ["fixture/dev", "fixture/broker"]
     return ProcessInfo.processInfo.environment["FIXTURE_MISSING_DEV"] == "1"
       ? entries.filter { $0 != "fixture/dev" } : entries
@@ -154,12 +158,39 @@ struct Store {
     return "fixture-value"
   }
   func save(_ name: String, _ value: String, replace: Bool, description: String? = nil) throws {
+    if var entries = try stored {
+      guard replace || entries[name] == nil else { throw Failure("Exists") }
+      entries[name] = [
+        "value": value, "description": description ?? entries[name]?["description"] ?? "",
+        "rule": entries[name]?["rule"] ?? "",
+      ]
+      return try put(entries)
+    }
     guard !replace, name == "fixture/new", value.count == 32, description == nil else {
       throw Failure("Expected a new 32-character entry")
     }
   }
-  func delete(_ name: String) throws { fatalError() }
+  func delete(_ name: String) throws {
+    guard var entries = try stored, entries.removeValue(forKey: name) != nil else { fatalError() }
+    try put(entries)
+  }
+  private func put(_ entries: [String: [String: String]]) throws {
+    try JSONEncoder().encode(entries).write(
+      to: URL(fileURLWithPath: Self.setting["FIXTURE_STORE"]!))
+  }
   func update(_ name: String, _ changes: [String: Any]) throws {
+    if var entries = try stored {
+      guard var entry = entries.removeValue(forKey: name) else { throw Failure("Unknown fixture") }
+      if let value = changes[kSecValueData as String] as? Data {
+        entry["value"] = String(decoding: value, as: UTF8.self)
+      }
+      if let rule = changes[kSecAttrGeneric as String] as? Data {
+        entry["rule"] = String(decoding: rule, as: UTF8.self)
+      }
+      if let text = changes[kSecAttrComment as String] as? String { entry["description"] = text }
+      entries[changes[kSecAttrAccount as String] as? String ?? name] = entry
+      return try put(entries)
+    }
     if name == "fixture/locked", changes.count == 1,
       changes[kSecAttrGeneric as String] as? Data == Data()
     {
