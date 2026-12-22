@@ -22,9 +22,13 @@ func initProject(_ options: [String], at file: URL) throws {
 }
 
 /// `oneLine` refuses text pasted with a line break, instead of using only its first line.
-func hiddenValue(_ label: String = "Enter secret: ", oneLine: Bool = false) throws -> String {
+func hiddenValue(_ label: String = "Enter secret: ", oneLine: Bool = false, optional: Bool = false)
+  throws -> String
+{
   // Only the main thread receives Ctrl-C, so read there to let it interrupt the prompt.
-  if !Thread.isMainThread { return try DispatchQueue.main.sync { try hiddenValue(label, oneLine: oneLine) } }
+  if !Thread.isMainThread {
+    return try DispatchQueue.main.sync { try hiddenValue(label, oneLine: oneLine, optional: optional) }
+  }
   var buffer = [CChar](repeating: 0, count: 8194)
   let size = buffer.count
   defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress!, size, 0, size) } }
@@ -68,7 +72,7 @@ func hiddenValue(_ label: String = "Enter secret: ", oneLine: Bool = false) thro
     }
   }
   guard
-    let value = String(validatingUTF8: buffer), (1...8192).contains(value.utf8.count)
+    let value = String(validatingUTF8: buffer), ((optional ? 0 : 1)...8192).contains(value.utf8.count)
   else { throw Failure("Use an interactive terminal and 1–8192 bytes of UTF-8 text") }
   return value
 }

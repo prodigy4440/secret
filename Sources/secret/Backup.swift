@@ -239,7 +239,12 @@ extension Places {
     if let code = isolated.first(where: { $0.kind == .code }) {
       throw Failure(
         "Nothing was saved. This version cannot back up authenticator codes, such as \(code.name). "
-          + "Add --login to back up only the login Keychain")
+          + "Add --keychain to back up only the login Keychain")
+    }
+    if let named = isolated.first(where: { $0.username != nil }) {
+      throw Failure(
+        "Nothing was saved. This version cannot back up usernames, such as the one of \(named.name). "
+          + "Add --keychain to back up only the login Keychain")
     }
     guard !names.isEmpty || !isolated.isEmpty else { throw Failure("No credentials to back up") }
     for name in names where (try? validate(name)) == nil {
@@ -291,7 +296,7 @@ extension Places {
     let found: [IsolatedEntry]
     do { found = try entries() } catch {
       throw Failure(
-        "Nothing was backed up. \(error). Add --login to back up only the login Keychain")
+        "Nothing was backed up. \(error). Add --keychain to back up only the login Keychain")
     }
     if let damaged = try damagedEntries().first {
       throw Failure(
@@ -301,7 +306,7 @@ extension Places {
     if let both = found.first(where: { login.contains($0.name) }) {
       throw Failure(
         "Nothing was backed up. \(both.name) is in both places after an unfinished move. "
-          + "Finish it with secret move \(both.name) --to service, or --to login")
+          + "Finish it with secret move \(both.name) --to service, or --to keychain")
     }
     return found
   }
@@ -352,7 +357,7 @@ extension Places {
       print(
         """
         \(skipped) isolated credential\(skipped == 1 ? " needs" : "s need") the service. Run \
-        secret service install, then restore again. On a Mac that cannot use it, add --login to \
+        secret service install, then restore again. On a Mac that cannot use it, add --keychain to \
         keep them in the login Keychain, where other programs can ask for them.
         """)
     }

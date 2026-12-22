@@ -1,0 +1,318 @@
+import XCTest
+
+@testable import secret
+
+final class ServiceLoginTests: ServiceTestCase {
+  private let stored =
+    "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+
+  private func addLogin(_ name: String, username: String? = "me@example.com", code: Bool = true) throws {
+    XCTAssertEqual(
+      try send(
+        .request(
+          .add(
+            name: name + "/password", value: "value-\(name)", description: "note", rule: "touch",
+            username: username))), .done)
+    if code { try add(name + "/otp", stored, rule: "otp") }
+  }
+  private func entries() throws -> [String: IsolatedEntry] {
+    guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))) else { return [:] }
+    return Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0) })
+  }
+  private func username(_ name: String) throws -> String? { try entries()[name]?.username }
+  private func allow(_ name: String) throws {
+    let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    try approve(
+      .allow(
+        AccessRule(
+          id: UUID(), agent: .claude, workspace: Workspace(path: "/w", device: 1, inode: 1), name: name,
+          url: nil, minutes: 0, created: start, expires: start.addingTimeInterval(3600))))
+  }
+  private func grants() throws -> [String] {
+    guard case .grants(let rules, _, _) = try send(.request(.grants(after: ""))) else { return ["?"] }
+    return rules.map(\.name)
+  }
+  private func restart() throws {
+    vault = try Vault(root: root)
+    service = Service(vault: vault, uptime: { self.now })
+  }
+
+  // MARK: Usernames
+
+  func testUsernameSurvivesEveryOtherChange() throws {
+    try addLogin("site", code: false)
+    XCTAssertEqual(try username("site/password"), "me@example.com")
+    try approve(.rotate(name: "site/password", value: "value-two"))
+    try approve(.describe(name: "site/password", text: "other"))
+    try approve(.protect(name: "site/password", rule: "touch"))
+    try approve(.rename(name: "site/password", to: "work/password"))
+    XCTAssertEqual(try username("work/password"), "me@example.com")
+    XCTAssertEqual(try approve(read("work/password")), .values(["value-two"]))
+  }
+
+  func testChangingTheUsername() throws {
+    try add("site/password")
+    let set = ServiceRequest.setUsername(name: "site/password", username: "zoé \"z\"")
+    let asked = try challenge(set)
+    XCTAssertEqual(asked.text, "change the username of site/password to \"zoé 'z'\"")
+    XCTAssertNil(try username("site/password"))
+    XCTAssertEqual(try send(.proof(proof(asked, set))), .done)
+    XCTAssertEqual(try username("site/password"), "zoé \"z\"")
+    XCTAssertEqual(try approve(read("site/password")), .values(["value-one"]))
+    let remove = ServiceRequest.setUsername(name: "site/password", username: "")
+    XCTAssertEqual(try challenge(remove).text, "remove the username of site/password")
+    _ = try send(.cancel)
+    try approve(remove)
+    XCTAssertNil(try username("site/password"))
+  }
+
+  /// v0.6.0 wrote files without this detail, and must be able to read those that do not need it.
+  func testEntriesWithoutAUsernameAreSavedAsBefore() throws {
+    try add("a")
+    try addLogin("b", username: "", code: false)
+    try addLogin("c", code: false)
+    try approve(.setUsername(name: "c/password", username: ""))
+    for name in ["a", "b/password", "c/password"] {
+      let json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile(name))) as! JSON
+      let details =
+        try JSONSerialization.jsonObject(with: Data(base64Encoded: json["details"] as! String)!) as! JSON
+      XCTAssertEqual(
+        Set(details.keys), ["uid", "name", "description", "rule", "created", "modified", "revision"], name)
+    }
+  }
+
+  func testChangedUsernameOnDiskIsNoticed() throws {
+    try addLogin("site", code: false)
+    var json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile("site/password"))) as! JSON
+    let details = String(decoding: Data(base64Encoded: json["details"] as! String)!, as: UTF8.self)
+    XCTAssertTrue(details.contains("me@example.com"))
+    json["details"] = Data(details.replacingOccurrences(of: "me@", with: "no@").utf8).base64EncodedString()
+    try JSONSerialization.data(withJSONObject: json).write(to: entryFile("site/password"))
+    assertFailed(try approve(read("site/password")), "damaged")
+  }
+
+  func testOnlyPasswordsHaveUsernames() throws {
+    try add("token", "tok_1", rule: "https://api.example.com/me")
+    try add("code", stored, rule: "otp")
+    for name in ["token", "code"] {
+      assertDenied(try send(.request(.setUsername(name: name, username: "me"))))
+    }
+    for (value, rule) in [("tok_1", "https://api.example.com/me"), (stored, "otp")] {
+      assertFailed(
+        try send(.request(.add(name: "n", value: value, description: "", rule: rule, username: "me"))))
+    }
+    try addLogin("site", code: false)
+    assertDenied(
+      try send(.request(.protect(name: "site/password", rule: "https://api.example.com/me"))), "username")
+    for text in ["a\nb", "a\u{202E}b", String(repeating: "u", count: 1025)] {
+      assertFailed(try send(.request(.setUsername(name: "site/password", username: text))), "username")
+      assertFailed(
+        try send(.request(.add(name: "n", value: "v", description: "", rule: "touch", username: text))),
+        "username")
+    }
+  }
+
+  func testUsernameIsNeverLostByLeaving() throws {
+    try add("plain")
+    try addLogin("site", code: false)
+    assertDenied(
+      try send(.request(.read(names: ["plain", "site/password"], purpose: .move))), "username")
+    assertFailed(
+      try send(.request(.export(login: 0, production: false, path: "/b"))), "username")
+    try approve(.setUsername(name: "site/password", username: ""))
+    XCTAssertEqual(
+      try approve(.read(names: ["site/password"], purpose: .move)), .values(["value-site"]))
+  }
+
+  func testLongUsernamesArriveInPages() throws {
+    let long = String(repeating: "\"", count: 1024)
+    for number in 0..<300 {
+      let reply = try send(
+        .request(
+          .add(name: "n\(1000 + number)", value: "v", description: "", rule: "touch", username: long)))
+      XCTAssertEqual(reply, .done)
+    }
+    var found: [IsolatedEntry] = []
+    var pages = 0
+    var more = true
+    while more {
+      let reply = try send(.request(.list(after: found.last?.name ?? "")))
+      guard case .entries(let page, _, let next) = reply, !page.isEmpty else {
+        return XCTFail("\(String(describing: reply).prefix(200))")
+      }
+      found += page
+      pages += 1
+      more = next
+    }
+    XCTAssertEqual(found.count, 300)
+    XCTAssertGreaterThan(pages, 1)
+    XCTAssertTrue(found.allSatisfy { $0.username == long })
+  }
+
+  // MARK: Whole logins
+
+  func testRenamingALogin() throws {
+    try addLogin("site")
+    try allow("site/password")
+    try allow("site/otp")
+    let rename = ServiceRequest.renameLogin(from: "site", to: "work/site", code: true)
+    let asked = try challenge(rename)
+    XCTAssertEqual(asked.text, "rename the login site to work/site")
+    XCTAssertEqual(try send(.proof(proof(asked, rename))), .done)
+    XCTAssertEqual(try names(), ["work/site/otp", "work/site/password"])
+    let entry = try XCTUnwrap(entries()["work/site/password"])
+    XCTAssertEqual(entry.username, "me@example.com")
+    XCTAssertEqual(entry.description, "note")
+    XCTAssertEqual(try approve(read("work/site/password")), .values(["value-site"]))
+    guard case .code = try approve(.code(name: "work/site/otp", purpose: .show)) else {
+      return XCTFail("No code")
+    }
+    XCTAssertEqual(try grants(), [])
+  }
+
+  func testDeletingALogin() throws {
+    try addLogin("site")
+    try addLogin("other", code: false)
+    try allow("site/otp")
+    let delete = ServiceRequest.deleteLogin(name: "site", code: true)
+    XCTAssertEqual(try challenge(delete).text, "delete the login site, its password and its code")
+    _ = try send(.cancel)
+    XCTAssertEqual(try names().count, 3)
+    XCTAssertEqual(try approve(delete), .done)
+    XCTAssertEqual(try names(), ["other/password"])
+    XCTAssertEqual(try grants(), [])
+    let last = ServiceRequest.deleteLogin(name: "other", code: false)
+    XCTAssertEqual(try challenge(last).text, "delete the login other and its password")
+    _ = try send(.cancel)
+    XCTAssertEqual(try approve(last), .done)
+    XCTAssertEqual(try names(), [])
+  }
+
+  /// The caller says whether there is a code, so that nobody approves less than what happens.
+  func testCallerMustKnowAboutTheCode() throws {
+    try addLogin("with")
+    try addLogin("without", code: false)
+    for (name, code) in [("with", false), ("without", true)] {
+      assertFailed(try send(.request(.deleteLogin(name: name, code: code))))
+      assertFailed(try send(.request(.renameLogin(from: name, to: "new", code: code))))
+    }
+    // A password under that name is not part of the login, and stays.
+    try add("without/otp")
+    XCTAssertEqual(try approve(.renameLogin(from: "without", to: "new", code: false)), .done)
+    XCTAssertEqual(try names(), ["new/password", "with/otp", "with/password", "without/otp"])
+  }
+
+  func testChangesDuringThePromptCancelIt() throws {
+    let other = Peer(uid: alice.uid, connection: UUID())
+    for request in [
+      ServiceRequest.deleteLogin(name: "site", code: false),
+      .renameLogin(from: "site", to: "new", code: false),
+    ] {
+      try addLogin("site", code: false)
+      let asked = try challenge(request)
+      try add("site/otp", stored, rule: "otp", from: other)
+      assertFailed(try send(.proof(proof(asked, request))))
+      XCTAssertEqual(try names(), ["site/otp", "site/password"])
+      try approve(.deleteLogin(name: "site", code: true))
+    }
+    for taken in ["new/password", "new/otp"] {
+      try addLogin("site")
+      let request = ServiceRequest.renameLogin(from: "site", to: "new", code: true)
+      let asked = try challenge(request)
+      try add(taken, from: other)
+      assertFailed(try send(.proof(proof(asked, request))), "already exists")
+      XCTAssertEqual(try names(), [taken, "site/otp", "site/password"])
+      try approve(.delete(name: taken))
+      try approve(.deleteLogin(name: "site", code: true))
+    }
+  }
+
+  func testTakenNamesAndOtherKinds() throws {
+    try addLogin("site", code: false)
+    try add("taken/otp", stored, rule: "otp")
+    // The other code would silently become part of this login.
+    assertFailed(try send(.request(.renameLogin(from: "site", to: "taken", code: false))), "exists")
+    try add("broker/password", "tok_1", rule: "https://api.example.com/me")
+    try add("code/password", stored, rule: "otp")
+    for name in ["broker", "code", "missing"] {
+      assertFailed(try send(.request(.deleteLogin(name: name, code: false))))
+      assertFailed(try send(.request(.renameLogin(from: name, to: "new", code: false))))
+    }
+    for name in ["site", "a b", "", "../a", String(repeating: "n", count: 72)] {
+      assertFailed(try send(.request(.renameLogin(from: "site", to: name, code: false))))
+    }
+  }
+
+  func testLongestNamesFitThePrompts() throws {
+    let name = String(repeating: "n", count: 71)
+    let other = String(repeating: "m", count: 71)
+    try addLogin(name, username: String(repeating: "é", count: 500))
+    let text = String(repeating: "\u{65}\u{301}", count: 300)
+    for request in [
+      ServiceRequest.setUsername(name: name + "/password", username: text),
+      .renameLogin(from: name, to: other, code: true), .deleteLogin(name: other, code: true),
+    ] {
+      XCTAssertLessThanOrEqual(try challenge(request).text.utf8.count, 200)
+      _ = try send(.cancel)
+      now += 100
+      XCTAssertEqual(try approve(request), .done)
+    }
+  }
+
+  func testCrashNeverLosesPartOfALogin() throws {
+    struct Crash: Error {}
+    var crashes = 0
+    for stop in 1...40 {
+      try addLogin("site")
+      var left = stop
+      vault.reached = { _ in
+        left -= 1
+        if left == 0 { throw Crash() }
+      }
+      service = Service(vault: vault, uptime: { self.now })
+      let reply = try approve(.renameLogin(from: "site", to: "new", code: true))
+      try restart()
+      let found = try names()
+      let complete = ["site", "new"].filter {
+        found.contains($0 + "/password") && found.contains($0 + "/otp")
+      }
+      XCTAssertFalse(complete.isEmpty, "\(stop): \(found)")
+      if reply == .done { XCTAssertEqual(found, ["new/otp", "new/password"]) } else { crashes += 1 }
+      for name in complete {
+        XCTAssertEqual(try username(name + "/password"), "me@example.com")
+        XCTAssertEqual(try approve(read(name + "/password")), .values(["value-site"]))
+      }
+      for name in found { try approve(.delete(name: name)) }
+      now += 100
+      if left > 0 { break }
+    }
+    // Two files saved, in two steps each, and two removed.
+    XCTAssertEqual(crashes, 6)
+  }
+
+  func testStoppedDeleteCanBeRunAgain() throws {
+    struct Crash: Error {}
+    try addLogin("site")
+    vault.reached = { if $0 == .deleted { throw Crash() } }
+    service = Service(vault: vault, uptime: { self.now })
+    assertFailed(try approve(.deleteLogin(name: "site", code: true)))
+    try restart()
+    XCTAssertEqual(try names(), ["site/password"])
+    XCTAssertEqual(try approve(.deleteLogin(name: "site", code: false)), .done)
+    XCTAssertEqual(try names(), [])
+  }
+
+  func testHistoryNamesEveryPart() throws {
+    try addLogin("site")
+    try approve(.setUsername(name: "site/password", username: "secret-user"))
+    try approve(.renameLogin(from: "site", to: "new", code: true))
+    try approve(.deleteLogin(name: "new", code: true))
+    let text = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    for line in [
+      "username site/password", "rename site/password", "rename site/otp", "rename new/password",
+      "rename new/otp", "delete new/password", "delete new/otp",
+    ] { XCTAssertTrue(text.contains(" \(line) success"), line) }
+    XCTAssertFalse(text.contains("secret-user"))
+    XCTAssertFalse(text.contains("me@example.com"))
+  }
+}

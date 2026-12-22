@@ -15,7 +15,7 @@ enum ServiceRequest: Codable, Equatable {
   enum CodePurpose: String, Codable { case show, copy, output }
   /// One page, starting after this name. Empty for the first page.
   case list(after: String)
-  case add(name: String, value: String, description: String, rule: String)
+  case add(name: String, value: String, description: String, rule: String, username: String? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -24,6 +24,12 @@ enum ServiceRequest: Codable, Equatable {
   case rename(name: String, to: String)
   case describe(name: String, text: String)
   case rotate(name: String, value: String)
+  /// Empty removes it.
+  case setUsername(name: String, username: String)
+  /// A login is the password `NAME/password`, and the code `NAME/otp` if there is one. `code` says
+  /// whether the caller knows about one, so that the approval covers exactly what will happen.
+  case renameLogin(from: String, to: String, code: Bool)
+  case deleteLogin(name: String, code: Bool)
   case protect(name: String, rule: String)
   /// Removes one entry that an approved move has just released on this connection.
   case finishMove(name: String)
@@ -120,6 +126,7 @@ struct IsolatedEntry: Codable, Equatable {
   let rule: String
   /// Whole milliseconds since 1970.
   let modified: Int
+  let username: String?
 
   var kind: EntryKind { EntryKind(rule: rule) }
 }

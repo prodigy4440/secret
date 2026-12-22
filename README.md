@@ -9,7 +9,7 @@ A macOS command line tool that lets your programs and coding agents use password
 
 It needs macOS 13 or later. It is free, open source and works without an Apple Developer account.
 
-**Contents:** [Install](#install) · [Quick start](#quick-start) · [Isolated credentials](#isolated-credentials) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
+**Contents:** [Install](#install) · [Quick start](#quick-start) · [Isolated credentials](#isolated-credentials) · [Logins](#logins) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
 
 ## Install
 
@@ -62,7 +62,7 @@ secret backup ~/Documents/secrets.backup
 
 `install` explains what it creates, asks for your password and Touch ID, and turns `~/.local/bin/secret` into a link to a protected copy. `move` copies each entry, checks that it opens, and only then deletes the original. Agent access to moved entries ends, so allow it again.
 
-After that, new entries go to the service. Use `--login` with `add`, `set`, `generate` or `import` to keep one in the login Keychain. `secret history` shows both histories, and each line ends with `(service)` or `(your account)`. Other programs can edit the second kind. The other commands work as before, with two differences: every use asks for Touch ID, except agent requests within the minutes you allowed, and the prompt names the credentials and the program that will receive them. `secret list` marks these entries `(isolated)`.
+After that, new entries go to the service. Use `--keychain` with `add`, `set`, `generate` or `import` to keep one in the login Keychain. `secret history` shows both histories, and each line ends with `(service)` or `(your account)`. Other programs can edit the second kind. The other commands work as before, with two differences: every use asks for Touch ID, except agent requests within the minutes you allowed, and the prompt names the credentials and the program that will receive them. `secret list` marks these entries `(isolated)`.
 
 | Command | Purpose |
 |---|---|
@@ -71,9 +71,9 @@ After that, new entries go to the service. Use `--login` with `add`, `set`, `gen
 | `secret service update` | Approve a new version |
 | `secret service enroll` | New Touch ID key, after you change your fingerprints |
 | `secret service uninstall` | Remove the service |
-| `secret move NAME... --to login` | Move entries back |
+| `secret move NAME... --to keychain` | Move entries back |
 
-**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back. It cannot save [authenticator codes](#authenticator-codes) yet.
+**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back. It cannot save [usernames](#logins) and [authenticator codes](#authenticator-codes) yet.
 
 ### Update
 
@@ -86,11 +86,11 @@ The service accepts only the exact version you approved. Extract the new release
 3. Run `secret restore FILE`, then the same with `--apply`.
 4. Allow agent access again. It is not part of a backup.
 
-If you have [authenticator codes](#authenticator-codes), `secret backup` refuses. First set up each code again at its site, on another device or with its recovery codes. Then delete it here with `secret delete NAME --yes`.
+If you have [authenticator codes](#authenticator-codes), `secret backup` refuses. First set up each code again at its site, on another device or with its recovery codes. Then delete it here with `secret delete NAME --yes`. It also refuses while a [login](#logins) has a username. Write the usernames down, then remove each one with `secret login edit NAME --username ""`.
 
 ### Remove
 
-Run `secret move NAME... --to login` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost. Authenticator codes cannot be moved out, so set them up elsewhere first.
+Run `secret move NAME... --to keychain` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost. Authenticator codes cannot be moved out, so set them up elsewhere first. A password with a username can be moved after you remove the username.
 
 ### What it protects
 
@@ -115,6 +115,30 @@ Check these claims on your own Mac by running `Integration/attack.sh --live` fro
 
 A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/secret/Install.swift`, so that both can be installed.
 
+## Logins
+
+A login keeps a username, password and optional [authenticator code](#authenticator-codes) under one name. This needs the [isolated service](#isolated-credentials).
+
+```sh
+secret login add github                    # Asks for each part. Add --generate for a new password
+secret login list                          # Names and usernames, without Touch ID
+secret login github                        # What is saved
+secret login github --password             # Touch ID, then copies the password
+secret login github --otp                  # Touch ID, then copies the code
+secret login edit github --username NAME
+secret login rename github work/github
+secret login delete github --yes
+```
+
+The password and the code always need separate approvals. `rename` and `delete` cover both parts with one, and end agent access to them.
+
+The parts are normal isolated entries called `github/password` and `github/otp`, so other commands work on them too. An isolated password you already have becomes a login once it is called `NAME/password`. Use `secret rotate github/password` to change the password, and `secret otp add github/otp` to add a code later.
+
+- **Usernames are visible without Touch ID**, like names and descriptions.
+- `secret backup` does not support usernames yet, and refuses while you have any. `secret backup FILE --keychain` still saves the login Keychain.
+- The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`.
+- "Login Keychain" is the name macOS gives its own store, and has nothing to do with these logins. The options `--keychain` and `--to keychain` mean that store. Their old names, `--login` and `--to login`, still work.
+
 ## Authenticator codes
 
 `secret` can work out the 6-digit codes that sites ask for when you sign in. This needs the [isolated service](#isolated-credentials), which keeps the setup key and releases only the current code.
@@ -129,7 +153,7 @@ When a site shows a QR code, choose the option to enter a key by hand, and paste
 
 The setup key is never shown again. `secret rotate NAME` replaces it, and `rename`, `edit` and `delete` work as usual. Codes cannot be used with `get`, `copy`, `run` or MCP, or moved to the login Keychain.
 
-- **`secret backup` does not support codes yet**, and refuses while you have any. `secret backup FILE --login` still saves the login Keychain. Keep each site's recovery codes somewhere other than this Mac.
+- **`secret backup` does not support codes yet**, and refuses while you have any. `secret backup FILE --keychain` still saves the login Keychain. Keep each site's recovery codes somewhere other than this Mac.
 - Keeping passwords and codes on one Mac is convenient, but someone who can pass Touch ID there can get both. For your most important accounts, use a separate device or a passkey.
 - A code is not tied to a site, so a false site can still ask for it. Another program can also start `secret otp` and wait, so refuse a prompt you did not expect.
 - A program that watches your terminal while you type a setup key can take it.
@@ -333,15 +357,15 @@ secret restore ~/Documents/secrets.backup
 secret restore ~/Documents/secrets.backup --apply
 ```
 
-`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included. It refuses while you have [authenticator codes](#authenticator-codes), which it cannot save yet.
+`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included. It refuses while you have [usernames](#logins) or [authenticator codes](#authenticator-codes), which it cannot save yet.
 
-If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--login` to back up only the login Keychain.
+If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--keychain` to back up only the login Keychain.
 
 macOS may ask for permission once per entry, mainly after you update secret, because each release has a new ad hoc signature.
 
 `restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for Touch ID and adds only the missing entries. It never changes an existing one, so you can run it again after an interruption. On a Mac without working Touch ID the passphrase is enough, but entries that need Touch ID cannot be used there. Restore lists them and asks you to type `yes` first.
 
-Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--login` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials.
+Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--keychain` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials.
 
 - **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
 - The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.

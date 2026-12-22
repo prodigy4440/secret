@@ -23,18 +23,22 @@ let usage = """
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials away from other programs
-  secret move NAME... --to service|login Move entries in or out of the service
+  secret move NAME... --to service|keychain Move entries in or out of the service
                                          New entries go to the service if it is installed. Add
-                                         --login to add, set, generate or import to avoid that
+                                         --keychain to add, set, generate or import to avoid that
   secret otp add NAME [--description TEXT]
                                          Save an authenticator setup key using hidden input
   secret otp NAME [--copy]               Show or copy the current code. Needs the service
+  secret login add NAME [--generate]     Save a username, password and optional code together
+  secret login list | NAME               Show usernames and what is saved. Needs the service
+  secret login NAME --password | --otp   Copy one part after Touch ID
+  secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
-  secret backup FILE [--login]           Encrypt every credential to a new file
-  secret restore FILE [--apply] [--login]   Preview by default, never overwrite.
-                                         --login leaves out the service
+  secret backup FILE [--keychain]        Encrypt every credential to a new file
+  secret restore FILE [--apply] [--keychain]   Preview by default, never overwrite.
+                                         --keychain leaves out the service
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
@@ -166,6 +170,9 @@ struct CLI {
       // `places` handles this command if the service is installed.
       guard !store.native, args.count > 1 else { throw Failure(usage) }
       throw Places.otpNeedsService
+    case ("login", _):
+      guard !store.native, args.count > 1 else { throw Failure(usage) }
+      throw Login.needsService
     case ("setup", _), ("agents", _): try Agents().run(args)
     case ("run", _): try launch(Array(args.dropFirst()), store: store, places: places)
     case ("generate", 2...3):
@@ -189,6 +196,7 @@ struct CLI {
         codes: {
           try Places(source, seconds: 2).entries().filter { $0.kind == .code }.map(\.name)
         },
+        logins: { try Places(source, seconds: 2).logins().map(\.login.name) },
         profiles: { try readProfiles(".secret.toml") },
         grants: {
           let isolated = (try? Places(source, seconds: 2).grants().rules) ?? []
