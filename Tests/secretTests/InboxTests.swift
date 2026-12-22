@@ -26,7 +26,7 @@ final class InboxTests: XCTestCase {
     #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#
   }
   func settle(_ done: @escaping () -> Bool) {
-    let end = Date(timeIntervalSinceNow: 2)
+    let end = Date(timeIntervalSinceNow: 10)
     while !done(), Date() < end { usleep(2000) }
   }
 

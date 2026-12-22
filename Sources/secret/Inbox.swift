@@ -96,7 +96,8 @@ final class Inbox: @unchecked Sendable {
     condition.lock()
     defer { condition.unlock() }
     guard waiting.count < Self.limit else { return false }
-    calls.removeAll { $0.call.value == nil }
+    // Scan for finished calls only once they outnumber waiting ones, so a long queue stays fast.
+    if calls.count > 2 * waiting.count + 16 { calls.removeAll { $0.call.value == nil } }
     calls.append((Self.key(json?["id"]), WeakCall(value: call)))
     // An oversized line is refused anyway, so do not keep it.
     waiting.append(Item(line: line.utf8.count <= 65536 ? line : "", call: call))
