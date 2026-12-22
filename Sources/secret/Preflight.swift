@@ -33,8 +33,13 @@ struct Diagnostics: Encodable {
 
 struct ProfileCheck: Encodable {
   let missing: [String]
+  /// Also has authenticator codes, which cannot be used in a profile either.
   let brokerOnly: [String]
+  private let codes: Set<String>
+  private enum CodingKeys: CodingKey { case missing, brokerOnly }
   var ready: Bool { missing.isEmpty && brokerOnly.isEmpty }
+
+  func label(_ name: String) -> String { codes.contains(name) ? "Authenticator code:" : "Broker only:" }
 
   init(refs: [String: String], store: Store, places: Places) throws {
     let required = Set(refs.values)
@@ -44,6 +49,7 @@ struct ProfileCheck: Encodable {
     // An entry that is only in the service needs the service to answer.
     let isolated = required.isSubset(of: login) ? [] : try places.entries()
     let rules = Dictionary(uniqueKeysWithValues: isolated.map { ($0.name, $0.rule) })
+    codes = Set(isolated.filter { $0.kind == .code }.map(\.name))
     let names = login.union(rules.keys)
     missing = required.subtracting(names).sorted()
     brokerOnly = try required.intersection(names).filter {
@@ -97,7 +103,7 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
       try emitJSON(report)
     } else {
       for name in report.missing { print("Missing:", name) }
-      for name in report.brokerOnly { print("Broker only:", name) }
+      for name in report.brokerOnly { print(report.label(name), name) }
       if report.ready { print("All references available") }
     }
     return report.ready ? 0 : 2

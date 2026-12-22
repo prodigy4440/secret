@@ -60,6 +60,7 @@ final class OTPTests: XCTestCase {
     for input in [
       short, short.lowercased(), " gezd gnbv-gy3t qojq gezd gnbv gy3t qojq ", short + "====",
       address("secret=\(short)"), address("secret=\(short.lowercased())&issuer=Site&image=x"),
+      address("secret=\(short)&"), address("secret=\(short)&issuer=100%&image=%zz"),
       address("period=30&digits=6&algorithm=sha1&secret=\(short)%3D%3D"),
       "OTPAUTH://TOTP/a%20b?secret=\(short)", "otpauth://totp?secret=\(short)", plain,
     ] {
@@ -90,6 +91,7 @@ final class OTPTests: XCTestCase {
       address("secret=\(marker)&period=14"), address("secret=\(marker)&period=121"),
       address("secret=\(marker)&period=0"), address("secret=\(marker)&period=-30"),
       address("secret=\(marker)&issuer=a&issuer=b"), address("secret=\(marker)&digits"),
+      address("secret=\(marker)%"), address("secret=\(marker)&digits=%6"),
     ] {
       XCTAssertThrowsError(try OTP(input: input), input) { error in
         let text = "\(error)".lowercased()

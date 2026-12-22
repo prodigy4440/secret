@@ -588,6 +588,7 @@ final class Places {
       guard try !store.names().contains(args[2]) else {
         throw Failure("\(args[2]) already exists in the login Keychain")
       }
+      if try isCode(name) { try Self.checkCodeName(args[2]) }
       try endingAccess(to: [name]) { try change(.rename(name: name, to: args[2])) }
       return (true, args)
     case ("delete", 3) where args[2] == "--yes":
@@ -632,7 +633,7 @@ final class Places {
 
   private func isCode(_ name: String) throws -> Bool { try entry(name)?.kind == .code }
 
-  private func setupKey() throws -> OTP { try OTP(input: hiddenValue("Enter setup key: ")) }
+  private func setupKey() throws -> OTP { try OTP(input: hiddenValue("Enter setup key: ", oneLine: true)) }
 
   private func otp(_ args: [String]) throws {
     if args.first == "add" { return try addCode(Array(args.dropFirst())) }
@@ -661,15 +662,16 @@ final class Places {
       throw Failure(usage)
     }
     try validate(name)
-    guard name != "add" else { throw Failure("Choose another name, because secret otp add is a command") }
+    try Self.checkCodeName(name)
     try Self.checkLength(name)
     // Checked before asking, so nobody types a setup key for nothing.
     let taken = try isDamaged(name)
     guard try entry(name) == nil, !taken, try !store.names().contains(name) else {
       throw Failure("\(name) already exists")
     }
-    let otp = try setupKey()
     let text = args.count == 3 ? args[2] : ""
+    try Service.check(description: text)
+    let otp = try setupKey()
     try change(.add(name: name, value: otp.stored, description: text, rule: EntryKind.codeRule))
     print("Saved \(name) as an isolated authenticator code")
     let code = otp.code(at: Date())
@@ -680,6 +682,10 @@ final class Places {
       If it refuses the code, check that this Mac's clock is right.
       Keep the site's recovery codes somewhere other than this Mac.
       """)
+  }
+
+  private static func checkCodeName(_ name: String) throws {
+    guard name != "add" else { throw Failure("Choose another name, because secret otp add is a command") }
   }
 
   private static func duration(_ seconds: Int) -> String {

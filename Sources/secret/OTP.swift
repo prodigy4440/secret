@@ -72,12 +72,17 @@ struct OTP {
       throw Failure("Expected an address that starts with otpauth://totp/")
     }
     var found: [String: String] = [:]
-    for setting in parts[1].split(separator: "&", omittingEmptySubsequences: false) {
+    for setting in parts[1].split(separator: "&") {
       let pair = setting.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-      guard pair.count == 2, let value = pair[1].removingPercentEncoding,
-        ["secret", "algorithm", "digits", "period", "issuer", "image"].contains(pair[0].lowercased())
-      else { throw Failure("Unknown setting in the address") }
-      guard found.updateValue(value, forKey: pair[0].lowercased()) == nil else {
+      let name = pair[0].lowercased()
+      let ignored = ["issuer", "image"].contains(name)
+      guard pair.count == 2, ignored || ["secret", "algorithm", "digits", "period"].contains(name) else {
+        throw Failure("Unknown setting in the address")
+      }
+      guard let value = ignored ? "" : pair[1].removingPercentEncoding else {
+        throw Failure("Invalid % sign in the address")
+      }
+      guard found.updateValue(value, forKey: name) == nil else {
         throw Failure("Repeated setting in the address")
       }
     }

@@ -21,16 +21,18 @@ func initProject(_ options: [String], at file: URL) throws {
   print("Created .secret.toml for \(profile)")
 }
 
-func hiddenValue(_ label: String = "Enter secret: ") throws -> String {
+/// `oneLine` refuses text pasted with a line break, instead of using only its first line.
+func hiddenValue(_ label: String = "Enter secret: ", oneLine: Bool = false) throws -> String {
   // Only the main thread receives Ctrl-C, so read there to let it interrupt the prompt.
-  if !Thread.isMainThread { return try DispatchQueue.main.sync { try hiddenValue(label) } }
+  if !Thread.isMainThread { return try DispatchQueue.main.sync { try hiddenValue(label, oneLine: oneLine) } }
   var buffer = [CChar](repeating: 0, count: 8194)
   let size = buffer.count
   defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress!, size, 0, size) } }
   guard isatty(STDIN_FILENO) == 1 else { throw Failure("Use an interactive terminal") }
   // Prefer the system prompt. Some hosted terminals have a tty on stdin
   // but no controlling /dev/tty. Only accept input there after verifying echo is off.
-  let tty = open("/dev/tty", O_RDWR | O_CLOEXEC)
+  // It throws away anything after the first line, so it cannot notice a second one.
+  let tty = oneLine ? -1 : open("/dev/tty", O_RDWR | O_CLOEXEC)
   if tty >= 0 {
     close(tty)
     guard readpassphrase(label, &buffer, size, RPP_REQUIRE_TTY) != nil else {
@@ -61,11 +63,24 @@ func hiddenValue(_ label: String = "Enter secret: ") throws -> String {
       buffer[count] = CChar(bitPattern: byte)
       count += 1
     }
+    guard !oneLine || !moreTextFollows() else {
+      throw Failure("That was more than one line, so nothing was saved. Paste it as a single line")
+    }
   }
   guard
     let value = String(validatingUTF8: buffer), (1...8192).contains(value.utf8.count)
   else { throw Failure("Use an interactive terminal and 1–8192 bytes of UTF-8 text") }
   return value
+}
+
+/// Whether text is already waiting after Return, as with a paste. Blank lines do not count.
+private func moreTextFollows() -> Bool {
+  var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+  var byte: UInt8 = 0
+  while poll(&input, 1, 100) > 0, read(STDIN_FILENO, &byte, 1) == 1 {
+    if ![9, 10, 13, 32].contains(byte) { return true }
+  }
+  return false
 }
 
 func addEntry(_ requested: String?, store: Store, places: Places, login: Bool) throws {

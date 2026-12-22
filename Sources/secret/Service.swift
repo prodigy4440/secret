@@ -325,14 +325,18 @@ final class Service: @unchecked Sendable {
 
   private func check(_ name: String, value: String, description: String, rule: String) throws {
     guard !rule.isEmpty else { throw Failure("Isolated entries always need approval") }
-    guard description.utf8.count <= 1024, !hasHiddenText(description) else {
-      throw Failure("Use one line of up to 1,024 bytes for the description")
-    }
+    try Self.check(description: description)
     if EntryKind(rule: rule) == .code {
       try validate(name)
       _ = try OTP(stored: value)
     } else {
       try BackupEntry(name: name, value: value, description: description, rule: rule).check()
+    }
+  }
+
+  static func check(description: String) throws {
+    guard description.utf8.count <= 1024, !hasHiddenText(description) else {
+      throw Failure("Use one line of up to 1,024 bytes for the description")
     }
   }
 

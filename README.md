@@ -73,7 +73,7 @@ After that, new entries go to the service. Use `--login` with `add`, `set`, `gen
 | `secret service uninstall` | Remove the service |
 | `secret move NAME... --to login` | Move entries back |
 
-**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back.
+**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back. It cannot save [authenticator codes](#authenticator-codes) yet.
 
 ### Update
 
@@ -86,9 +86,11 @@ The service accepts only the exact version you approved. Extract the new release
 3. Run `secret restore FILE`, then the same with `--apply`.
 4. Allow agent access again. It is not part of a backup.
 
+If you have [authenticator codes](#authenticator-codes), `secret backup` refuses. First set up each code again at its site, on another device or with its recovery codes. Then delete it here with `secret delete NAME --yes`.
+
 ### Remove
 
-Run `secret move NAME... --to login` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost.
+Run `secret move NAME... --to login` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost. Authenticator codes cannot be moved out, so set them up elsewhere first.
 
 ### What it protects
 
@@ -331,7 +333,7 @@ secret restore ~/Documents/secrets.backup
 secret restore ~/Documents/secrets.backup --apply
 ```
 
-`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
+`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included. It refuses while you have [authenticator codes](#authenticator-codes), which it cannot save yet.
 
 If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--login` to back up only the login Keychain.
 

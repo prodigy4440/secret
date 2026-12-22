@@ -39,8 +39,8 @@ def login():
 
 def run(*args, steps=(), service=str(vault), ok=True, **env):
     settings = {"FIXTURE_STORE": str(store), **env}
-    if service:
-        settings["FIXTURE_SERVICE"] = service
+    # Never the service that is installed on this Mac.
+    settings["FIXTURE_SERVICE"] = service or "none"
     status, output = terminals.drive(program, args, steps, settings)
     assert (status == 0) == ok, f"{args}: status {status}\n{output}"
     return output
@@ -664,7 +664,9 @@ def codes_are_not_passwords():
             assert "secret otp site/otp" in out, out
     out = run("pick", "site/otp", steps=[("> site/otp", "\n")], ok=False)
     assert "secret otp site/otp" in out
-    run("validate", "dev", ok=False)
+    out = run("validate", "dev", ok=False)
+    assert "Authenticator code: site/otp" in out and "Broker only" not in out
+    assert json.loads(run("validate", "dev", "--json", ok=False)) == {"missing": [], "brokerOnly": ["site/otp"]}
     out = run("otp", "site/password", ok=False)
     assert "not an authenticator code" in out and "value-p" not in out
     assert login() == {}
@@ -679,7 +681,21 @@ def refused_setup_keys():
     for text in ("hunter2 hunter2", "GEZDGNBV", "otpauth://hotp/a?secret=" + SEED + "&counter=1"):
         out = run("otp", "add", "a", steps=[(KEY, text + "\n")], ok=False)
         assert text not in out and "hunter" not in out and SEED not in out, out
-    run("otp", "add", "a", steps=[(KEY, SEED + "\n")])
+    # A key pasted with a line break would otherwise lose its second half.
+    for text in (SEED[:16] + "\n" + SEED[16:] + "\n", SEED[:16] + "\n" + SEED[16:], SEED[:16] + "\n\n A"):
+        out = run("otp", "add", "a", steps=[(KEY, text)], ok=False)
+        assert "more than one line" in out and "Saved" not in out and SEED[16:] not in out, out
+    out = run("otp", "add", "a", "--description", "d" * 1025, ok=False)
+    assert "description" in out and KEY not in out
+    run("otp", "add", "a", steps=[(KEY, SEED + "\n\n")])
+    assert "more than one line" in run("rotate", "a", steps=[(KEY, SEED[:16] + "\nABCD\n")], ok=False)
+    before = time.time()
+    out = run("otp", "a")
+    assert any(code_at(moment) in out for moment in (before, time.time())), out
+    assert "is a command" in run("rename", "a", "add", ok=False)
+    # Ctrl-C and Escape leave without saving.
+    for key in ("\x03", "\x1b"):
+        assert "Cancelled" in run("otp", "add", "c", steps=[(KEY, SEED[:4] + key)], ok=False)
     for name in ("a", "taken"):
         out = run("otp", "add", name, ok=False)
         assert "already exists" in out and KEY not in out
