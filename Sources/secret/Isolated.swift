@@ -231,7 +231,7 @@ final class Places {
 
   /// Both histories, in time order.
   func history() throws -> Data {
-    let local = try Audit.history()
+    let local = plainHistory(try Audit.history())
     do {
       guard try client() != nil else { return local }
       var other = Data(), more = true
@@ -300,10 +300,7 @@ final class Places {
     guard let filter = GrantFilter(args) else { throw Failure(usage) }
     var count = 0, problems: [String] = []
     do {
-      if try client() != nil {
-        guard case .revoked(let removed, let damaged, let sending) = try request(.revoke(filter)) else {
-          throw Failure("Unexpected answer from the secret service")
-        }
+      if case .revoked(let removed, let damaged, let sending)? = try revokeIsolated(filter) {
         count += removed
         if damaged > 0 {
           note(
@@ -331,6 +328,26 @@ final class Places {
       print("Revoked \(count) grant\(count == 1 ? "" : "s")")
     }
     guard problems.isEmpty else { throw Failure(problems.joined(separator: "\n")) }
+  }
+
+  /// Tries again if the service does not answer, because other programs may be keeping it busy.
+  private func revokeIsolated(_ filter: GrantFilter) throws -> ServiceMessage? {
+    let end = Date().addingTimeInterval(10)
+    var places = self
+    while true {
+      do {
+        guard try places.client() != nil else { return nil }
+        let reply = try places.request(.revoke(filter))
+        guard case .revoked = reply else {
+          throw Failure("Unexpected answer from the secret service")
+        }
+        return reply
+      } catch let error as Unanswered {
+        guard Date() < end else { throw error }
+        usleep(100_000)
+        places = Places(store, seconds: seconds)
+      }
+    }
   }
 
   /// Says which agent access ended because its entry was deleted, renamed or moved.
@@ -478,7 +495,7 @@ final class Places {
     switch (command, args.count) {
     case ("get", 2):
       guard try isIsolated(name) else { break }
-      print(try read([name], .show)[name]!)
+      print(try read([name], isatty(STDOUT_FILENO) == 1 ? .show : .output)[name]!)
       return (true, args)
     case ("copy", 2), ("pick", 1...2):
       let entry = command == "copy" ? name : try pick(allNames(), query: name)

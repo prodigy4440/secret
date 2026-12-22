@@ -570,7 +570,7 @@ def many_connections():
     """More sessions than the service has connections. Nobody is kept out."""
     reset("app/token")
     allow("app/token", "--broker")
-    agents = [Agent() for _ in range(40)]
+    agents = [Agent() for _ in range(70)]
     for agent in agents:
         assert agent.names() == ["app/token"]
     assert "Revoked 1 " in run("access", "revoke", "--all")

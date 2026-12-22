@@ -51,7 +51,15 @@ final class Service: @unchecked Sendable {
   var sending: [String: (uid: uid_t, grant: AccessRule)] = [:]
   /// Changes sent on a connection that is still open.
   var changes: [Peer: [UUID: Change]] = [:]
-  var pending: [Peer: Pending] = [:]
+  var pending: [Peer: Pending] = [:] {
+    didSet {
+      let expiry = pending.mapValues(\.challenge.expires)
+      waitingLock.withLock { waiting = expiry }
+    }
+  }
+  /// A copy that can be read while the service is busy.
+  private let waitingLock = NSLock()
+  private var waiting: [Peer: TimeInterval] = [:]
   private var refusals = Refusals()
   /// Entries added on a connection that is still open, as they were saved.
   private var added: [Peer: [String: Data]] = [:]
@@ -60,7 +68,7 @@ final class Service: @unchecked Sendable {
   /// Entries that an approved backup may still open, as they were then.
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Rejected requests logged in the current minute, so they cannot flood the history.
-  private var rejected: [uid_t: (minute: Int, count: Int)] = [:]
+  private var rejected: [uid_t: (minute: Int, count: Int, day: Int, total: Int)] = [:]
 
   init(
     vault: Vault, web: Web = Platform.web, uptime: @escaping () -> TimeInterval = Service.clock,
@@ -129,10 +137,7 @@ final class Service: @unchecked Sendable {
 
   /// Whether the user is being asked something on this connection.
   func isWaiting(_ peer: Peer) -> Bool {
-    lock.withLock {
-      dropExpired()
-      return pending[peer] != nil
-    }
+    waitingLock.withLock { waiting[peer].map { uptime() < $0 } ?? false }
   }
 
   // MARK: Requests
@@ -213,16 +218,16 @@ final class Service: @unchecked Sendable {
       }
       return .done
     case .exportValue(let name, let key):
+      let entry = try allowed(request, uid: peer.uid) { try unchanged(name, in: exported(peer), uid: peer.uid) }
       return try logged(request, uid: peer.uid) {
-        let entry = try unchanged(name, in: exported(peer), uid: peer.uid)
         let value = try entry.open(with: key)
         exporting[peer]?.entries[name] = nil
         return .values([value])
       }
     case .finishMove(let name):
       let entries = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
+      _ = try allowed(request, uid: peer.uid) { try unchanged(name, in: entries, uid: peer.uid) }
       return try logged(request, uid: peer.uid) {
-        _ = try unchanged(name, in: entries, uid: peer.uid)
         moving[peer]?.entries[name] = nil
         try remove(id: Vault.id(name), uid: peer.uid)
         return .done
@@ -287,7 +292,8 @@ final class Service: @unchecked Sendable {
       let entry = IsolatedEntry(
         name: details.name, description: details.description, rule: details.rule,
         modified: details.modified)
-      size += try JSONEncoder().encode(entry).count
+      // Quotes and backslashes take twice the space.
+      size += 2 * (details.name.utf8.count + details.description.utf8.count + details.rule.utf8.count) + 128
       if size > Self.pageSize && !page.isEmpty { break }
       page.append(entry)
     }
@@ -564,10 +570,25 @@ final class Service: @unchecked Sendable {
   private func logRejected(
     _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
   ) {
-    let minute = Int(uptime() / 60)
-    let count = rejected[uid]?.minute == minute ? rejected[uid]!.count : 0
-    rejected[uid] = (minute, count + 1)
-    if count < 60 { try? record(request, grant: grant, result, uid: uid) }
+    // Counts lines, because one request can name 64 entries. The daily limit keeps older history
+    // for months, whatever a program asks for.
+    let minute = Int(uptime() / 60), day = Int(uptime() / 86_400)
+    let old = rejected[uid]
+    let count = old?.minute == minute ? old!.count : 0, total = old?.day == day ? old!.total : 0
+    let left = min(60 - count, 1000 - total)
+    guard left > 0 else { return }
+    let all = grant.map { [$0.name] } ?? request.names
+    let names = (all.isEmpty ? ["service"] : all).prefix(left)
+    rejected[uid] = (minute, count + names.count, day, total + names.count)
+    try? vault.record(request.action(grant), Array(names), result, uid: uid)
+  }
+
+  /// Logs a refusal within the limits above.
+  private func allowed<T>(_ request: ServiceRequest, uid: uid_t, _ work: () throws -> T) throws -> T {
+    do { return try work() } catch {
+      logRejected(request, error is Denied ? "denied" : "failed", uid: uid)
+      throw error
+    }
   }
 
   func record(
@@ -651,7 +672,7 @@ extension ServiceRequest {
     case .reopen, .verify: return "verify"
     case .compare: return "compare"
     case .add: return "add"
-    case .read(_, .show): return "show"
+    case .read(_, .show), .read(_, .output): return "show"
     case .read(_, .copy): return "copy"
     case .read(_, .move): return "move"
     case .read(_, .run(let program)): return "run/\(program)"
@@ -682,6 +703,7 @@ extension ServiceRequest {
     case .read(_, .move): return "move \(list) to the login Keychain"
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"
+    case .read(_, .output): return "give \(list) to another program or file"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"
     case .read(_, .run(let program)): return "give \(list) to the program \"\(program)\""

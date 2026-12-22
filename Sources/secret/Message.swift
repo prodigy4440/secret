@@ -5,6 +5,8 @@ import Foundation
 enum ServiceRequest: Codable, Equatable {
   enum Purpose: Codable, Equatable {
     case show, copy
+    /// Like `show`, when the output does not go to a terminal.
+    case output
     /// To the login Keychain. Afterwards `finishMove` may delete these entries.
     case move
     case run(program: String)

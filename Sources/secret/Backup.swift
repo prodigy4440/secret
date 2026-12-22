@@ -235,8 +235,14 @@ extension Places {
     for name in names where (try? validate(name)) == nil {
       throw Failure("Rename or delete this entry in Keychain Access first: \(name.debugDescription)")
     }
-    if loginOnly, let count = try? entries().count, count > 0 {
-      note("\(count) isolated credential\(count == 1 ? " is" : "s are") not included in this backup")
+    if loginOnly {
+      do {
+        let count = try entries().count + damagedEntries().count
+        if count > 0 {
+          note(
+            "\(count) isolated credential\(count == 1 ? " is" : "s are") not included in this backup")
+        }
+      } catch { note("Isolated credentials are not included in this backup. \(error)") }
     }
     let passphrase = try hiddenValue("Backup passphrase: ")
     try Backup.check(passphrase: passphrase)

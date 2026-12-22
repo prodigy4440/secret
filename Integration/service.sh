@@ -236,20 +236,22 @@ check "new credential" isolated generate attack/one
 attack() { FIXTURE_STORE="$work/commands/store.json" Integration/attack.sh --old "$secret" --second-user $other attack/one; }
 if attack > "$work/output" 2>&1; then cat "$work/output"; ok "every attack fails"; else bad "every attack fails"; fi
 if service "$work/weak" yes update; then ok "control: weakened service installed"; else bad "control: weakened service installed"; fi
+noticed() { # what was weakened, then the attacks that must succeed
+  if attack > "$work/output" 2>&1; then bad "$1 noticed"; else ok "$1 noticed"; fi
+  shift
+  sed 's/^/        /' "$work/output"
+  for line in "$@"; do check "notices: $line" grep -qxF "FAILED  $line" "$work/output"; done
+}
+noticed "weakened service" "an unapproved program" "see how many credentials you have" "cannot find your credential"
+if grep -q "allowed the pretend service" "$work/output"; then
+  check "notices: pretend service" grep -qxF "FAILED  secret talks to the pretend service" "$work/output"
+fi
+# Separate, because the service refuses to use files that others can read.
 sudo chmod 755 "$data" "$data/users" "$data/users/$(id -u)"
 sudo chmod 644 "$data/users/$(id -u)/keys.json"
 sudo chmod 777 "$folder"
-if attack > "$work/output" 2>&1; then bad "weakened service noticed"; else ok "weakened service noticed"; fi
-cp "$work/output" "$work/weak-output"
-# Using it still fails there, because the approval also names the user.
-for line in "list the credentials" "read the keys" "change $folder/approved.json" "an unapproved program" \
-  "see how many credentials you have" "find your credential"; do
-  check "notices: $line" grep -qxF "FAILED  $line" "$work/weak-output"
-done
-if grep -q "allowed the pretend service" "$work/weak-output"; then
-  check "notices: pretend service" grep -qxF "FAILED  secret talks to the pretend service" "$work/weak-output"
-fi
-sed 's/^/        /' "$work/weak-output"
+noticed "open files" "list the credentials" "read the keys" "change $folder/approved.json"
+refuse "service refuses open files" isolated exists attack/one
 sudo chmod 755 "$folder"
 sudo chmod 700 "$data" "$data/users" "$data/users/$(id -u)"
 sudo chmod 600 "$data/users/$(id -u)/keys.json"

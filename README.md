@@ -238,7 +238,7 @@ secret backup ~/Documents/secrets.backup
 
 `install` explains what it creates, asks for your password and Touch ID, and turns `~/.local/bin/secret` into a link to a protected copy. `move` copies each entry, checks that it opens, and only then deletes the original. Agent access to moved entries ends, so allow it again.
 
-After that, new entries go to the service. Use `--login` with `add`, `set`, `generate` or `import` to keep one in the login Keychain. The other commands work as before, with two differences: every use asks for Touch ID, except agent requests within the minutes you allowed, and the prompt names the credentials and the program that will receive them. `secret list` marks these entries `(isolated)`.
+After that, new entries go to the service. Use `--login` with `add`, `set`, `generate` or `import` to keep one in the login Keychain. `secret history` shows both histories, and each line ends with `(service)` or `(your account)`. Other programs can edit the second kind. The other commands work as before, with two differences: every use asks for Touch ID, except agent requests within the minutes you allowed, and the prompt names the credentials and the program that will receive them. `secret list` marks these entries `(isolated)`.
 
 | Command | Purpose |
 |---|---|
@@ -271,7 +271,7 @@ Run `secret move NAME... --to login` for the entries to keep, then `secret servi
 | Attack by a program running as you | Login Keychain | Service |
 |---|---|---|
 | Read a credential from storage | Possible after a Keychain approval | Blocked |
-| Change agent access or history | Possible | Blocked |
+| Change agent access or history for its credentials | Possible | Blocked |
 | Use a modified copy of `secret` | Possible | Blocked |
 | Fake or reuse an approval | Possible | Blocked |
 | Start the real `secret` and wait for you to approve | Possible | **Still possible.** Read the prompt |
@@ -279,11 +279,11 @@ Run `secret move NAME... --to login` for the entries to keep, then `secret servi
 | Replace your shell's `secret` command, or record typing | Possible | **Still possible** |
 | Use your administrator password | Possible | **Still possible** |
 
-- Approve only what you started yourself. The prompt says what will happen, but not which program asked.
-- Names, descriptions and addresses are stored unencrypted, though only the service can read them. Turn on FileVault to protect them if the Mac is stolen.
-- Removing or changing your fingerprints ends all approvals until you run `secret service enroll`. That needs the administrator password, so a program without it cannot replace your key.
+- Approve only what you started yourself. The prompt says what will happen, but not which program asked. For `run`, it shows only the file name of the program that will get the value, and a different program can have the same name.
+- Names, descriptions and addresses are not secret. Any program running as you can ask `secret` for them without a prompt. They are also stored unencrypted, so turn on FileVault to protect them if the Mac is stolen.
+- After you add or remove a fingerprint, no new approval works until you run `secret service enroll`. An agent approval you gave with `--minutes` can still last until its time is up. That needs the administrator password, so a program without it cannot replace your key.
 
-Check these claims on your own Mac by running `Integration/attack.sh --live` from a checkout. It tries each blocked attack against the installed service and changes nothing.
+Check these claims on your own Mac by running `Integration/attack.sh --live` from a checkout. It tries to read or change the service's files, connect from other programs, pretend to be the service and attach a debugger, and changes nothing. Faked and reused approvals are covered by the unit tests. It asks for your administrator password, so review the script first: a program running as you could have changed your checkout.
 
 ### Build your own version
 

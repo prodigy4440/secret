@@ -950,6 +950,47 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertGreaterThan(lines.count, 20)
   }
 
+  func testRejectedRequestsCannotPushOutTheHistory() throws {
+    _ = try send(.request(read("victim")))
+    let names = (0..<64).map { "x\($0)/" + String(repeating: "n", count: 70) }
+    let flood = ServiceRequest.read(names: names, purpose: .show)
+    for _ in 0..<5 { _ = try send(.request(flood)) }
+    func lines() throws -> [Substring] {
+      String(decoding: try vault.history(uid: alice.uid), as: UTF8.self).split(separator: "\n")
+    }
+    XCTAssertEqual(try lines().count, 60)
+    // One day, with every kind of request that can be rejected without a prompt.
+    for _ in 0..<1440 {
+      now += 60
+      _ = try send(.request(flood))
+      _ = try send(.request(.exportValue(name: "a", key: Data(count: 32))))
+      _ = try send(.request(.finishMove(name: "a")))
+    }
+    XCTAssertLessThanOrEqual(try lines().count, 2000)
+    XCTAssertTrue(try lines()[0].contains("show victim failed"))
+  }
+
+  func testListingReadsEachFileOnce() throws {
+    for name in ["a", "b", "c"] { try add(name) }
+    _ = try send(.request(.list(after: "")))
+    let before = vault.filesRead
+    for _ in 0..<5 { _ = try send(.request(.list(after: ""))) }
+    XCTAssertEqual(vault.filesRead, before)
+    // A change on disk is still noticed.
+    try Data("{".utf8).write(to: entryFile("b"))
+    guard case .entries(let entries, let damaged, _) = try send(.request(.list(after: ""))) else {
+      return XCTFail("No list")
+    }
+    XCTAssertEqual(entries.map(\.name), ["a", "c"])
+    XCTAssertEqual(damaged.count, 1)
+  }
+
+  func testPromptSaysWhenAValueLeavesTheTerminal() throws {
+    try add("a")
+    XCTAssertEqual(
+      try challenge(.read(names: ["a"], purpose: .output)).text, "give a to another program or file")
+  }
+
   func testErrorsHideInternalDetails() throws {
     struct Internal: Error, CustomStringConvertible { let description = "/private/path value-one" }
     vault.reached = { _ in throw Internal() }

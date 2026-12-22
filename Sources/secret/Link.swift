@@ -6,16 +6,21 @@ import Foundation
 
 /// Accepts connections for the service. macOS checks each caller's code before any message arrives.
 final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
-  static let maximumConnections = 32
+  static let maximumConnections = 64
   let listener: NSXPCListener
   private let service: Service
   private let lock = NSLock()
+  /// Lists are handled one at a time, so that however many are asked for, a revocation or an
+  /// approval waits for one at most.
+  private let lists = DispatchQueue(label: "lists")
   private struct Open {
     let connection: NSXPCConnection
     var used = Service.clock()
-    var requests = 0
+    /// Requests being handled now, without lists.
+    var changing = 0
   }
   private var open: [uid_t: [UUID: Open]] = [:]
+  private var total = 0
 
   private final class Caller: NSObject, ServiceLink {
     let peer: Peer
@@ -23,10 +28,24 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     init(peer: Peer, host: ServiceHost) { (self.peer, self.host) = (peer, host) }
     func handle(_ message: Data, reply: @escaping (Data) -> Void) {
       guard let host else { return reply(Data()) }
+      if Self.onlyLists(message) {
+        return host.lists.async { [peer] in
+          // Nobody waits for it any more if the connection was closed.
+          guard host.isOpen(peer) else { return reply(Data()) }
+          host.service.handle(message, from: peer, reply: reply)
+        }
+      }
       host.count(peer, 1)
       host.service.handle(message, from: peer) { [peer] in
         host.count(peer, -1)
         reply($0)
+      }
+    }
+    private static func onlyLists(_ message: Data) -> Bool {
+      guard message.count < 4096 else { return false }
+      switch try? Wire.decode(ClientMessage.self, from: message) {
+      case .request(.list), .request(.grants), .request(.history): return true
+      default: return false
       }
     }
   }
@@ -40,6 +59,8 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     listener.delegate = self
   }
 
+  /// For tests: connections ever accepted.
+  var accepted: Int { lock.withLock { total } }
   func connections(uid: uid_t) -> Int { lock.withLock { open[uid]?.count ?? 0 } }
 
   func start() { listener.resume() }
@@ -57,16 +78,18 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
       var closing: UUID?
       if mine.count >= Self.maximumConnections {
         // One program must not keep others out, least of all a revocation. A closed client
-        // connects again by itself, and at worst asks for Touch ID once more. Far fewer
-        // approvals than connections can wait, so there is always an idle one.
-        let idle = mine.filter {
-          $0.value.requests == 0 && !service.isWaiting(Peer(uid: peer.uid, connection: $0.key))
+        // connects again by itself, and at worst asks for Touch ID once more. The least recently
+        // used one goes, even if it is waiting for a list, but never an approval or a change.
+        // Preferring idle ones would close a command that is between two messages.
+        let free = mine.filter {
+          $0.value.changing == 0 && !service.isWaiting(Peer(uid: peer.uid, connection: $0.key))
         }
-        closing = idle.min { $0.value.used < $1.value.used }?.key
+        closing = free.min { $0.value.used < $1.value.used }?.key
         guard closing != nil else { return (false, nil) }
       }
       let old = closing.flatMap { open[peer.uid]?.removeValue(forKey: $0) }
       open[peer.uid, default: [:]][peer.connection] = Open(connection: new)
+      total += 1
       return (true, old?.connection)
     }
     guard accepted else { return false }
@@ -80,9 +103,13 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     return true
   }
 
+  private func isOpen(_ peer: Peer) -> Bool {
+    lock.withLock { open[peer.uid]?[peer.connection] != nil }
+  }
+
   private func count(_ peer: Peer, _ change: Int) {
     lock.withLock {
-      open[peer.uid]?[peer.connection]?.requests += change
+      open[peer.uid]?[peer.connection]?.changing += change
       open[peer.uid]?[peer.connection]?.used = Service.clock()
     }
   }

@@ -266,6 +266,51 @@ final class LinkTests: XCTestCase {
     XCTAssertNoThrow(try clients[limit - 1].perform(.reopen(name: "b"), prove: prove))
   }
 
+  func testBusyReadersCannotKeepARevocationOut() throws {
+    // Saving an entry takes a while, so everything else has to wait.
+    let saving = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0)
+    host.stop()
+    vault.reached = { step in
+      guard step == .written else { return }
+      saving.signal()
+      _ = finish.wait(timeout: .now() + 20)
+    }
+    host = ServiceHost(service: Service(vault: vault), listener: .anonymous(), requirement: nil)
+    host.start()
+    let limit = ServiceHost.maximumConnections
+    let all = DispatchGroup()
+    let clients = (1..<limit).map { _ in client() }
+    let adding = client(), revoking = client()
+    var added: ServiceMessage?, revoked: ServiceMessage?
+    let threads = { (work: @escaping () -> Void) in
+      all.enter()
+      Thread.detachNewThread {
+        work()
+        all.leave()
+      }
+    }
+    threads {
+      added = try? adding.send(
+        .request(.add(name: "a", value: "v", description: "", rule: "touch")))
+    }
+    XCTAssertEqual(saving.wait(timeout: .now() + 5), .success)
+    for client in clients { threads { _ = try? client.send(.request(.list(after: ""))) } }
+    let deadline = Date().addingTimeInterval(5)
+    while host.connections(uid: getuid()) < limit, Date() < deadline { usleep(5000) }
+    XCTAssertEqual(host.connections(uid: getuid()), limit)
+    usleep(200_000)
+    threads { revoked = try? revoking.perform(.revoke(.all), prove: self.prove) }
+    // It gets in while the service is still busy, in place of one reader.
+    let soon = Date().addingTimeInterval(5)
+    while host.accepted == limit, Date() < soon { usleep(5000) }
+    XCTAssertEqual(host.accepted, limit + 1)
+    finish.signal()
+    XCTAssertEqual(all.wait(timeout: .now() + 20), .success)
+    XCTAssertEqual(revoked, .revoked(0))
+    // A change that is being made is never cut off.
+    XCTAssertEqual(added, .done)
+  }
+
   func testStoppedServiceIsReported() throws {
     let client = client()
     _ = try client.send(.status)

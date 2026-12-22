@@ -7,12 +7,14 @@
 #   --second-user   also asks for your ENTRY as another macOS user. Needs sudo without a password.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A program could put its own sudo or lldb in front of the real ones.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
 folder="/Library/Application Support/Secret"
 data=/private/var/db/local.secret
 launch=/Library/LaunchDaemons/local.secret.service.plist
 label=local.secret.service
 program="$folder/bin/secret"
-live='' old='' second='' entry=''
+root='' live='' old='' second='' entry=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     --live) live=1; shift ;;
@@ -31,6 +33,8 @@ waiting=()
 cleanup() {
   launchctl bootout "$domain" "$fake" 2>/dev/null || true
   for pid in ${waiting[@]+"${waiting[@]}"}; do kill "$pid" 2>/dev/null || true; done
+  # Do not leave a password-free sudo behind.
+  if [[ $root ]]; then sudo -k; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -56,29 +60,38 @@ done
 
 echo "Connecting from other programs"
 answered() { [[ $("$work/attacker" "$1") = answered ]]; }
+# The service itself has to refuse this one. The copies below also check themselves first.
 refuse "an unapproved program" answered call
 LC_ALL=C sed 's/Nothing was removed/Nothing was rem0ved/g' "$program" > "$work/altered"
 chmod +x "$work/altered"
 if cmp -s "$program" "$work/altered"; then bad "make an altered copy"; fi
-refuse "an altered copy" "$work/altered" service health
+refuse "an altered copy of secret" "$work/altered" service health
 codesign --force --sign - --timestamp=none --options runtime --identifier secret "$work/altered" 2>/dev/null
 check "control: the altered copy runs" "$work/altered" version
-refuse "an altered copy, signed again" "$work/altered" service health
+refuse "an altered copy of secret, signed again" "$work/altered" service health
 if [[ $old ]]; then
   check "control: the older version runs" "$old" version
-  refuse "an older version" "$old" service health
+  refuse "an older version of secret" "$old" service health
 else skip "an older version: none given"; fi
 
 echo "Pretending to be the service"
-cat > "$fake" <<PLIST
+agent() { # name to register
+  cat > "$fake" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>$label.attack</string>
 <key>ProgramArguments</key><array><string>$work/attacker</string><string>fake</string><string>$work/believed</string></array>
-<key>MachServices</key><dict><key>$label</key><true/></dict>
+<key>MachServices</key><dict><key>$1</key><true/></dict>
 </dict></plist>
 PLIST
+}
+agent "$label.attack"
+check "control: another name can be registered" launchctl bootstrap "$domain" "$fake"
+launchctl bootout "$domain" "$fake" 2>/dev/null || true
+# macOS finishes removing it in the background.
+for _ in {1..50}; do launchctl print "$domain/$label.attack" >/dev/null 2>&1 || break; sleep 0.1; done
+agent "$label"
 if launchctl bootstrap "$domain" "$fake" 2>/dev/null; then
   # Whether macOS sends anyone there decides if the next checks prove anything.
   "$work/attacker" call-fake >/dev/null
@@ -99,8 +112,9 @@ if [[ $second ]]; then
   check "control: $second reaches the service" other service health
   counted() { grep -q "Isolated credentials" <<< "$(other service status)"; }
   refuse "see how many credentials you have" counted
-  refuse "find your credential" other exists "$entry"
-  refuse "use your credential" other run --env "V=$entry" -- /usr/bin/true
+  # 2 means "not found". Anything else could be an unrelated problem.
+  unknown() { local status=0; other exists "$entry" || status=$?; [[ $status = 2 ]]; }
+  check "cannot find your credential" unknown
 else skip "another macOS user: none given"; fi
 
 echo "Inserting code"
@@ -126,14 +140,16 @@ C
   debugger=()
   attaches() { # process ID
     local output
-    output=$(${debugger[@]+"${debugger[@]}"} perl -e 'alarm 25; exec @ARGV' lldb --batch \
+    output=$(${debugger[@]+"${debugger[@]}"} perl -e 'alarm 25; exec @ARGV' lldb --no-lldbinit --batch \
       -o "process attach -p $1" -o "process status" -o detach </dev/null 2>&1) || true
     grep -q "Process $1 stopped" <<< "$output"
   }
   if [[ $live ]]; then
     echo "macOS needs your administrator password to try attaching a debugger."
+    root=1
     sudo -v
-    debugger=(sudo)
+    # Without -H and --no-lldbinit, root would run commands from your own ~/.lldbinit.
+    debugger=(sudo -H)
     printf '%s' '<?xml version="1.0"?><plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>' > "$work/open.plist"
     codesign --force --sign - --entitlements "$work/open.plist" "$work/attacker" 2>/dev/null
     "$work/attacker" wait &

@@ -464,7 +464,8 @@ def partial_backups_are_refused():
     assert "2 isolated credentials are not included" in out and "Prompt: Export all 1 credentials to" in out, out
     assert version("all.backup") == 1
     (work / "all.backup").unlink()
-    run("backup", "all.backup", "--login", steps=twice, service="broken")
+    out = run("backup", "all.backup", "--login", steps=twice, service="broken")
+    assert "Isolated credentials are not included" in out, out
     (work / "all.backup").unlink()
     run("backup", "all.backup", "--other", ok=False)
     bad = next(vault.glob("users/*/entries")) / (hashlib.sha256(b"app/iso").hexdigest() + ".json")
@@ -492,6 +493,19 @@ def restoring_beside_problems():
     # Saved, but this Mac cannot open it.
     out = run("restore", "all.backup", "--apply", steps=first, ok=False, FIXTURE_WRONG_KEY="1")
     assert "secret delete app/iso --yes" in out, out
+
+
+def honest_output():
+    both_places()
+    settings = {"FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)}
+    done = subprocess.run([program, "get", "app/iso"], env={**os.environ, **settings}, capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL)
+    assert "give app/iso to another program or file" in done.stderr and done.stdout == "value-iso\n", done
+    with open(work / "audit" / "audit.log", "a") as log:
+        log.write("2026-01-01T00:00:00Z show app/fake\x1b[2J success\n")
+    for service in (str(vault), None):
+        out = run("history", service=service)
+        assert "app/fake?[2J success" in out and "\x1b" not in out, out
 
 
 def backup_without_service():
@@ -527,7 +541,7 @@ def partial_moves():
     run("move", "a", "b", "--to", "service", steps=YES)
     out = run("move", "a", "b", "--to", "login", ok=False, FIXTURE_FAIL_CREATE="b")
     assert "Moved 1 of 2" in out and isolated() == ["b"] and set(login()) == {"a"}
-    history = [line.split(" ", 1)[1] for line in run("history").splitlines()]
+    history = [line.split(" ", 1)[1].split(" (")[0] for line in run("history").splitlines()]
     # Entries from the same second can appear in either order.
     assert {"move a success", "move b failed", "moved a success"} <= set(history), history[-9:]
     assert "moved b success" not in history
@@ -580,7 +594,7 @@ def copying():
 
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
-              backup_without_service, backups_cover_both_places, restoring_without_the_service,
+              honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying):
     try:
