@@ -246,15 +246,17 @@ Each step is its own pull request with tests first. The service stays hidden fro
 5. **MCP, grants and history.**
 6. **Backup version 2, documentation, attack script and independent security review.**
 
-### Assumptions to confirm in step 1
+### Assumptions confirmed in step 1
 
-| Assumption | Evidence so far |
+Checked on 2026-12-22 with `Integration/platform.sh --live` on an Apple Silicon Mac, and in CI. All used a free ad hoc signature.
+
+| Assumption | Result |
 |---|---|
-| macOS can restrict a connection by code hash | Connection API documented for macOS 13+. This CLI's ad hoc signature already has a `cdhash` requirement |
-| A free signature can use a fingerprint-protected Secure Enclave key | `age-plugin-se`, a command-line tool distributed through Homebrew, offers this. How its builds are signed was not confirmed |
-| One Touch ID approval can cover the signature and the decryption step | Not confirmed. The second key needs no fingerprint, so no second prompt is expected |
-| The hardened runtime protects a program with a free signature | Apple describes library protection for hardened programs. Debugger blocking was not confirmed for this case |
-| A background service cannot show Touch ID itself | Apple forum answers say only normal apps can |
+| macOS can restrict a connection by code hash | Confirmed. Altered copies and another program with the same name are refused. An Intel build is accepted in CI |
+| A free signature can use a fingerprint-protected Secure Enclave key | Confirmed. No signature without a fingerprint or after cancelling |
+| One Touch ID approval can cover the signature and the decryption step | Confirmed. The second key needs no prompt |
+| The hardened runtime protects a program with a free signature | Confirmed. Inserted libraries are ignored and a debugger running as root is refused. Needs System Integrity Protection, which is off on GitHub's Macs, so this part runs only in the live check |
+| A background service cannot show Touch ID itself | Not tested. Apple forum answers say only normal apps can, and the design does not depend on it |
 
 ## Effect on the roadmap
 
