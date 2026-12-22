@@ -15,6 +15,8 @@ Integration/build.sh "$work/secret"
 echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"
+# This Mac may have the real service. These tests must not depend on it or reach it.
+export FIXTURE_SERVICE=none
 [ "$(secret list fixture/dev)" = fixture/dev ]
 [ "$(secret search BROKER)" = fixture/broker ]
 secret run --env SAMPLE=fixture/dev -- /bin/sh -c 'test "$SAMPLE" = fixture-value'

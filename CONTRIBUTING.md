@@ -1,0 +1,115 @@
+# Contributing to secret
+
+Thank you for helping. Bug reports, documentation fixes, ideas and code are all welcome.
+
+`secret` handles other people's passwords, so a small, well-tested change is much easier to accept than a large one. For anything bigger than a fix, please open an issue first so we can agree on the approach.
+
+## Never share a real credential
+
+Do not put real credentials in issues, pull requests, tests or logs. Check command output and screenshots before you post them. Names, descriptions and addresses can also be private.
+
+If you shared one by accident, replace it at its provider at once. Editing the post is not enough.
+
+## Report a security problem
+
+Do not describe the problem in a public issue. If the repository's **Security** tab offers **Report a vulnerability**, use that. Otherwise open an issue that says only that you have a security report, and wait to be contacted.
+
+The README lists [what the service protects against](README.md#what-it-protects) and what remains possible. A way around something it calls blocked is a security problem.
+
+## Report a bug
+
+Please include:
+
+- What you did, what you expected and what happened.
+- The output of `secret version`, your macOS version, and whether your Mac is Apple Silicon or Intel.
+- Whether the isolated service is installed. `secret service status` tells you.
+
+## Set up
+
+You need macOS 13 or later, the full Xcode app in `/Applications` and Python 3.9 or later. There are no other dependencies and no Apple Developer account is needed.
+
+```sh
+git clone https://github.com/prodigy4440/secret.git
+cd secret
+./check.sh          # Unit tests
+./integration.sh    # Complete commands, with a pretend Keychain and Touch ID
+```
+
+Both are safe to run. They never open your Keychain or ask for Touch ID.
+
+`./install.sh` builds your checkout and replaces `~/.local/bin/secret`. If you use the isolated service, run `secret service update` afterwards to approve your build. You can switch back the same way from a release.
+
+## Find your way around
+
+| Path | Contents |
+|---|---|
+| `Sources/secret/secret.swift` | Commands and help text |
+| `Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
+| `Isolated.swift`, `Move.swift`, `Backup.swift` | Commands that work with both places |
+| `Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
+| `Message.swift`, `Link.swift` | Messages between the command and the service |
+| `Install.swift`, `ServiceCommand.swift` | Install, update and remove the service |
+| `MCP.swift`, `Access.swift`, `Action.swift` | Agent access through MCP |
+| `Tests/secretTests` | Unit tests |
+| `Integration` | Tests of the complete program, and live checks |
+| `skills/secret/SKILL.md` | The guide that agents read |
+| `docs/superpowers/specs` | Designs, including the service's threat model |
+
+Read the [service design](docs/superpowers/specs/2026-12-22-isolated-service-design.md) before you change the service.
+
+## Make a change
+
+1. Fork the repository and create a branch from `main`.
+2. Write a test that fails without your change, then make it pass.
+3. Run `./check.sh` and `./integration.sh`.
+4. Update the README, the help text and the agent guide if behaviour changes.
+5. Open a pull request.
+
+### Rules for the code
+
+- Use Swift 5.9 and Apple's frameworks only. New dependencies need a very good reason.
+- Match the code around you. Prefer simple code, and use comments to explain why.
+- Never put a credential in an error, a log, a file name or a program's arguments.
+- If something is unclear or fails, refuse. Never fall back to a less protected copy.
+- The service must check everything itself. A program running as the user can send it anything.
+- A Touch ID prompt must say exactly what will happen, and must not be possible to mislead with hidden text.
+- Changing, moving or restoring a credential must never lose it, even if the Mac stops halfway.
+- Test hooks belong in `Integration/`, or inside `#if FIXTURE`, so that releases never contain them.
+
+### Tests
+
+Use made-up values and names in every test. If you fix a security problem, also break the fix on purpose once, to see the test catch it.
+
+Some things need a real Mac with Touch ID. These scripts are optional, and each one explains itself before it starts:
+
+| Script | What it does |
+|---|---|
+| `./smoke.sh` | Tests your installed `secret` with a throwaway entry |
+| `./verify-protection.sh PROGRAM` | Touch ID rules on a throwaway login Keychain entry |
+| `Integration/platform.sh --live` | The macOS behaviour that the service relies on |
+| `Integration/attack.sh --live` | Attacks your installed service, which must hold |
+| `Integration/service-live.sh`, `move-live.sh`, `agents-live.sh`, `backup-live.sh` | Install the service, test it and remove it. They refuse to run if you already use it |
+
+Scripts with administrator steps ask for your password, so read them first. `backup-live.sh` makes a temporary encrypted backup that includes your own credentials. `Integration/service.sh` runs only in CI.
+
+### Pull requests
+
+- Keep each one to a single topic, and explain what changes for the user and why.
+- Say what you tested, and what you could not.
+- Start the title with its kind, such as `feat(backup): …`, `fix(service): …` or `docs: …`. It becomes the commit message, because pull requests are squashed.
+- Leave `VERSION` alone. Changing it on `main` publishes a release.
+- You may use coding agents. You are still responsible for the change, so read and test it yourself.
+
+GitHub runs the unit and integration tests, builds the release archive, and installs, attacks and removes the real service on a disposable Mac. All of it must pass.
+
+## Releases
+
+Only the maintainer publishes releases:
+
+1. In one pull request, update `VERSION`, the version in `Sources/secret/Preflight.swift` and `verify-protection.sh`, the version in the README's install steps, and `RELEASE.md`.
+2. Run `./package.sh`, then `./verify-protection.sh` from the extracted archive in `dist`.
+3. Merge it. GitHub tests `main` again, then publishes the archive, its checksum and the tag.
+
+## License
+
+`secret` uses the [MIT License](LICENSE). By contributing, you agree that your work is shared under it.
