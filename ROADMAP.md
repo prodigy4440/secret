@@ -10,7 +10,8 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Verify saving, reading, command injection, biometric approval and deletion on a logged-in Mac
 - [x] Verify overwrite and rename in a logged-in Mac session
 - [x] Verify create-only generation and description edits against disposable login Keychain entries
-- [ ] Verify clipboard expiry, picker, import, biometric cancellation, and a disposable broker token against a trusted endpoint
+- [x] Verify import and biometric cancellation
+- [ ] Verify clipboard expiry, picker, and `secret broker` with a disposable token against a trusted endpoint
 
 ## v0.2.0 — Agent preflight and local setup
 
@@ -28,7 +29,7 @@ The goal is to let local agents discover credential names and perform authorized
 - [ ] Verify entitlement provisioning, upgrades and denial outside the CLI on a signed Mac build
 - [x] Add an update-only rotation prompt with policy checks
 - [x] Add authenticated removal for explicit login Keychain rules and recovery guidance
-- [ ] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
+- [x] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
 - [x] Record access outcomes and test that logs omit credentials and command arguments
 - [x] Define per-agent and per-workspace grants, signed client identities and timed broker approval reuse
 

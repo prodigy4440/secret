@@ -10,17 +10,18 @@ cleanup() {
   "$cli" delete "$name" --yes || echo "Cleanup required for $name" >&2
 }
 trap cleanup EXIT
+echo 'Touch ID prompt 1 of 5: APPROVE to protect a disposable entry.'
 "$cli" protect "$name"
-echo 'Enter the disposable word demo at the rotation prompt.'
+echo 'Touch ID prompt 2 of 5: APPROVE to replace its value. Then type demo and press Return.'
 "$cli" rotate "$name"
 "$cli" info "$name" | grep -Fx 'CLI policy touch'
-echo 'Cancel the next biometric prompt to check denial.'
+echo 'Touch ID prompt 3 of 5: CANCEL to check denial.'
 if "$cli" get "$name" >/dev/null; then
   echo 'Expected cancellation. No credential was displayed.' >&2
   exit 1
 fi
 "$cli" history | grep -F "get $name denied" >/dev/null
-echo 'Approve the next prompts to verify injection, remove protection and clean up.'
+echo 'Touch ID prompts 4 and 5 of 5: APPROVE both to use the value, then remove protection.'
 unset SAMPLE
 "$cli" run --env SAMPLE="$name" -- /bin/sh -c 'test "$SAMPLE" = demo'
 "$cli" unprotect "$name" --yes
