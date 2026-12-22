@@ -1,8 +1,28 @@
 import AppKit
 
-func copyValue(_ value: String, seconds: UInt32 = 30) throws {
+private var stopWaiting: sig_atomic_t = 0
+
+/// Waits for Return, Ctrl-C or the time limit.
+func waitForClear(seconds: UInt32) {
   let signals = [SIGINT, SIGTERM, SIGHUP]
-  let handlers = signals.map { signal($0, { _ in }) }
+  let handlers = signals.map { signal($0, { _ in stopWaiting = 1 }) }
+  defer { for (sig, handler) in zip(signals, handlers) { signal(sig, handler) } }
+  let end = Date(timeIntervalSinceNow: TimeInterval(seconds))
+  var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+  let terminal = isatty(STDIN_FILENO) == 1
+  // A signal can arrive on another thread and would not interrupt one long wait.
+  while stopWaiting == 0, Date() < end {
+    if poll(&input, terminal ? 1 : 0, 200) > 0 {
+      _ = readLine()
+      return
+    }
+  }
+}
+
+func copyValue(_ value: String, seconds: UInt32 = 30) throws {
+  // Stay alive on Ctrl-C until the clipboard is cleared.
+  let signals = [SIGINT, SIGTERM, SIGHUP]
+  let handlers = signals.map { signal($0, { _ in stopWaiting = 1 }) }
   defer { for (sig, handler) in zip(signals, handlers) { signal(sig, handler) } }
   let board = NSPasteboard.general
   board.clearContents()
@@ -12,12 +32,7 @@ func copyValue(_ value: String, seconds: UInt32 = 30) throws {
     if board.changeCount == generation { board.clearContents() }
   }
   print("Copied for \(seconds)s. Press Return to clear early.")
-  var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-  if isatty(STDIN_FILENO) == 1 {
-    if poll(&input, 1, Int32(seconds * 1000)) > 0 { _ = readLine() }
-  } else {
-    sleep(seconds)
-  }
+  waitForClear(seconds: seconds)
 }
 
 func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
@@ -48,11 +63,3 @@ func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
 
 let commands =
   "mcp access init add setup agents doctor exists validate version generate edit rotate set get copy pick info rename delete list search run import protect unprotect history broker completions help"
-func completions(_ shell: String) throws -> String {
-  switch shell {
-  case "zsh": return "compdef '_arguments \"1:command:(\(commands))\"' secret"
-  case "bash": return "complete -W '\(commands)' secret"
-  case "fish": return "complete -c secret -f -a '\(commands)'"
-  default: throw Failure("Choose zsh, bash or fish")
-  }
-}

@@ -45,6 +45,8 @@ final class MCPServer {
   private var ready = false
   /// Changes whose result is unclear. The next identical prompt warns the user.
   private var unresolved = Set<String>()
+  /// The change whose clear result is about to be sent to the client.
+  private var settled: String?
   init(store:Store) throws {
     self.store = store
     workspace = try Workspace.current()
@@ -111,6 +113,7 @@ final class MCPServer {
     let target = try endpoint(url)
     let modified = try store.attributes(name)[kSecAttrModificationDate as String] as? Date
     guard try store.policy(name) == url else { throw Denied("Policy changed") }
+    guard !call.isCancelled else { throw Denied("Cancelled") }
     let reused = try approvals.confirm(rule,modified:modified) {
       try store.confirm(rule.usePrompt)
     }
@@ -150,6 +153,7 @@ final class MCPServer {
     guard let modified = try store.attributes(name)[kSecAttrModificationDate as String] as? Date
     else { throw Denied("Unknown credential date") }
 
+    guard !call.isCancelled else { throw Denied("Cancelled") }
     let attempt = "\(rule.id) \(request.summary)"
     let warning = unresolved.contains(attempt) ? "REPEAT: earlier result unknown. " : ""
     try store.confirm(warning + rule.actPrompt(request.summary), seconds: 30, cancellation: call)
@@ -169,9 +173,9 @@ final class MCPServer {
       unresolved.insert(attempt)
     }
     switch outcome {
-    case .succeeded: if !call.isCancelled { unresolved.remove(attempt) }
+    case .succeeded: settled = attempt
     // These settle only this attempt. An earlier unclear one may still have happened.
-    case .rejected, .notSent: if warning.isEmpty, !call.isCancelled { unresolved.remove(attempt) }
+    case .rejected, .notSent: if warning.isEmpty { settled = attempt }
     case .unknown: break
     }
     return try describe(outcome, fields: action.fields)
@@ -251,7 +255,7 @@ final class MCPServer {
       if method == "notifications/initialized" && initialized { ready = true }
       return nil
     }
-    guard requestID is String || requestID is Int else { return error(-32600,"Invalid ID") }
+    guard requestID is String || requestID is Int, Inbox.key(requestID) != nil else { return error(-32600,"Invalid ID") }
     id = requestID
     guard let params = (req["params"] ?? JSON()) as? JSON else { return error(-32602,"Invalid params") }
     let result:JSON
@@ -274,7 +278,10 @@ final class MCPServer {
     let inbox = Inbox()
     while let item = inbox.next() {
       // A client that cancelled a request does not expect a reply to it.
+      settled = nil
       if let response = await respond(item.line,item.call), !item.call.isCancelled || inbox.isClosed {
+        // The client learns the result now. If it never does, the next prompt warns the user.
+        if let settled { unresolved.remove(settled) }
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:response) + Data([10]))
       }
     }

@@ -6,10 +6,25 @@ func showReview(_ text: String) throws {
   guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
     session[kCGSessionOnConsoleKey as String] as? Bool == true
   else { throw Denied("Approving an action needs a logged-in desktop session") }
-  func ask() -> Bool { MainActor.assumeIsolated { reviewAlert(text).runModal() == .alertSecondButtonReturn } }
-  // The async entry point keeps the main thread's run loop going for this.
+  func ask() -> Bool {
+    MainActor.assumeIsolated {
+      let alert = reviewAlert(text)
+      let quit = QuitRefusesReview()
+      NSApplication.shared.delegate = quit
+      return withExtendedLifetime(quit) { alert.runModal() == .alertSecondButtonReturn }
+    }
+  }
+  // main() keeps the main run loop going for this.
   guard Thread.isMainThread ? ask() : DispatchQueue.main.sync(execute: ask) else {
     throw Denied("Action not approved")
+  }
+}
+
+/// Quitting would exit with success and record nothing, so treat it as a refusal.
+private final class QuitRefusesReview: NSObject, NSApplicationDelegate {
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    sender.abortModal()
+    return .terminateCancel
   }
 }
 

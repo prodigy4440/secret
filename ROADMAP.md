@@ -8,9 +8,10 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Environment injection, project profiles, import previews, shell completion and shared agent skill
 - [x] CLI biometric prompts, production namespace checks, attempt history and fixed HTTPS GET broker
 - [x] Verify saving, reading, command injection, biometric approval and deletion on a logged-in Mac
-- [ ] Verify overwrite and rename in a logged-in Mac session
-- [ ] Verify create-only generation and description edits against disposable login Keychain entries
-- [ ] Verify clipboard expiry, picker, import, biometric cancellation, and a disposable broker token against a trusted endpoint
+- [x] Verify overwrite and rename in a logged-in Mac session
+- [x] Verify create-only generation and description edits against disposable login Keychain entries
+- [x] Verify import and biometric cancellation
+- [ ] Verify clipboard expiry, picker, and `secret broker` with a disposable token against a trusted endpoint
 
 ## v0.2.0 — Agent preflight and local setup
 
@@ -19,7 +20,7 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Generate passwords directly into Keychain and edit descriptions without reading values
 - [x] Add an interactive agent setup wizard
 - [x] Add project initialization, guided add and live fuzzy selection
-- [ ] Add argument completion
+- [x] Add argument completion
 - [ ] Add encrypted backup and recovery with a tested restore procedure
 
 ## v0.3.0 — Credential protection
@@ -28,7 +29,7 @@ The goal is to let local agents discover credential names and perform authorized
 - [ ] Verify entitlement provisioning, upgrades and denial outside the CLI on a signed Mac build
 - [x] Add an update-only rotation prompt with policy checks
 - [x] Add authenticated removal for explicit login Keychain rules and recovery guidance
-- [ ] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
+- [x] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
 - [x] Record access outcomes and test that logs omit credentials and command arguments
 - [x] Define per-agent and per-workspace grants, signed client identities and timed broker approval reuse
 
@@ -39,17 +40,20 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Verify CLI environment injection with a disposable credential in fresh Codex, Claude Code and OMP sessions without printing its value. Codex requires the opt-in sandbox profile described in the README.
 - [x] Verify fresh-session MCP metadata calls in Codex and Claude Code
 - [x] Verify shared skill use in Orca-hosted Claude Code and OMP sessions
-- [ ] Verify a successful `secret_check` with a disposable token against a trusted endpoint
+- [x] Verify a successful `secret_check` with a disposable token against a trusted endpoint
 - [x] Provide stdio MCP metadata, fixed-endpoint status check and approval lock tools
 
-## v0.5.0 — Isolated broker
+## v0.5.0 — Scoped fetches and approved changes
+
+- [x] Limit read-only grants to a fixed destination, approved response fields and an expiry
+- [x] Verify `secret_fetch` with a disposable token against a trusted endpoint
+- [x] Add approved change actions with listed choices
+- [x] Verify `secret_act` with a disposable token against a trusted endpoint
+- [x] Test denied calls, redirects, expired grants and response leaks for read-only grants
+
+## v0.6.0 — Isolated broker
 
 - [ ] Move credential access under a separate OS identity with authenticated callers
-- [x] Limit read-only grants to a fixed destination, approved response fields and an expiry
-- [ ] Verify `secret_fetch` with a disposable token against a trusted endpoint
-- [x] Add approved change actions with listed choices
-- [ ] Verify `secret_act` with a disposable token against a trusted endpoint
-- [x] Test denied calls, redirects, expired grants and response leaks for read-only grants
 - [ ] Test denial of direct Keychain access
 
 ## v1.0.0 — Distribution

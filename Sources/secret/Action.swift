@@ -26,6 +26,14 @@ struct Action: Hashable {
       }
     }
     var display: String { "\(json)" }
+    /// Text for the prompt. Quotes keep a value from looking like other parts of it.
+    var shown: String {
+      let text = display
+      guard text.wholeMatch(of: #/[A-Za-z0-9_.\/@+-]+/#) == nil else { return text }
+      let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "\"", with: "\\\"")
+      return "\"\(escaped)\""
+    }
   }
 
   let name: String
@@ -112,7 +120,7 @@ struct Action: Hashable {
   }
 
   private static func describe(_ chosen: [String: Value]) -> String {
-    chosen.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.display)" }
+    chosen.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.shown)" }
       .joined(separator: ", ")
   }
 
@@ -134,7 +142,7 @@ struct Action: Hashable {
       }
       choices[key] = values
     }
-    let longest = choices.compactMapValues { $0.max { $0.display.count < $1.display.count } }
+    let longest = choices.compactMapValues { $0.max { $0.shown.count < $1.shown.count } }
     guard describe(longest).count <= 200 else {
       throw Failure("Shorten the choices to fit the approval prompt (200 characters in total)")
     }

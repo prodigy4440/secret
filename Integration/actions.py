@@ -103,6 +103,7 @@ assert refused.returncode == 1 and json.loads(run("access", "list").stdout) == [
 pathlib.Path("fixture-review-refused").unlink()
 granted = allow(ACTION)
 assert granted.returncode == 0, granted.stderr
+assert granted.stdout.startswith("Allowed "), "stopped after the review window closed"
 for part in ("Sends: POST https://example.invalid/restart", "Agent: codex", "body-only", '"api"'):
     assert part in granted.stderr, part
 assert granted.stderr.index("review requested") < granted.stderr.index("confirmation requested")
@@ -192,10 +193,21 @@ assert "Prompt closed" not in pathlib.Path("server-errors").read_text(), "wrong 
 server.cancel(request)
 server.ask("ping")  # A cancelled request gets no reply, so the next one is for the ping.
 assert time.time() - started < 3 and len(requests()) == before
+# A change cancelled while it waits in line never opens a prompt.
 request = server.start_act(service="web")
 wait_for(lambda: len(server.prompts()) == 2)
+server.cancel(server.start_act(service="api"))
+server.cancel(server.start("tools/call", {"name": "secret_check", "arguments": {"name": "fixture/broker"}}))
+time.sleep(0.2)
+server.cancel(request)
+server.ask("ping")
+assert len(server.prompts()) == 2, "prompted for a cancelled change"
+server.write({"id": True, "method": "ping"})
+assert server.read()["error"]["message"] == "Invalid ID"
+request = server.start_act(service="web")
+wait_for(lambda: len(server.prompts()) == 3)
 server.close()
-assert pathlib.Path("server-errors").read_text().count("Prompt closed") == 2
+assert pathlib.Path("server-errors").read_text().count("Prompt closed") == 3
 assert len(requests()) == before, "sent after the client left"
 
 # Giving up after approving, but before sending, still sends nothing and leaves no warning.

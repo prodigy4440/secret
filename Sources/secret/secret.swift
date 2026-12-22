@@ -90,17 +90,27 @@ func launch(_ args: [String], store: Store) throws -> Never {
     guard setenv(key, value, 1) == 0 else { throw Failure("Cannot set environment") }
   }
   store.audit.finish("injected")
+  // Commands run on a thread that blocks most signals, and the new program would inherit that.
+  var none = sigset_t()
+  sigemptyset(&none)
+  pthread_sigmask(SIG_SETMASK, &none, nil)
   execvp(command[0]!, command)
   throw Failure("Cannot execute command")
 }
 
 @main
 struct CLI {
-  static func main() async {
-    do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
-      FileHandle.standardError.write(Data("secret: \(error)\n".utf8))
-      exit(1)
+  static func main() {
+    Task.detached {
+      do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
+        FileHandle.standardError.write(Data("secret: \(error)\n".utf8))
+        exit(1)
+      }
+      exit(0)
     }
+    // Closing the review window stops the main run loop. With an async main, Swift would then
+    // exit with success before Touch ID, so keep it running until the command finishes.
+    while true { CFRunLoopRun() }
   }
 
   static func run(_ args: [String]) async throws {
@@ -139,6 +149,17 @@ struct CLI {
       _ = try store.authorize(name, "edit")
       try store.update(name, [kSecAttrComment as String: args[3]])
     case ("completions", 2): print(try completions(name))
+    case ("__complete", _):
+      let words = Array(args.dropFirst())
+      let source = Store(native: words.first == "--native")
+      let completion = Completion(
+        names: {
+          try source.checkBackend()
+          return try source.names()
+        },
+        profiles: { try readProfiles(".secret.toml") },
+        grants: { try AccessFile().rules().map(\.id.uuidString) })
+      for candidate in completion.candidates(for: words) { print(candidate) }
     case ("history",3) where name == "--agent":
       guard let agent = Client(rawValue:args[2]) else { throw Failure(usage) }
       let lines = String(decoding:try Audit.history(),as:UTF8.self).split(separator:"\n")

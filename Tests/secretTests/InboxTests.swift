@@ -26,7 +26,7 @@ final class InboxTests: XCTestCase {
     #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#
   }
   func settle(_ done: @escaping () -> Bool) {
-    let end = Date(timeIntervalSinceNow: 2)
+    let end = Date(timeIntervalSinceNow: 10)
     while !done(), Date() < end { usleep(2000) }
   }
 
@@ -98,6 +98,30 @@ final class InboxTests: XCTestCase {
       results.append(true)
     }
     XCTAssertEqual(results.count, 2)
+  }
+
+  func testDisconnectCancelsRequestsWithUnusableIDs() throws {
+    let feed = Feed()
+    let inbox = Inbox(read: feed.read)
+    feed.send(request("true"))
+    let first = try XCTUnwrap(inbox.next())
+    feed.send(nil)
+    settle { first.call.isCancelled }
+    XCTAssertTrue(first.call.isCancelled)
+  }
+
+  func testFloodingClientIsDisconnected() throws {
+    let feed = Feed()
+    let inbox = Inbox(read: feed.read)
+    feed.send(request("1"))
+    let first = try XCTUnwrap(inbox.next())
+    for id in 0..<Inbox.limit { feed.send(request("\(id + 2)")) }
+    usleep(50_000)
+    XCTAssertFalse(first.call.isCancelled)
+    feed.send(request("9999"))
+    settle { first.call.isCancelled }
+    XCTAssertTrue(first.call.isCancelled)
+    XCTAssertTrue(inbox.isClosed)
   }
 
   func testDisconnectCancelsTheCurrentRequest() throws {

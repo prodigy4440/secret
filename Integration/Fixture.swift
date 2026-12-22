@@ -17,6 +17,9 @@ struct Store {
   func review(_ text: String) throws {
     if FileManager.default.fileExists(atPath: "fixture-review-refused") { throw Denied("Refused") }
     FileHandle.standardError.write(Data("Fixture review requested\n\(text)\n".utf8))
+    // Closing the real window stops the main run loop. The command must still finish.
+    DispatchQueue.main.sync { CFRunLoopStop(CFRunLoopGetMain()) }
+    Thread.sleep(forTimeInterval: 0.3)
   }
   /// Pretend service response. Only approved fields may reach the agent.
   func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {

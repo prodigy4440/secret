@@ -4,10 +4,11 @@ cd "$(dirname "$0")"
 terminal_test="$PWD/Integration/terminal.py"
 mcp_test="$PWD/Integration/mcp.py"
 action_test="$PWD/Integration/actions.py"
+completion_test="$PWD/Integration/completion.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
-swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Outcome,Preflight,Agents,Project,Access,Action,Allow,Fields,Inbox,MCP}.swift -o "$work/secret"
+swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Outcome,Preflight,Agents,Project,Access,Action,Allow,Complete,Fields,Inbox,MCP}.swift -o "$work/secret"
 echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"
@@ -46,6 +47,25 @@ grep -q '"keychain":true' result
 if secret generate fixture/dev > result 2>error; then exit 1; fi
 secret edit fixture/dev --description demo
 [ "$(secret run --env SAMPLE=fixture/dev -- /bin/echo --json)" = '--json' ]
+echo "Checking that a launched command can be stopped"
+python3 - <<'PY'
+import signal, subprocess, sys, time
+run = ["secret", "run", "--env", "SAMPLE=fixture/dev", "--"]
+blocked = "import signal; print(list(signal.pthread_sigmask(signal.SIG_BLOCK, [])))"
+result = subprocess.run([*run, sys.executable, "-c", blocked], capture_output=True, text=True)
+assert result.stdout == "[]\n", result.stdout
+for stop in (signal.SIGINT, signal.SIGTERM):
+    # A background shell job ignores Ctrl-C, so restore the normal behaviour first.
+    process = subprocess.Popen(
+        [*run, "/bin/sleep", "20"],
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    time.sleep(0.5)
+    process.send_signal(stop)
+    try:
+        assert process.wait(3) == -stop
+    finally:
+        process.kill()
+PY
 echo "Checking agent discovery"
 secret agents list --json > agents.json
 grep -q '"name":"orca","skill":"hosted"' agents.json
@@ -69,6 +89,7 @@ grep -q 'run fixture/dev injected$' history
 grep -q 'rotate fixture/missing failed$' history
 grep -q 'rotate fixture/locked success$' history
 if grep -Eq 'fixture-value|private-argument|replacement|example.invalid|--env|demo' history; then exit 1; fi
+python3 "$completion_test"
 python3 "$mcp_test"
 python3 "$action_test"
 mv audit/audit.log audit/old
