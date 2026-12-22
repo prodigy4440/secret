@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never include a real credential.** Names, descriptions and addresses can be private too, so check any output you paste.
+        For a security problem, use a private report instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you did, what you expected and any error message.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `secret version`
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac
+      description: The macOS version, and Apple Silicon or Intel
+    validations:
+      required: true
+  - type: dropdown
+    id: service
+    attributes:
+      label: Is the isolated service installed?
+      description: "`secret service status` tells you."
+      options: ["No", "Yes", "Not sure"]
+    validations:
+      required: true

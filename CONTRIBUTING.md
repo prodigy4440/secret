@@ -2,7 +2,7 @@
 
 Thank you for helping. Bug reports, documentation fixes, ideas and code are all welcome.
 
-`secret` handles other people's passwords, so a small, well-tested change is much easier to accept than a large one. For anything bigger than a fix, please open an issue first so we can agree on the approach.
+`secret` handles other people's passwords, so a small, well-tested change is much easier to accept than a large one. For anything bigger than a fix, please open an issue first so we can agree on the approach. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). [GOVERNANCE.md](GOVERNANCE.md) explains how decisions are made.
 
 ## Never share a real credential
 
@@ -12,9 +12,7 @@ If you shared one by accident, replace it at its provider at once. Editing the p
 
 ## Report a security problem
 
-Do not describe the problem in a public issue. If the repository's **Security** tab offers **Report a vulnerability**, use that. Otherwise open an issue that says only that you have a security report, and wait to be contacted.
-
-The README lists [what the service protects against](README.md#what-it-protects) and what remains possible. A way around something it calls blocked is a security problem.
+Please [report it privately](https://github.com/prodigy4440/secret/security/advisories/new), never in a public issue. [SECURITY.md](SECURITY.md) explains what to include and what happens next.
 
 ## Report a bug
 
@@ -96,9 +94,28 @@ Scripts with administrator steps ask for your password, so read them first. `bac
 
 - Keep each one to a single topic, and explain what changes for the user and why.
 - Say what you tested, and what you could not.
-- Start the title with its kind, such as `feat(backup): …`, `fix(service): …` or `docs: …`. It becomes the commit message, because pull requests are squashed.
+- Write the title as a [Conventional Commit](https://www.conventionalcommits.org), described below.
 - Leave `VERSION` alone. Changing it on `main` publishes a release.
 - You may use coding agents. You are still responsible for the change, so read and test it yourself.
+
+### Titles
+
+Pull requests are squashed into one commit, and the title becomes its message. Write it as `type(area): summary`. The area is optional, and the whole title is at most 100 characters with no full stop.
+
+| Type | Use it for |
+|---|---|
+| `feat` | Something new for users |
+| `fix` | A bug fix |
+| `docs`, `test`, `style` | Documentation, tests or formatting only |
+| `refactor`, `perf` | The same behaviour with better or faster code |
+| `build`, `ci`, `chore` | Packaging, GitHub checks and upkeep |
+| `revert` | Undoing an earlier change |
+
+Add `!` before the colon if users must change something, such as `feat(cli)!: rename a command`.
+
+GitHub checks the title. To check your own commits too, run `git config core.hooksPath .githooks` once in your checkout.
+
+### Checks on GitHub
 
 GitHub runs the unit and integration tests, builds the release archive, and installs, attacks and removes the real service on a disposable Mac. All of it must pass.
 
