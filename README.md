@@ -377,7 +377,7 @@ The --json flag goes last. Errors from invalid input or storage use stderr. Argu
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and propose a change, and how to report a security problem. The [roadmap](ROADMAP.md) shows what is planned.
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and propose a change, and [SECURITY.md](SECURITY.md) how to report a security problem privately. The [roadmap](ROADMAP.md) shows what is planned.
 
 ## License
 

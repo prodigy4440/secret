@@ -1,0 +1,20 @@
+#!/bin/bash
+# Checks that a title follows Conventional Commits. Git runs this for each commit once you set
+# core.hooksPath, and GitHub runs it on pull request titles: commit-msg FILE
+set -euo pipefail
+title=$(grep -v '^#' "$1" | head -n 1 || true)
+# Titles that git writes itself. Pull requests are squashed, so these never reach main.
+if [[ ${PULL_REQUEST:-} != 1 && $title =~ ^(Merge\ |Revert\ |fixup!\ |squash!\ ) ]]; then exit 0; fi
+types='feat|fix|docs|test|refactor|perf|style|build|ci|chore|revert'
+pattern="^($types)(\([a-z0-9][a-z0-9-]*\))?!?: [^[:space:]].*[^.[:space:]]$"
+if [[ $title =~ $pattern && ${#title} -le 100 ]]; then exit 0; fi
+cat >&2 <<END
+This title does not follow Conventional Commits:
+  $title
+
+Write it as "type: summary" or "type(area): summary", in 100 characters or fewer and
+without a full stop at the end. For example: fix(backup): keep the file if saving fails
+Types: ${types//|/, }
+Add ! before the colon if users must change something, such as feat(cli)!: rename a command
+END
+exit 1
