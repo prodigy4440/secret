@@ -20,7 +20,8 @@ install -m 755 "$bin/secret" "$root/secret"
 cp README.md smoke.sh verify-protection.sh "$root/"
 cp skills/secret/SKILL.md "$root/skills/secret/"
 install -m 755 install-binary.sh "$root/install.sh"
-codesign --force --sign - --timestamp=none "$root/secret"
+# The hardened runtime stops other programs inserting libraries or attaching a debugger.
+codesign --force --sign - --timestamp=none --options runtime "$root/secret"
 codesign --verify --strict --all-architectures "$root/secret"
 architectures=$(lipo -archs "$root/secret")
 for arch in arm64 x86_64; do

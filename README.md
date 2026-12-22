@@ -41,6 +41,8 @@ API_KEY = "app/dev/key"
 
 Use `secret run dev -- ./my-app`. Review mappings before use. Store references only. The optional agent guide lives in skills/secret/SKILL.md.
 
+macOS removes `DYLD_*` variables before `secret run` can pass them on, because `secret` is protected against inserted libraries. If your program needs one, set it after `--`: `secret run dev -- /usr/bin/env DYLD_LIBRARY_PATH=/path ./my-app`.
+
 ## Tests
 
 ```sh
