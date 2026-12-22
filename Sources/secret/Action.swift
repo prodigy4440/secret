@@ -26,11 +26,10 @@ struct Action: Hashable {
       }
     }
     var display: String { "\(json)" }
-    /// Text for the prompt. Quotes keep a value from looking like several choices.
+    /// Text for the prompt. Quotes keep a value from looking like other parts of it.
     var shown: String {
       let text = display
-      guard text.contains(where: { ",=\"\\".contains($0) }) || text.hasPrefix(" ") || text.hasSuffix(" ")
-      else { return text }
+      guard text.wholeMatch(of: #/[A-Za-z0-9_.\/@+-]+/#) == nil else { return text }
       let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
         .replacingOccurrences(of: "\"", with: "\\\"")
       return "\"\(escaped)\""

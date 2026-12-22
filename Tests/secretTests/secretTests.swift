@@ -50,6 +50,21 @@ final class PolicyTests: XCTestCase {
     }
     XCTAssertThrowsError(try parseEnv("A=x", prefix: "../dev"))
   }
+  func testControlCEndsTheClipboardWait() {
+    let finished = expectation(description: "stopped waiting")
+    Thread.detachNewThread {
+      // Commands run on a thread that does not receive signals itself.
+      var all = sigset_t()
+      sigfillset(&all)
+      pthread_sigmask(SIG_SETMASK, &all, nil)
+      waitForClear(seconds: 20)
+      finished.fulfill()
+    }
+    usleep(300_000)
+    kill(getpid(), SIGINT)
+    wait(for: [finished], timeout: 3)
+  }
+
   func testCompletions() throws {
     for shell in ["fish", "bash", "zsh"] {
       XCTAssertTrue(try completions(shell).contains("secret __complete"))

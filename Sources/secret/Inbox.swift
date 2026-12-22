@@ -40,8 +40,8 @@ final class Cancellation: @unchecked Sendable {
 /// Keeps reading while a request is being handled, so the server notices a client giving up.
 /// Requests are still handled one at a time, in order.
 final class Inbox: @unchecked Sendable {
-  /// A client that queues more than this while one request runs is treated as gone.
-  static let limit = 256
+  /// A client with more unhandled messages than this is treated as gone.
+  static let limit = 4096
 
   struct Item {
     let line: String

@@ -113,6 +113,7 @@ final class MCPServer {
     let target = try endpoint(url)
     let modified = try store.attributes(name)[kSecAttrModificationDate as String] as? Date
     guard try store.policy(name) == url else { throw Denied("Policy changed") }
+    guard !call.isCancelled else { throw Denied("Cancelled") }
     let reused = try approvals.confirm(rule,modified:modified) {
       try store.confirm(rule.usePrompt)
     }

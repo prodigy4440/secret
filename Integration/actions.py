@@ -197,6 +197,7 @@ assert time.time() - started < 3 and len(requests()) == before
 request = server.start_act(service="web")
 wait_for(lambda: len(server.prompts()) == 2)
 server.cancel(server.start_act(service="api"))
+server.cancel(server.start("tools/call", {"name": "secret_check", "arguments": {"name": "fixture/broker"}}))
 time.sleep(0.2)
 server.cancel(request)
 server.ask("ping")

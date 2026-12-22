@@ -90,6 +90,10 @@ func launch(_ args: [String], store: Store) throws -> Never {
     guard setenv(key, value, 1) == 0 else { throw Failure("Cannot set environment") }
   }
   store.audit.finish("injected")
+  // Commands run on a thread that blocks most signals, and the new program would inherit that.
+  var none = sigset_t()
+  sigemptyset(&none)
+  pthread_sigmask(SIG_SETMASK, &none, nil)
   execvp(command[0]!, command)
   throw Failure("Cannot execute command")
 }
@@ -153,7 +157,7 @@ struct CLI {
           try source.checkBackend()
           return try source.names()
         },
-        profiles: { parseProfiles(try String(contentsOfFile: ".secret.toml", encoding: .utf8)) },
+        profiles: { try readProfiles(".secret.toml") },
         grants: { try AccessFile().rules().map(\.id.uuidString) })
       for candidate in completion.candidates(for: words) { print(candidate) }
     case ("history",3) where name == "--agent":

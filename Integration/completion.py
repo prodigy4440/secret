@@ -12,6 +12,30 @@ assert (answer.returncode, answer.stdout, answer.stderr) == (0, "fixture/broker\
 pathlib.Path("tabfolder").mkdir()
 pathlib.Path("tabfolder/only-file.json").touch()
 
+# A project file that is not a regular file must not make Tab wait.
+profile = pathlib.Path(".secret.toml")
+saved = profile.read_text()
+suggest = ["./secret", "__complete", "run", ""]
+assert "dev" in subprocess.run(suggest, capture_output=True, text=True, timeout=5).stdout.split()
+profile.unlink()
+os.mkfifo(profile)
+assert subprocess.run(suggest, capture_output=True, text=True, timeout=5).stdout == "--env\n"
+profile.unlink()
+profile.symlink_to("/dev/tty")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(suggest[0], suggest)
+end = time.time() + 3
+while (done := os.waitpid(pid, os.WNOHANG)) == (0, 0) and time.time() < end:
+    time.sleep(0.05)
+os.close(fd)
+if done == (0, 0):
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+assert done != (0, 0), "Tab waited for the terminal"
+profile.unlink()
+profile.write_text(saved)
+
 SHELLS = {
     "bash": (["/bin/bash", "--noprofile", "--norc", "-i"], ""),
     "zsh": (["/bin/zsh", "-f", "-i"], "bindkey -e; autoload -Uz compinit; compinit -u -D; "),

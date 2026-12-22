@@ -85,6 +85,15 @@ struct Completion {
   }
 }
 
+/// Reads only a small regular file, so a device or pipe in a project cannot make Tab wait.
+func readProfiles(_ path: String) throws -> [String] {
+  var info = stat()
+  guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 65536 else {
+    throw Failure("Expected a small regular file")
+  }
+  return parseProfiles(try String(contentsOfFile: path, encoding: .utf8))
+}
+
 func parseProfiles(_ text: String) -> [String] {
   text.split(whereSeparator: \.isNewline).compactMap { line in
     line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
