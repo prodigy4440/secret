@@ -14,7 +14,7 @@ data=/private/var/db/local.secret
 launch=/Library/LaunchDaemons/local.secret.service.plist
 label=local.secret.service
 program="$folder/bin/secret"
-root='' live='' old='' second='' entry=''
+shared='' root='' live='' old='' second='' entry=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     --live) live=1; shift ;;
@@ -35,7 +35,7 @@ cleanup() {
   for pid in ${waiting[@]+"${waiting[@]}"}; do kill "$pid" 2>/dev/null || true; done
   # Do not leave a password-free sudo behind.
   if [[ $root ]]; then sudo -k; fi
-  rm -rf "$work"
+  rm -rf "$work" ${shared:+"$shared"}
 }
 trap cleanup EXIT
 failed=0
@@ -104,17 +104,22 @@ else ok "register the service's name: macOS refused it"; fi
 
 echo "Asking as another macOS user"
 if [[ $second ]]; then
-  chmod 755 "$work"
-  echo '{}' > "$work/empty.json"
+  # Other users cannot open anything in your own temporary folder.
+  shared=$(mktemp -d /private/tmp/secret-attack.XXXXXX)
+  chmod 755 "$shared"
+  echo '{}' > "$shared/empty.json"
+  chmod 644 "$shared/empty.json"
   # The test build reads its pretend login Keychain from FIXTURE_STORE. Others ignore it.
-  other() (cd / && sudo -n -H -u "$second" /usr/bin/env FIXTURE_STORE="$work/empty.json" "$program" "$@")
+  other() (cd / && sudo -n -H -u "$second" /usr/bin/env FIXTURE_STORE="$shared/empty.json" "$program" "$@")
   check "control: $entry is there for you" "$program" exists "$entry"
   check "control: $second reaches the service" other service health
   counted() { grep -q "Isolated credentials" <<< "$(other service status)"; }
   refuse "see how many credentials you have" counted
   # 2 means "not found". Anything else could be an unrelated problem.
-  unknown() { local status=0; other exists "$entry" || status=$?; [[ $status = 2 ]]; }
-  check "cannot find your credential" unknown
+  status=0
+  output=$(other exists "$entry" 2>&1) || status=$?
+  if [[ $status = 2 ]]; then ok "cannot find your credential"
+  else bad "cannot find your credential"; echo "        Status $status. $output"; fi
 else skip "another macOS user: none given"; fi
 
 echo "Inserting code"
