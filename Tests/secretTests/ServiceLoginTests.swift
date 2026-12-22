@@ -117,8 +117,11 @@ final class ServiceLoginTests: ServiceTestCase {
     try addLogin("site", code: false)
     assertDenied(
       try send(.request(.read(names: ["plain", "site/password"], purpose: .move))), "username")
-    assertFailed(
-      try send(.request(.export(login: 0, production: false, path: "/b"))), "username")
+    // The list has the username, so a backup can include it.
+    XCTAssertEqual(
+      try challenge(.export(login: 0, production: false, path: "/b")).text,
+      "Export all 2 credentials (2 isolated) to /b")
+    _ = try send(.cancel)
     try approve(.setUsername(name: "site/password", username: ""))
     XCTAssertEqual(
       try approve(.read(names: ["site/password"], purpose: .move)), .values(["value-site"]))

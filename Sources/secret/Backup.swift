@@ -10,6 +10,10 @@ struct BackupEntry: Equatable {
   let rule: String
   /// Whether it belongs in the isolated service.
   var isolated = false
+  /// Only for an isolated password.
+  var username: String?
+
+  var isCode: Bool { EntryKind(rule: rule) == .code }
 
   /// Everything a restore would write, checked before the first write.
   func check() throws {
@@ -18,9 +22,18 @@ struct BackupEntry: Equatable {
       throw Failure("Expected 1–8192 bytes of text")
     }
     guard !isolated || !rule.isEmpty else { throw Failure("Isolated entries always need approval") }
+    if let username {
+      try Service.check(username: username)
+      guard isolated, !username.isEmpty, EntryKind(rule: rule) == .password else {
+        throw Failure("Only an isolated password can have a username")
+      }
+    }
     switch EntryKind(rule: rule) {
     case .password: return
-    case .code: throw Failure("This version cannot back up or restore authenticator codes")
+    case .code:
+      guard isolated else { throw Failure("Authenticator codes are kept only in the isolated service") }
+      _ = try OTP(stored: value)
+      return
     case .brokerOnly: _ = try endpoint(rule)
     }
     guard (try? validateBearer(value)) != nil else {
@@ -30,10 +43,16 @@ struct BackupEntry: Equatable {
 
   /// `toLogin` when an isolated entry goes to the login Keychain instead.
   func protection(toLogin: Bool = false) -> String {
-    if isolated && !toLogin {
-      return EntryKind(rule: rule) == .password ? " (isolated)" : " (isolated, broker only)"
+    // Codes never go there.
+    if isolated && (!toLogin || isCode) {
+      switch EntryKind(rule: rule) {
+      case .password: return username == nil ? " (isolated)" : " (isolated, with a username)"
+      case .brokerOnly: return " (isolated, broker only)"
+      case .code: return " (isolated, code)"
+      }
     }
     if EntryKind(rule: rule) != .password { return " (broker only)" }
+    if username != nil { return " (Touch ID, without its username)" }
     return rule == "touch" || production(name) ? " (Touch ID)" : ""
   }
 }
@@ -43,7 +62,8 @@ enum Backup {
   static let maximumSize = 64 * 1_048_576
   static let rounds = 600_000...10_000_000
   /// `place` is new in version 2, which is used only if there are isolated entries. Older versions
-  /// of secret refuse it instead of putting those entries in the login Keychain.
+  /// of secret refuse it instead of putting those entries in the login Keychain. Version 3 adds
+  /// codes and usernames, and is used only if there are any, for the same reason.
   private struct Row: Codable {
     enum Place: String, Codable { case login, service }
     let name: String
@@ -51,6 +71,7 @@ enum Backup {
     let description: String
     let rule: String
     let place: Place?
+    let username: String?
   }
   private static let unsupported = Failure("Not a supported secret backup")
 
@@ -86,16 +107,19 @@ enum Backup {
     -> Data
   {
     try check(entries)
-    let version = entries.contains(where: \.isolated) ? 2 : 1
+    let version = entries.contains(where: needsVersion3) ? 3 : entries.contains(where: \.isolated) ? 2 : 1
     let rows = entries.map {
       Row(
         name: $0.name, value: $0.value, description: $0.description, rule: $0.rule,
-        place: version == 1 ? nil : $0.isolated ? .service : .login)
+        place: version == 1 ? nil : $0.isolated ? .service : .login,
+        username: $0.username)
     }
     return try encrypt(
       JSONEncoder().encode(["entries": rows]), passphrase: passphrase, rounds: rounds,
       version: version)
   }
+
+  private static func needsVersion3(_ entry: BackupEntry) -> Bool { entry.isCode || entry.username != nil }
 
   static func encrypt(_ content: Data, passphrase: String, rounds: Int, version: Int = 1) throws
     -> Data
@@ -127,7 +151,7 @@ enum Backup {
       let json = try? JSONSerialization.jsonObject(with: file[..<end]) as? [String: Any],
       Set(json.keys) == ["format", "version", "rounds", "salt"],
       json["format"] as? String == "secret-backup",
-      let version = whole(json["version"]), (1...2).contains(version),
+      let version = whole(json["version"]), (1...3).contains(version),
       let rounds = whole(json["rounds"]), Self.rounds.contains(rounds),
       let salt = (json["salt"] as? String).flatMap({ Data(base64Encoded: $0) }), salt.count == 16
     else { throw unsupported }
@@ -138,7 +162,8 @@ enum Backup {
     guard let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
       Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: String]],
       rows.allSatisfy({
-        Set($0.keys) == Set(["name", "value", "description", "rule"] + (version == 2 ? ["place"] : []))
+        let keys = ["name", "value", "description", "rule"] + (version == 1 ? [] : ["place"])
+        return Set($0.keys).subtracting(version == 3 ? ["username"] : []) == Set(keys)
       }),
       // JSONSerialization drops an invisible first character (U+FEFF). JSONDecoder keeps it.
       let found = try? JSONDecoder().decode([String: [Row]].self, from: content)["entries"]
@@ -146,8 +171,9 @@ enum Backup {
     let entries = found.map {
       BackupEntry(
         name: $0.name, value: $0.value, description: $0.description, rule: $0.rule,
-        isolated: $0.place == .service)
+        isolated: $0.place == .service, username: $0.username)
     }
+    guard version == 3 || !entries.contains(where: needsVersion3) else { throw unsupported }
     try check(entries)
     return entries
   }
@@ -236,17 +262,6 @@ extension Places {
     let target = try Backup.target(path)
     let names = try store.names()
     let isolated = try loginOnly ? [] : entriesToBackUp(besides: names)
-    if let code = isolated.first(where: { $0.kind == .code }) {
-      throw Failure(
-        "Nothing was saved. This version cannot back up authenticator codes, such as \(code.name). "
-          + "Add --keychain to back up only the login Keychain")
-    }
-    if let named = isolated.first(where: { $0.username != nil }) {
-      throw Failure(
-        "Nothing was saved. This version cannot back up usernames, such as the one of \(named.name). "
-          + Login.removing(named.name) + ". "
-          + "Add --keychain to back up only the login Keychain")
-    }
     guard !names.isEmpty || !isolated.isEmpty else { throw Failure("No credentials to back up") }
     for name in names where (try? validate(name)) == nil {
       throw Failure("Rename or delete this entry in Keychain Access first: \(name.debugDescription)")
@@ -277,7 +292,7 @@ extension Places {
     let released = try isolated.map { entry in
       BackupEntry(
         name: entry.name, value: try export(entry.name), description: entry.description,
-        rule: entry.rule, isolated: true)
+        rule: entry.rule, isolated: true, username: entry.username)
     }
     let all = try (store.readAll(names) + released).sorted { $0.name < $1.name }
     forget()
@@ -290,6 +305,12 @@ extension Places {
     }
     let included = isolated.isEmpty ? "" : " (\(isolated.count) isolated)"
     print("Backed up \(all.count) credentials\(included) to \(target.path)")
+    let codes = isolated.filter { $0.kind == .code }.count
+    if codes > 0 {
+      print(
+        "It holds passwords and \(codes) authenticator setup key\(codes == 1 ? "" : "s") together, so "
+          + "anyone with the file and its passphrase could sign in as you.")
+    }
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
 
@@ -336,6 +357,7 @@ extension Places {
     var new: [BackupEntry] = []
     var kept: [String] = []
     var skipped = 0
+    var codes = 0
     for entry in entries {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       if existing.contains(entry.name) {
@@ -346,6 +368,9 @@ extension Places {
           "damaged \(entry.name). To restore it, first run "
             + "secret delete damaged:\(Vault.id(entry.name)) --yes")
         kept.append(entry.name)
+      } else if entry.isCode && toLogin {
+        print("skipped \(entry.name)\(entry.protection())")
+        codes += 1
       } else if entry.isolated && !toLogin && !isInstalled {
         print("skipped \(entry.name)\(entry.protection())")
         skipped += 1
@@ -354,13 +379,20 @@ extension Places {
         new.append(entry)
       }
     }
+    let skippedParts = entries.contains { $0.isCode || $0.username != nil }
     if skipped > 0 {
       print(
         """
         \(skipped) isolated credential\(skipped == 1 ? " needs" : "s need") the service. Run \
         secret service install, then restore again. On a Mac that cannot use it, add --keychain to \
-        keep them in the login Keychain, where other programs can ask for them.
+        keep them in the login Keychain, where other programs can ask for them.\
+        \(skippedParts ? " Codes and usernames cannot be kept there." : "")
         """)
+    }
+    if codes > 0 {
+      print(
+        "\(codes) authenticator code\(codes == 1 ? " needs" : "s need") the service, so restore "
+          + "\(codes == 1 ? "it" : "them") without --keychain.")
     }
     guard apply else { return print("Preview only. Add --apply to restore new entries.") }
     for name in kept { try store.audit.begin("restore", name, native: false) }
@@ -403,7 +435,9 @@ extension Places {
 
   private func addChecked(_ entry: BackupEntry) throws {
     _ = try request(
-      .add(name: entry.name, value: entry.value, description: entry.description, rule: entry.rule))
+      .add(
+        name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
+        username: entry.username))
     do { try verify(entry.name, entry.value) } catch {
       throw Failure(
         "It was saved but could not be checked. \(error). "

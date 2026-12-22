@@ -68,7 +68,7 @@ final class ServiceOTPTests: ServiceTestCase {
       .read(names: ["site/otp"], purpose: .move), .read(names: ["site/otp"], purpose: .run(program: "sh")),
       .protect(name: "site/otp", rule: "touch"), .protect(name: "site/otp", rule: url),
       .protect(name: "site/password", rule: "otp"), .broker(name: "site/otp"), .allow(grant),
-      .compare(name: "site/otp", value: stored), .export(login: 0, production: false, path: "/b"),
+      .compare(name: "site/otp", value: stored),
       .rotate(name: "site/otp", value: "tok_1"), .rotate(name: "site/otp", value: stored + "&issuer=a"),
       .exportValue(name: "site/otp", key: Data()), .finishMove(name: "site/otp"),
     ] {
@@ -86,6 +86,29 @@ final class ServiceOTPTests: ServiceTestCase {
       let use = GrantUse(grant: named.id, agent: .claude, workspace: grant.workspace, how: how)
       assertDenied(try send(.request(.use(use))))
     }
+  }
+
+  /// The only way a setup key can leave the service.
+  func testApprovedBackupIncludesTheKey() throws {
+    let export = ServiceRequest.export(login: 2, production: false, path: "/b")
+    let asked = try challenge(export)
+    XCTAssertEqual(
+      asked.text, "Export all 4 credentials (2 isolated, including 1 authenticator setup key) to /b")
+    let lock = try vault.entry("site/otp", uid: alice.uid).stored.lock
+    let key = try Lock.key(keys.unlocking.publicKey, lock: lock) {
+      try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
+    }
+    let value = ClientMessage.request(.exportValue(name: "site/otp", key: key))
+    assertDenied(try send(value))
+    XCTAssertEqual(try send(.proof(proof(asked, export))), .done)
+    let other = Peer(uid: alice.uid, connection: UUID())
+    assertDenied(try send(value, from: other))
+    XCTAssertEqual(try send(value), .values([stored]))
+    assertDenied(try send(value))
+    // It allows nothing else.
+    assertDenied(try send(.request(.read(names: ["site/otp"], purpose: .show))))
+    try add("more/otp", stored, rule: "otp")
+    XCTAssertTrue(try challenge(export).text.contains("including 2 authenticator setup keys)"))
   }
 
   func testWhatACodeAllows() throws {

@@ -12,6 +12,9 @@ final class BackupTests: XCTestCase {
     BackupEntry(name: "github/token", value: "tok_123", description: "", rule: "https://a.example/me"),
   ]
 
+  static let stored =
+    "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+
   func message(_ body: () throws -> Void) -> String {
     do { try body() } catch { return "\(error)" }
     return "accepted"
@@ -60,6 +63,26 @@ final class BackupTests: XCTestCase {
         passphrase: Self.passphrase))
   }
 
+  func testUsernamesAndCodesNeedVersion3() throws {
+    let plain = BackupEntry(name: "a/password", value: "v", description: "", rule: "touch", isolated: true)
+    var named = plain
+    named.username = "zoé \"z\""
+    let code = BackupEntry(name: "a/otp", value: Self.stored, description: "n", rule: "otp", isolated: true)
+    for (entries, version) in [([plain], 2), ([named], 3), ([code], 3), ([named, code] + Self.entries, 3)] {
+      let file = try Backup.seal(entries, passphrase: Self.passphrase)
+      let header = String(decoding: file.prefix { $0 != 10 }, as: UTF8.self)
+      XCTAssertTrue(header.contains("\"version\":\(version)"), header)
+      let opened = try Backup.open(file, passphrase: Self.passphrase)
+      XCTAssertEqual(opened, entries)
+      XCTAssertEqual(opened[0].username.map { Data($0.utf8) }, entries[0].username.map { Data($0.utf8) })
+      XCTAssertNil(file.range(of: Data("GEZDGNBV".utf8)))
+    }
+    var damaged = code
+    damaged = BackupEntry(name: "a/otp", value: "hunter2", description: "", rule: "otp", isolated: true)
+    let text = message { _ = try Backup.seal([damaged], passphrase: Self.passphrase) }
+    XCTAssertTrue(text != "accepted" && !text.contains("hunter2"), text)
+  }
+
   func testPlaceMustMatchTheVersion() throws {
     let old = ["name": "a", "value": "v", "description": "", "rule": "touch"]
     func opens(_ row: [String: String], version: Int) throws -> Bool {
@@ -75,7 +98,30 @@ final class BackupTests: XCTestCase {
     XCTAssertFalse(try opens(old, version: 2))
     XCTAssertFalse(try opens(placed("service"), version: 1))
     XCTAssertFalse(try opens(placed("other"), version: 2))
-    XCTAssertFalse(try opens(placed("service"), version: 3))
+    XCTAssertTrue(try opens(placed("service"), version: 3))
+    XCTAssertTrue(try opens(placed("login"), version: 3))
+    XCTAssertFalse(try opens(old, version: 3))
+    XCTAssertFalse(try opens(placed("service"), version: 4))
+    // Usernames and codes are new in version 3.
+    let named = placed("service").merging(["username": "me"]) { $1 }
+    let code = placed("service").merging(["rule": "otp", "value": Self.stored]) { $1 }
+    for (version, works) in [(1, false), (2, false), (3, true)] {
+      XCTAssertEqual(try opens(named, version: version), works)
+      XCTAssertEqual(try opens(code, version: version), works)
+    }
+    XCTAssertFalse(try opens(old.merging(["rule": "otp", "value": Self.stored]) { $1 }, version: 1))
+    let wrong: [[String: String]] = [
+      ["username": ""], ["username": "a\nb"], ["username": String(repeating: "u", count: 1025)],
+      ["username": "me", "place": "login"],
+      ["username": "me", "rule": "https://a.example/me"],
+      ["username": "me", "rule": "otp", "value": Self.stored],
+      ["rule": "otp", "value": Self.stored, "place": "login"],
+      ["rule": "otp", "value": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"],
+      ["rule": "otp", "value": Self.stored + "&issuer=a"], ["user": "me"],
+    ]
+    for change in wrong {
+      XCTAssertFalse(try opens(placed("service").merging(change) { $1 }, version: 3), "\(change)")
+    }
   }
 
   func testInvisibleFirstCharacterSurvives() throws {
@@ -165,7 +211,7 @@ final class BackupTests: XCTestCase {
       "Wrong passphrase or damaged backup")
     for change: (inout [String: Any]) -> Void in [
       { $0["rounds"] = 599_999 }, { $0["rounds"] = 10_000_001 }, { $0["rounds"] = -1 },
-      { $0["rounds"] = 600000.5 }, { $0["rounds"] = true }, { $0["version"] = 3 },
+      { $0["rounds"] = 600000.5 }, { $0["rounds"] = true }, { $0["version"] = 4 },
       { $0["version"] = nil }, { $0["format"] = "other" }, { $0["extra"] = 1 },
       { $0["salt"] = "AAAA" }, { $0["salt"] = 1 },
       { $0["salt"] = String(repeating: "A", count: 1100) },
