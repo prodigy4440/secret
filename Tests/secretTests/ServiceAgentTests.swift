@@ -667,7 +667,16 @@ final class ServiceAgentTests: ServiceTestCase {
     let merged = String(decoding: mergeHistory(Data(one.utf8), Data(two.utf8)), as: UTF8.self)
     XCTAssertEqual(
       merged.split(separator: "\n").map { String($0.split(separator: " ")[1]) }, ["a", "c", "b", "d"])
-    XCTAssertEqual(mergeHistory(Data(one.utf8), Data()), Data(one.utf8))
+    // Other programs can write to the first one, so each line says where it is from.
+    let forged = "2026-01-01T00:00:01Z a \u{1b}[2Jx success (service)\n"
+    XCTAssertEqual(
+      String(decoding: mergeHistory(Data(forged.utf8), Data(two.utf8)), as: UTF8.self),
+      """
+      2026-01-01T00:00:01Z a ?[2Jx success (service) (your account)
+      2026-01-01T00:00:02Z c y success (service)
+      2026-01-01T00:00:03Z d y success (service)
+
+      """)
   }
 }
 

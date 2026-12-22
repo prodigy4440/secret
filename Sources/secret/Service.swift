@@ -35,6 +35,7 @@ final class Service: @unchecked Sendable {
   private static let pageSize = 262_144
   private static let maximumRead = 131_072
   private static let moveSeconds: TimeInterval = 120
+  private static let exportSeconds: TimeInterval = 300
 
   let vault: Vault
   let web: Web
@@ -50,14 +51,24 @@ final class Service: @unchecked Sendable {
   var sending: [String: (uid: uid_t, grant: AccessRule)] = [:]
   /// Changes sent on a connection that is still open.
   var changes: [Peer: [UUID: Change]] = [:]
-  var pending: [Peer: Pending] = [:]
+  var pending: [Peer: Pending] = [:] {
+    didSet {
+      let expiry = pending.mapValues(\.challenge.expires)
+      waitingLock.withLock { waiting = expiry }
+    }
+  }
+  /// A copy that can be read while the service is busy.
+  private let waitingLock = NSLock()
+  private var waiting: [Peer: TimeInterval] = [:]
   private var refusals = Refusals()
   /// Entries added on a connection that is still open, as they were saved.
   private var added: [Peer: [String: Data]] = [:]
   /// Entries released by an approved move, as they were then.
   private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
+  /// Entries that an approved backup may still open, as they were then.
+  private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Rejected requests logged in the current minute, so they cannot flood the history.
-  private var rejected: [uid_t: (minute: Int, count: Int)] = [:]
+  private var rejected: [uid_t: (minute: Int, count: Int, day: Int, total: Int)] = [:]
 
   init(
     vault: Vault, web: Web = Platform.web, uptime: @escaping () -> TimeInterval = Service.clock,
@@ -119,8 +130,14 @@ final class Service: @unchecked Sendable {
     refuse(peer)
     added[peer] = nil
     moving[peer] = nil
+    exporting[peer] = nil
     changes[peer] = nil
     leases.end(connection: peer.connection)
+  }
+
+  /// Whether the user is being asked something on this connection.
+  func isWaiting(_ peer: Peer) -> Bool {
+    waitingLock.withLock { waiting[peer].map { uptime() < $0 } ?? false }
   }
 
   // MARK: Requests
@@ -190,7 +207,8 @@ final class Service: @unchecked Sendable {
         return .done
       }
     case .reopen(let name):
-      let entry = try unchanged(name, in: added[peer], uid: peer.uid)
+      let known = exported(peer)?[name] == nil ? added[peer] : exported(peer)
+      let entry = try unchanged(name, in: known, uid: peer.uid)
       return .lock(
         entry.stored.lock, unlockingHandle: try vault.keys(uid: peer.uid).unlockingHandle)
     case .verify(let name, let value, let key):
@@ -199,10 +217,17 @@ final class Service: @unchecked Sendable {
         throw Failure("\(name) was not saved correctly")
       }
       return .done
+    case .exportValue(let name, let key):
+      let entry = try allowed(request, uid: peer.uid) { try unchanged(name, in: exported(peer), uid: peer.uid) }
+      return try logged(request, uid: peer.uid) {
+        let value = try entry.open(with: key)
+        exporting[peer]?.entries[name] = nil
+        return .values([value])
+      }
     case .finishMove(let name):
       let entries = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
+      _ = try allowed(request, uid: peer.uid) { try unchanged(name, in: entries, uid: peer.uid) }
       return try logged(request, uid: peer.uid) {
-        _ = try unchanged(name, in: entries, uid: peer.uid)
         moving[peer]?.entries[name] = nil
         try remove(id: Vault.id(name), uid: peer.uid)
         return .done
@@ -211,10 +236,19 @@ final class Service: @unchecked Sendable {
     }
   }
 
+  private func exported(_ peer: Peer) -> [String: Data]? {
+    exporting[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
+  }
+
   /// Checked before anything is stored, shown or logged.
   private func checkNames(_ request: ServiceRequest) throws {
     switch request {
     case .check, .use: return
+    case .export(let login, _, let path):
+      guard (0...1_000_000).contains(login), path.hasPrefix("/"), !hasHiddenText(path) else {
+        throw Failure("Unsupported backup request")
+      }
+      return
     default: break
     }
     if case .deleteDamaged(let id) = request {
@@ -258,7 +292,8 @@ final class Service: @unchecked Sendable {
       let entry = IsolatedEntry(
         name: details.name, description: details.description, rule: details.rule,
         modified: details.modified)
-      size += try JSONEncoder().encode(entry).count
+      // Quotes and backslashes take twice the space.
+      size += 2 * (details.name.utf8.count + details.description.utf8.count + details.rule.utf8.count) + 128
       if size > Self.pageSize && !page.isEmpty { break }
       page.append(entry)
     }
@@ -313,7 +348,13 @@ final class Service: @unchecked Sendable {
         fingerprints = [found.hash]
       } else {
         if case .use(let use) = request { grant = try self.grant(for: use, uid: peer.uid) }
-        let names = grant.map { [$0.name] } ?? request.names(existing: true)
+        var names = grant.map { [$0.name] } ?? request.names(existing: true)
+        if case .export = request {
+          let all = try vault.all(uid: peer.uid)
+          guard all.damaged.isEmpty else { throw Failure("An isolated credential is damaged") }
+          guard !all.entries.isEmpty else { throw Failure("No isolated credentials to back up") }
+          names = all.entries.map(\.name)
+        }
         entries = try names.map { try vault.entry($0, uid: peer.uid) }
         fingerprints = entries.map(\.fingerprint)
       }
@@ -328,7 +369,7 @@ final class Service: @unchecked Sendable {
     }
     let leased = grant.map { covers($0, entry: entries[0], request: request, from: peer) } ?? false
     let text = (warned ? "REPEAT: earlier result unknown. " : "")
-      + request.prompt(damaged: damaged, grant: grant, entry: entries.first?.details)
+      + request.prompt(damaged: damaged, grant: grant, entries: entries.map(\.details))
     guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
@@ -338,7 +379,9 @@ final class Service: @unchecked Sendable {
       id: UUID(), text: text,
       nonce: Data((0..<32).map { _ in UInt8.random(in: 0...255, using: &generator) }),
       expires: now + request.seconds, signingHandle: keys.signingHandle,
-      unlockingHandle: keys.unlockingHandle, locks: entries.map(\.stored.lock))
+      unlockingHandle: keys.unlockingHandle,
+      // A backup can have thousands of entries, so it opens them one by one afterwards.
+      locks: request.isExport ? [] : entries.map(\.stored.lock))
     let waiting = Pending(
       request: request, challenge: challenge,
       statement: try Approval.statement(
@@ -360,7 +403,8 @@ final class Service: @unchecked Sendable {
       guard !brokerOnly else { throw Denied("Broker-only entry") }
     default: break
     }
-    guard entries.reduce(0, { $0 + $1.stored.box.count }) <= Self.maximumRead else {
+    guard request.isExport || entries.reduce(0, { $0 + $1.stored.box.count }) <= Self.maximumRead
+    else {
       throw Failure("These values are too large to send together. Use fewer entries")
     }
     switch request {
@@ -419,6 +463,13 @@ final class Service: @unchecked Sendable {
           uptime() + Self.moveSeconds
         )
       }
+      if request.isExport {
+        let names = waiting.entries.map(\.details.name)
+        exporting[peer] = (
+          Dictionary(uniqueKeysWithValues: zip(names, waiting.fingerprints)),
+          uptime() + Self.exportSeconds
+        )
+      }
       try? record(request, grant: grant, "success", uid: peer.uid)
       return .now(reply)
     } catch {
@@ -455,13 +506,13 @@ final class Service: @unchecked Sendable {
     }
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
-      .use:
+      .use, .exportValue:
       throw Failure("Unexpected approval")
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Move.differ(name) }
     case .read: return .values(values)
-    case .check: break
+    case .check, .export: break
     case .delete, .deleteDamaged: try remove(id: waiting.request.deletedID!, uid: uid)
     // Opening the old value first proves that nobody changed the entry's rule on disk.
     case .rotate(_, let value): try save(value)
@@ -519,10 +570,25 @@ final class Service: @unchecked Sendable {
   private func logRejected(
     _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
   ) {
-    let minute = Int(uptime() / 60)
-    let count = rejected[uid]?.minute == minute ? rejected[uid]!.count : 0
-    rejected[uid] = (minute, count + 1)
-    if count < 60 { try? record(request, grant: grant, result, uid: uid) }
+    // Counts lines, because one request can name 64 entries. The daily limit keeps older history
+    // for months, whatever a program asks for.
+    let minute = Int(uptime() / 60), day = Int(uptime() / 86_400)
+    let old = rejected[uid]
+    let count = old?.minute == minute ? old!.count : 0, total = old?.day == day ? old!.total : 0
+    let left = min(60 - count, 1000 - total)
+    guard left > 0 else { return }
+    let all = grant.map { [$0.name] } ?? request.names
+    let names = (all.isEmpty ? ["service"] : all).prefix(left)
+    rejected[uid] = (minute, count + names.count, day, total + names.count)
+    try? vault.record(request.action(grant), Array(names), result, uid: uid)
+  }
+
+  /// Logs a refusal within the limits above.
+  private func allowed<T>(_ request: ServiceRequest, uid: uid_t, _ work: () throws -> T) throws -> T {
+    do { return try work() } catch {
+      logRejected(request, error is Denied ? "denied" : "failed", uid: uid)
+      throw error
+    }
   }
 
   func record(
@@ -540,16 +606,21 @@ extension ServiceRequest {
 
   func names(existing: Bool) -> [String] {
     switch self {
-    case .list, .check, .history, .grants, .revoke, .settle, .use: return []
+    case .list, .check, .history, .grants, .revoke, .settle, .use, .export: return []
     case .allow(let rule): return [rule.name]
     case .read(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
     case .deleteDamaged(let id): return ["damaged/\(id)"]
     case .add(let name, _, _, _), .delete(let name), .describe(let name, _), .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
-      .compare(let name, _), .broker(let name):
+      .compare(let name, _), .broker(let name), .exportValue(let name, _):
       return [name]
     }
+  }
+
+  var isExport: Bool {
+    if case .export = self { return true }
+    return false
   }
 
   var usesWeb: Bool {
@@ -562,7 +633,7 @@ extension ServiceRequest {
   /// Addresses and folders can be long. Those prompts put the most important part first.
   var maximumPrompt: Int {
     switch self {
-    case .allow, .broker, .use: return 4096
+    case .allow, .broker, .use, .export: return 4096
     default: return 200
     }
   }
@@ -597,10 +668,11 @@ extension ServiceRequest {
     case .list: return "list"
     case .check: return "check"
     case .finishMove: return "moved"
+    case .export, .exportValue: return "backup"
     case .reopen, .verify: return "verify"
     case .compare: return "compare"
     case .add: return "add"
-    case .read(_, .show): return "show"
+    case .read(_, .show), .read(_, .output): return "show"
     case .read(_, .copy): return "copy"
     case .read(_, .move): return "move"
     case .read(_, .run(let program)): return "run/\(program)"
@@ -613,19 +685,25 @@ extension ServiceRequest {
   }
 
   /// Completes the sentence "secret is trying to …".
-  func prompt(damaged: Bool, grant: AccessRule?, entry: StoredEntry.Details?) -> String {
+  func prompt(damaged: Bool, grant: AccessRule?, entries: [StoredEntry.Details]) -> String {
     let list = names(existing: true).joined(separator: ", ")
     switch self {
-    case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle:
+    case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
+      .exportValue:
       return action()
+    case .export(let login, let risky, let path):
+      let risky = risky || entries.contains { production($0.name) }
+      return "Export all \(login + entries.count) credentials (\(entries.count) isolated)"
+        + (risky ? ", including production," : "") + " to \(path)"
     case .allow(let rule): return rule.approval
-    case .broker: return "GET \(entry?.rule ?? "") using \(list) and print the reply"
+    case .broker: return "GET \(entries.first?.rule ?? "") using \(list) and print the reply"
     case .use(let use):
       guard case .act(let choices) = use.how else { return grant?.usePrompt ?? "" }
       return grant?.actPrompt(Action.describe(choices)) ?? ""
     case .read(_, .move): return "move \(list) to the login Keychain"
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"
+    case .read(_, .output): return "give \(list) to another program or file"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"
     case .read(_, .run(let program)): return "give \(list) to the program \"\(program)\""

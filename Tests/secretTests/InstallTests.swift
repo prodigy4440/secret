@@ -243,16 +243,72 @@ final class LinkTests: XCTestCase {
     XCTAssertTrue(history.contains("delete a denied"), history)
   }
 
-  func testConnectionsPerUserAreLimited() throws {
-    var clients = (0..<ServiceHost.maximumConnections).map { _ in client() }
-    for client in clients { XCTAssertNoThrow(try client.send(.status)) }
-    XCTAssertThrowsError(try self.client().send(.status))
-    clients.removeLast()
-    let deadline = Date().addingTimeInterval(5)
-    while (try? self.client().send(.status)) == nil {
-      guard Date() < deadline else { return XCTFail("A closed connection was not released") }
-      Thread.sleep(forTimeInterval: 0.02)
+  func testIdleConnectionsCannotKeepOthersOut() throws {
+    let limit = ServiceHost.maximumConnections
+    let clients = (0..<limit).map { _ in client() }
+    let add = ServiceRequest.add(name: "a", value: "v", description: "", rule: "touch")
+    _ = try clients[0].perform(add, prove: prove)
+    // The oldest one is waiting for the user, so it must stay.
+    guard case .challenge = try clients[0].send(.request(.delete(name: "a"))) else {
+      return XCTFail("No challenge")
     }
+    for client in clients.dropFirst() { XCTAssertNoThrow(try client.send(.status)) }
+    // Only a connection that was never closed may reopen what it added.
+    _ = try clients[limit - 1].perform(
+      .add(name: "b", value: "v", description: "", rule: "touch"), prove: prove)
+    XCTAssertEqual(host.connections(uid: getuid()), limit)
+    // Emergency revocation must get through, even if a program holds every connection.
+    for _ in 0..<3 {
+      XCTAssertEqual(try client().perform(.revoke(.all), prove: prove), .revoked(0))
+      XCTAssertLessThanOrEqual(host.connections(uid: getuid()), limit)
+    }
+    XCTAssertEqual(try clients[0].send(.waiting), .done)
+    XCTAssertNoThrow(try clients[limit - 1].perform(.reopen(name: "b"), prove: prove))
+  }
+
+  func testBusyReadersCannotKeepARevocationOut() throws {
+    // Saving an entry takes a while, so everything else has to wait.
+    let saving = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0)
+    host.stop()
+    vault.reached = { step in
+      guard step == .written else { return }
+      saving.signal()
+      _ = finish.wait(timeout: .now() + 20)
+    }
+    host = ServiceHost(service: Service(vault: vault), listener: .anonymous(), requirement: nil)
+    host.start()
+    let limit = ServiceHost.maximumConnections
+    let all = DispatchGroup()
+    let clients = (1..<limit).map { _ in client() }
+    let adding = client(), revoking = client()
+    var added: ServiceMessage?, revoked: ServiceMessage?
+    let threads = { (work: @escaping () -> Void) in
+      all.enter()
+      Thread.detachNewThread {
+        work()
+        all.leave()
+      }
+    }
+    threads {
+      added = try? adding.send(
+        .request(.add(name: "a", value: "v", description: "", rule: "touch")))
+    }
+    XCTAssertEqual(saving.wait(timeout: .now() + 5), .success)
+    for client in clients { threads { _ = try? client.send(.request(.list(after: ""))) } }
+    let deadline = Date().addingTimeInterval(5)
+    while host.connections(uid: getuid()) < limit, Date() < deadline { usleep(5000) }
+    XCTAssertEqual(host.connections(uid: getuid()), limit)
+    usleep(200_000)
+    threads { revoked = try? revoking.perform(.revoke(.all), prove: self.prove) }
+    // It gets in while the service is still busy, in place of one reader.
+    let soon = Date().addingTimeInterval(5)
+    while host.accepted == limit, Date() < soon { usleep(5000) }
+    XCTAssertEqual(host.accepted, limit + 1)
+    finish.signal()
+    XCTAssertEqual(all.wait(timeout: .now() + 20), .success)
+    XCTAssertEqual(revoked, .revoked(0))
+    // A change that is being made is never cut off.
+    XCTAssertEqual(added, .done)
   }
 
   func testStoppedServiceIsReported() throws {

@@ -52,6 +52,12 @@ final class Places {
     return false
   }
 
+  /// False on a Mac without the service, or if it is not set up for this user.
+  var isInstalled: Bool {
+    if case .none = service { return false }
+    return true
+  }
+
   /// Later lookups ask the service again.
   func forget() { saved = nil }
 
@@ -114,6 +120,7 @@ final class Places {
   }
 
   func entries() throws -> [IsolatedEntry] { try load().entries }
+  func damagedEntries() throws -> [DamagedEntry] { try load().damaged }
   func entry(_ name: String) throws -> IsolatedEntry? {
     try entries().first { $0.name == name }
   }
@@ -182,7 +189,7 @@ final class Places {
     }
   }
 
-  private func note(_ text: String) {
+  func note(_ text: String) {
     FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
   }
 
@@ -224,7 +231,7 @@ final class Places {
 
   /// Both histories, in time order.
   func history() throws -> Data {
-    let local = try Audit.history()
+    let local = plainHistory(try Audit.history())
     do {
       guard try client() != nil else { return local }
       var other = Data(), more = true
@@ -293,10 +300,7 @@ final class Places {
     guard let filter = GrantFilter(args) else { throw Failure(usage) }
     var count = 0, problems: [String] = []
     do {
-      if try client() != nil {
-        guard case .revoked(let removed, let damaged, let sending) = try request(.revoke(filter)) else {
-          throw Failure("Unexpected answer from the secret service")
-        }
+      if case .revoked(let removed, let damaged, let sending)? = try revokeIsolated(filter) {
         count += removed
         if damaged > 0 {
           note(
@@ -326,6 +330,26 @@ final class Places {
     guard problems.isEmpty else { throw Failure(problems.joined(separator: "\n")) }
   }
 
+  /// Tries again if the service does not answer, because other programs may be keeping it busy.
+  private func revokeIsolated(_ filter: GrantFilter) throws -> ServiceMessage? {
+    let end = Date().addingTimeInterval(10)
+    var places = self
+    while true {
+      do {
+        guard try places.client() != nil else { return nil }
+        let reply = try places.request(.revoke(filter))
+        guard case .revoked = reply else {
+          throw Failure("Unexpected answer from the secret service")
+        }
+        return reply
+      } catch let error as Unanswered {
+        guard Date() < end else { throw error }
+        usleep(100_000)
+        places = Places(store, seconds: seconds)
+      }
+    }
+  }
+
   /// Says which agent access ended because its entry was deleted, renamed or moved.
   func endingAccess<T>(to names: [String], _ work: () throws -> T) throws -> T {
     let ending = try grants().rules.filter { names.contains($0.name) }
@@ -347,6 +371,14 @@ final class Places {
       values.count == names.count
     else { throw Failure("Unexpected answer from the secret service") }
     return Dictionary(uniqueKeysWithValues: zip(names, values))
+  }
+
+  /// Proves that an entry this connection has just added can be opened on this Mac.
+  func verify(_ name: String, _ value: String) throws {
+    guard case .lock(let lock, let handle) = try request(.reopen(name: name)) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    _ = try request(.verify(name: name, value: value, key: EnclaveKeys.unlock(lock, handle: handle)))
   }
 
   private func change(_ request: ServiceRequest) throws {
@@ -411,7 +443,7 @@ final class Places {
   private var changing = false
 
   private func lockChanges(_ args: [String]) throws {
-    let preview = ["import", "restore"].contains(args[0]) && args.last != "--apply"
+    let preview = ["import", "restore"].contains(args[0]) && !args.dropFirst(2).contains("--apply")
     guard !Self.reading.contains(args[0]), !preview, args.prefix(2) != ["access", "list"] else {
       return
     }
@@ -463,7 +495,7 @@ final class Places {
     switch (command, args.count) {
     case ("get", 2):
       guard try isIsolated(name) else { break }
-      print(try read([name], .show)[name]!)
+      print(try read([name], isatty(STDOUT_FILENO) == 1 ? .show : .output)[name]!)
       return (true, args)
     case ("copy", 2), ("pick", 1...2):
       let entry = command == "copy" ? name : try pick(allNames(), query: name)
@@ -565,13 +597,6 @@ final class Places {
       print(text)
       return (true, args)
     case ("access", 2...): return (try access(Array(args.dropFirst())), args)
-    case ("backup", 2):
-      do {
-        let count = try entries().count
-        guard count > 0 else { break }
-        note(
-          "\(count) isolated credential\(count == 1 ? " is" : "s are") not included in this backup")
-      } catch { note("Isolated credentials are not included in this backup. \(error)") }
     default: break
     }
     return (false, args)

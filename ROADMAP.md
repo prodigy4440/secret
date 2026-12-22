@@ -57,7 +57,7 @@ The goal is to let local agents discover credential names and perform authorized
 Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works without an Apple Developer ID.
 
 - [x] Confirm the platform assumptions with permanent automated and live checks
-- [ ] Hold credentials under a separate macOS account and accept only the approved `secret` program
+- [x] Hold credentials under a separate macOS account and accept only the approved `secret` program
 - [x] Verify a fresh Touch ID approval in the service for every use, except short MCP approvals
 - [x] Install, update and uninstall safely, restoring the previous version if an update fails
 - [x] Move credentials between the login Keychain and the service without losing one
@@ -65,7 +65,7 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 - [x] Verify temporary approvals clear on service restart or crash and no stale session access is reused
 - [x] Add emergency grant revocation for all grants or a selected agent/workspace, clearing broker-side temporary approvals
 - [x] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
-- [ ] Back up and restore isolated entries, and pass the attack checks and a security review
+- [x] Back up and restore isolated entries, and pass the attack checks and a security review
 
 ## v0.7.0 — CLI authenticator support
 

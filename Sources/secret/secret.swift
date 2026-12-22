@@ -21,11 +21,17 @@ let usage = """
   secret edit NAME --description TEXT
   secret rotate NAME                   Replace an existing value with hidden input
   secret set NAME [--description TEXT]   Save or replace using hidden input
+  secret service install | status | check | update | enroll | uninstall
+                                         Keep credentials away from other programs
+  secret move NAME... --to service|login Move entries in or out of the service
+                                         New entries go to the service if it is installed. Add
+                                         --login to add, set, generate or import to avoid that
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
-  secret backup FILE                     Encrypt every login Keychain entry to a new file
-  secret restore FILE [--apply]          Preview by default, never overwrite
+  secret backup FILE [--login]           Encrypt every credential to a new file
+  secret restore FILE [--apply] [--login]   Preview by default, never overwrite.
+                                         --login leaves out the service
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
@@ -241,11 +247,16 @@ struct CLI {
         try store.save(key, value, replace: false)
         store.audit.finish("success")
       }
-    case ("backup", 2): try store.backup(to: name)
-    case ("restore", 2...3):
-      guard args.count == 2 || args[2] == "--apply" else { throw Failure(usage) }
-      try store.restore(
-        from: name, apply: args.count == 3, isolated: places.namesToKeep(applying: args.count == 3))
+    case ("backup", 2), ("backup", 3):
+      guard args.count == 2 || args[2] == "--login" else { throw Failure(usage) }
+      try places.backup(to: name, loginOnly: args.count == 3)
+    case ("restore", 2...4):
+      let options = Set(args.dropFirst(2))
+      guard options.count == args.count - 2, options.isSubset(of: ["--apply", "--login"]) else {
+        throw Failure(usage)
+      }
+      try places.restore(
+        from: name, apply: options.contains("--apply"), toLogin: options.contains("--login"))
     case ("rotate", 2):
       try store.rotate(name) { try hiddenValue() }
       print("Updated \(name)")

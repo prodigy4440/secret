@@ -293,7 +293,13 @@ extension Service {
   }
 }
 
-/// Combines two histories, each already in time order.
+/// Your account's log can be edited by other programs, so its text cannot be trusted to be plain.
+func plainHistory(_ log: Data) -> Data {
+  Data(log.map { $0 == 10 || (32...126).contains($0) ? $0 : 63 })
+}
+
+/// Combines your account's history with the service's, each already in time order. The end of each
+/// line says where it is from.
 func mergeHistory(_ one: Data, _ two: Data) -> Data {
   var left = one.split(separator: 10)[...], right = two.split(separator: 10)[...]
   var merged = Data()
@@ -302,7 +308,8 @@ func mergeHistory(_ one: Data, _ two: Data) -> Data {
   }
   while !left.isEmpty || !right.isEmpty {
     let useLeft = right.isEmpty || (!left.isEmpty && time(left.first!) <= time(right.first!))
-    merged += (useLeft ? left.removeFirst() : right.removeFirst()) + [10]
+    merged += useLeft ? plainHistory(left.removeFirst()) : right.removeFirst()
+    merged += Data((useLeft ? " (your account)\n" : " (service)\n").utf8)
   }
   return merged
 }

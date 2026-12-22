@@ -8,7 +8,8 @@ import time
 
 
 def drive(program, args, steps, settings):
-    """Answers prompts in order. Returns the exit status and all output."""
+    """Answers prompts in order. Returns the exit status and all output. An answer can be a function
+    that does something first."""
     pid, fd = pty.fork()
     if pid == 0:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -27,7 +28,8 @@ def drive(program, args, steps, settings):
             data += part
         while steps and (at := data.find(steps[0][0].encode(), seen)) >= 0:
             seen = at + len(steps[0][0])
-            os.write(fd, steps.pop(0)[1].encode())
+            answer = steps.pop(0)[1]
+            os.write(fd, (answer() if callable(answer) else answer).encode())
     os.close(fd)
     code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     output = data.decode(errors="replace").replace("\r\n", "\n")

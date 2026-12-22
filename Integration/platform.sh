@@ -4,6 +4,7 @@
 # --live also needs Touch ID, and the administrator password to try attaching a debugger as root.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
 live=
 if [[ ${1:-} = --live ]]; then live=1; shift; fi
 secret=${1:-}
@@ -15,6 +16,7 @@ waiting=()
 cleanup() {
   launchctl bootout "$domain/$label" 2>/dev/null || true
   for pid in ${waiting[@]+"${waiting[@]}"}; do kill "$pid" 2>/dev/null || true; done
+  if [[ $live ]]; then sudo -k; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -104,14 +106,15 @@ codesign --force --sign - --entitlements "$work/open.plist" "$work/open" 2>/dev/
 inserts "$work/open" none && ok "control: insertion works without the runtime" || bad "control: insertion works without the runtime"
 debugger=()
 attaches() { # process ID
-  ${debugger[@]+"${debugger[@]}"} perl -e 'alarm 25; exec @ARGV' lldb --batch -o "process attach -p $1" -o "process status" -o detach </dev/null 2>&1 |
+  ${debugger[@]+"${debugger[@]}"} perl -e 'alarm 25; exec @ARGV' lldb --no-lldbinit --batch -o "process attach -p $1" -o "process status" -o detach </dev/null 2>&1 |
     grep -q "Process $1 stopped"
 }
 debugging=
 if [[ $live ]]; then
   echo "macOS needs your administrator password to try attaching a debugger."
   sudo -v
-  debugger=(sudo)
+  # Root must not run commands from your own ~/.lldbinit.
+  debugger=(sudo -H)
   debugging=1
 elif DevToolsSecurity -status 2>/dev/null | grep -q enabled; then debugging=1; fi
 check_program() { # description, program, argument that keeps it running

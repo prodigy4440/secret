@@ -439,6 +439,16 @@ final class ServiceTests: ServiceTestCase {
     assertDenied(try send(.proof(proof(asked, read("a")))))
   }
 
+  func testExpiredApprovalDoesNotKeepAConnectionBusy() throws {
+    try add("a")
+    XCTAssertFalse(service.isWaiting(alice))
+    _ = try challenge(read("a"))
+    now += 59
+    XCTAssertTrue(service.isWaiting(alice))
+    now += 2
+    XCTAssertFalse(service.isWaiting(alice))
+  }
+
   func testApprovalExpires() throws {
     try add("a")
     var asked = try challenge(read("a"))
@@ -540,6 +550,72 @@ final class ServiceTests: ServiceTestCase {
     assertDenied(try verify("value-a", key, from: other))
     service.disconnected(alice)
     assertDenied(try verify("value-a", key))
+  }
+
+  func testBackupOpensEachEntryOnceAfterOneApproval() throws {
+    try add("app/a", "value-a")
+    try add("app/prod/b", "value-b")
+    try add("github/token", "tok_1", rule: "https://a.example/me")
+    try add("bobs", "value-bob", from: bob)
+    let client = Peer(uid: alice.uid, connection: UUID())
+    let other = Peer(uid: alice.uid, connection: UUID())
+    let export = ServiceRequest.export(login: 2, production: false, path: "/tmp/all.backup")
+    func start() throws {
+      XCTAssertEqual(try send(.proof(proof(challenge(export, from: client), export)), from: client), .done)
+    }
+    func value(_ name: String, from peer: Peer? = nil) throws -> ServiceMessage {
+      let peer = peer ?? client
+      let reply = try send(.request(.reopen(name: name)), from: peer)
+      guard case .lock(let lock, _) = reply else { return reply }
+      let key = try Lock.key(keys.unlocking.publicKey, lock: lock) {
+        try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
+      }
+      return try send(.request(.exportValue(name: name, key: key)), from: peer)
+    }
+    assertDenied(try value("app/a"))
+    assertDenied(try send(.request(.exportValue(name: "app/a", key: Data(count: 32))), from: client))
+    let asked = try challenge(export, from: client)
+    XCTAssertEqual(
+      asked.text, "Export all 5 credentials (3 isolated), including production, to /tmp/all.backup")
+    _ = try send(.cancel, from: client)
+    assertDenied(try value("app/a"))
+    try start()
+    XCTAssertEqual(try value("app/a"), .values(["value-a"]))
+    assertDenied(try value("app/a"))
+    assertDenied(try value("app/prod/b", from: other))
+    assertDenied(try value("bobs"))
+    XCTAssertEqual(try value("github/token"), .values(["tok_1"]))
+    // Changed by another command after the approval.
+    XCTAssertEqual(try approve(.describe(name: "app/prod/b", text: "new")), .done)
+    assertDenied(try value("app/prod/b"), "changed")
+    // It ends with time, and with the connection.
+    try start()
+    now += 301
+    assertDenied(try value("app/a"))
+    try start()
+    service.disconnected(client)
+    assertDenied(try value("app/a"))
+    let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    for line in ["backup service denied", "backup service success", "backup app/a success"] {
+      XCTAssertTrue(history.contains(line), line)
+    }
+    XCTAssertFalse(history.contains("value-") || history.contains("all.backup"))
+  }
+
+  func testBackupPromptIsHonestAndComplete() throws {
+    func export(_ login: Int = 0, _ path: String = "/tmp/x") -> ServiceRequest {
+      .export(login: login, production: false, path: path)
+    }
+    assertFailed(try send(.request(export())), "No isolated")
+    try add("app/a")
+    XCTAssertEqual(try challenge(export()).text, "Export all 1 credentials (1 isolated) to /tmp/x")
+    _ = try send(.cancel)
+    for bad in [export(-1), export(1_000_001), export(1, "/tmp/a\nb"), export(1, "relative")] {
+      assertFailed(try send(.request(bad)))
+    }
+    // Leaving one out could make the backup look complete.
+    try Data("{".utf8).write(to: entryFile("app/a"))
+    assertFailed(try send(.request(export())), "damaged")
   }
 
   func testComparingNeedsApprovalAndReleasesNothing() throws {
@@ -872,6 +948,47 @@ final class ServiceTests: ServiceTestCase {
     lines = String(decoding: history, as: UTF8.self).split(separator: "\n")
     XCTAssertTrue(lines.last!.hasSuffix("show entry/199 success"))
     XCTAssertGreaterThan(lines.count, 20)
+  }
+
+  func testRejectedRequestsCannotPushOutTheHistory() throws {
+    _ = try send(.request(read("victim")))
+    let names = (0..<64).map { "x\($0)/" + String(repeating: "n", count: 70) }
+    let flood = ServiceRequest.read(names: names, purpose: .show)
+    for _ in 0..<5 { _ = try send(.request(flood)) }
+    func lines() throws -> [Substring] {
+      String(decoding: try vault.history(uid: alice.uid), as: UTF8.self).split(separator: "\n")
+    }
+    XCTAssertEqual(try lines().count, 60)
+    // One day, with every kind of request that can be rejected without a prompt.
+    for _ in 0..<1440 {
+      now += 60
+      _ = try send(.request(flood))
+      _ = try send(.request(.exportValue(name: "a", key: Data(count: 32))))
+      _ = try send(.request(.finishMove(name: "a")))
+    }
+    XCTAssertLessThanOrEqual(try lines().count, 2000)
+    XCTAssertTrue(try lines()[0].contains("show victim failed"))
+  }
+
+  func testListingReadsEachFileOnce() throws {
+    for name in ["a", "b", "c"] { try add(name) }
+    _ = try send(.request(.list(after: "")))
+    let before = vault.filesRead
+    for _ in 0..<5 { _ = try send(.request(.list(after: ""))) }
+    XCTAssertEqual(vault.filesRead, before)
+    // A change on disk is still noticed.
+    try Data("{".utf8).write(to: entryFile("b"))
+    guard case .entries(let entries, let damaged, _) = try send(.request(.list(after: ""))) else {
+      return XCTFail("No list")
+    }
+    XCTAssertEqual(entries.map(\.name), ["a", "c"])
+    XCTAssertEqual(damaged.count, 1)
+  }
+
+  func testPromptSaysWhenAValueLeavesTheTerminal() throws {
+    try add("a")
+    XCTAssertEqual(
+      try challenge(.read(names: ["a"], purpose: .output)).text, "give a to another program or file")
   }
 
   func testErrorsHideInternalDetails() throws {

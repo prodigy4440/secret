@@ -5,6 +5,8 @@ import Foundation
 enum ServiceRequest: Codable, Equatable {
   enum Purpose: Codable, Equatable {
     case show, copy
+    /// Like `show`, when the output does not go to a terminal.
+    case output
     /// To the login Keychain. Afterwards `finishMove` may delete these entries.
     case move
     case run(program: String)
@@ -26,6 +28,10 @@ enum ServiceRequest: Codable, Equatable {
   case verify(name: String, value: String, key: Data)
   /// Whether an entry holds this value. Never says what it holds.
   case compare(name: String, value: String)
+  /// Asks to back up everything. `login` credentials come from the login Keychain. Afterwards this
+  /// connection may open each isolated entry once, with `reopen` and `exportValue`.
+  case export(login: Int, production: Bool, path: String)
+  case exportValue(name: String, key: Data)
   /// History as text, starting after this many bytes.
   case history(skip: Int)
   /// One page, starting after this grant ID. Empty for the first page.

@@ -38,7 +38,14 @@ struct Completion {
     case ("completions", 0): return ["bash", "fish", "zsh"]
     case ("history", 0): return ["--agent"]
     case ("history", 1): return agents
-    case ("import", 2), ("restore", 1): return ["--apply"]
+    case ("import", 2): return ["--apply"]
+    case ("backup", 1): return ["--login"]
+    case ("restore", 1...2): return ["--apply", "--login"].filter { !args.contains($0) }
+    case ("service", 0): return ["check", "enroll", "install", "status", "uninstall", "update"]
+    case ("move", _):
+      if args.last == "--to" { return ["login", "service"] }
+      if args.contains("--to") { return [] }
+      return try safeNames().filter { !args.contains($0) } + (args.isEmpty ? [] : ["--to"])
     case ("validate", 0): return try profiles()
     case ("doctor", 0), ("version", 0): return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):

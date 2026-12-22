@@ -21,6 +21,20 @@ struct Vault {
     }
   }
   private struct Damaged: Error {}
+  /// Names and rules as last read, so that listing thousands of entries stays quick. Values are
+  /// not kept, and releasing one always reads its file again.
+  private final class Cache: @unchecked Sendable {
+    struct File: Equatable {
+      let inode: ino_t, mode: mode_t, links: nlink_t, owner: uid_t, size: off_t
+      let modified: [Int], changed: [Int]
+    }
+    let lock = NSLock()
+    var users: [uid_t: [String: (file: File, details: StoredEntry.Details)]] = [:]
+    var filesRead = 0
+  }
+  private let cache = Cache()
+  /// For tests.
+  var filesRead: Int { cache.lock.withLock { cache.filesRead } }
 
   init(root: URL, cleaning: Bool = true) throws {
     self.root = root
@@ -73,8 +87,22 @@ struct Vault {
 
   func all(uid: uid_t) throws -> (entries: [StoredEntry.Details], damaged: [DamagedEntry]) {
     var details: [StoredEntry.Details] = [], damaged: [DamagedEntry] = []
+    let known = cache.lock.withLock { cache.users[uid] ?? [:] }
+    var current: [String: (file: Cache.File, details: StoredEntry.Details)] = [:]
+    defer { cache.lock.withLock { cache.users[uid] = current } }
     for id in try ids(uid: uid) {
-      do { details.append(try load(id, uid: uid).details) } catch is Damaged {
+      let state = Self.state(file(id: id, uid: uid))
+      if let state, let saved = known[id], saved.file == state {
+        details.append(saved.details)
+        current[id] = saved
+        continue
+      }
+      cache.lock.withLock { cache.filesRead += 1 }
+      do {
+        let entry = try load(id, uid: uid).details
+        details.append(entry)
+        if let state { current[id] = (state, entry) }
+      } catch is Damaged {
         let data = try? Self.read(file(id: id, uid: uid))
         let stored = data.flatMap { try? JSONDecoder().decode(StoredEntry.self, from: $0) }
         let name = stored.flatMap {
@@ -297,6 +325,15 @@ struct Vault {
       details.uid == uid, Self.id(details.name) == id
     else { throw Damaged() }
     return Entry(details: details, stored: stored, fingerprint: Data(SHA256.hash(data: data)))
+  }
+
+  private static func state(_ file: URL) -> Cache.File? {
+    var info = stat()
+    guard lstat(file.path, &info) == 0 else { return nil }
+    return Cache.File(
+      inode: info.st_ino, mode: info.st_mode, links: info.st_nlink, owner: info.st_uid,
+      size: info.st_size, modified: [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec],
+      changed: [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec])
   }
 
   private static func exists(_ file: URL) -> Bool {

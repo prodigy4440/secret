@@ -103,7 +103,7 @@ struct Move {
       """
       Isolated credentials ask for Touch ID every time, and other programs cannot read them from disk.
       They cannot leave this Mac by themselves. If it is lost, erased or repaired, they are gone.
-      secret backup does not include them yet, so keep another copy of anything you cannot replace.
+      Only an encrypted backup can bring them back, so run secret backup FILE afterwards.
       """)
     print("Type yes to continue: ", terminator: "")
     fflush(stdout)
@@ -136,11 +136,7 @@ struct Move {
         _ = try places.request(
           .add(name: name, value: value, description: before.description, rule: before.rule))
         try Platform.reached(.saved)
-        guard case .lock(let lock, let handle) = try places.request(.reopen(name: name)) else {
-          throw Failure("Unexpected answer from the secret service")
-        }
-        _ = try places.request(
-          .verify(name: name, value: value, key: EnclaveKeys.unlock(lock, handle: handle)))
+        try places.verify(name, value)
       }
       try Platform.reached(.verified)
       let after = try details(name)

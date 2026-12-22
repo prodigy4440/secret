@@ -3,11 +3,13 @@ import CryptoKit
 import Foundation
 import Security
 
-struct BackupEntry: Codable, Equatable {
+struct BackupEntry: Equatable {
   let name: String
   let value: String
   let description: String
   let rule: String
+  /// Whether it belongs in the isolated service.
+  var isolated = false
 
   /// Everything a restore would write, checked before the first write.
   func check() throws {
@@ -15,6 +17,7 @@ struct BackupEntry: Codable, Equatable {
     guard (1...8192).contains(value.utf8.count), !value.contains("\0") else {
       throw Failure("Expected 1–8192 bytes of text")
     }
+    guard !isolated || !rule.isEmpty else { throw Failure("Isolated entries always need approval") }
     guard !rule.isEmpty, rule != "touch" else { return }
     _ = try endpoint(rule)
     guard (try? validateBearer(value)) != nil else {
@@ -22,7 +25,9 @@ struct BackupEntry: Codable, Equatable {
     }
   }
 
-  var protection: String {
+  /// `toLogin` when an isolated entry goes to the login Keychain instead.
+  func protection(toLogin: Bool = false) -> String {
+    if isolated && !toLogin { return rule == "touch" ? " (isolated)" : " (isolated, broker only)" }
     if !rule.isEmpty && rule != "touch" { return " (broker only)" }
     return rule == "touch" || production(name) ? " (Touch ID)" : ""
   }
@@ -32,6 +37,16 @@ struct BackupEntry: Codable, Equatable {
 enum Backup {
   static let maximumSize = 64 * 1_048_576
   static let rounds = 600_000...10_000_000
+  /// `place` is new in version 2, which is used only if there are isolated entries. Older versions
+  /// of secret refuse it instead of putting those entries in the login Keychain.
+  private struct Row: Codable {
+    enum Place: String, Codable { case login, service }
+    let name: String
+    let value: String
+    let description: String
+    let rule: String
+    let place: Place?
+  }
   private static let unsupported = Failure("Not a supported secret backup")
 
   static func check(passphrase: String) throws {
@@ -66,11 +81,20 @@ enum Backup {
     -> Data
   {
     try check(entries)
+    let version = entries.contains(where: \.isolated) ? 2 : 1
+    let rows = entries.map {
+      Row(
+        name: $0.name, value: $0.value, description: $0.description, rule: $0.rule,
+        place: version == 1 ? nil : $0.isolated ? .service : .login)
+    }
     return try encrypt(
-      JSONEncoder().encode(["entries": entries]), passphrase: passphrase, rounds: rounds)
+      JSONEncoder().encode(["entries": rows]), passphrase: passphrase, rounds: rounds,
+      version: version)
   }
 
-  static func encrypt(_ content: Data, passphrase: String, rounds: Int) throws -> Data {
+  static func encrypt(_ content: Data, passphrase: String, rounds: Int, version: Int = 1) throws
+    -> Data
+  {
     guard Self.rounds.contains(rounds) else { throw unsupported }
     var salt = Data(count: 16)
     let status = salt.withUnsafeMutableBytes {
@@ -78,7 +102,7 @@ enum Backup {
     }
     guard status == errSecSuccess else { throw Failure("Cannot create a random salt") }
     let settings: [String: Any] = [
-      "format": "secret-backup", "version": 1, "rounds": rounds,
+      "format": "secret-backup", "version": version, "rounds": rounds,
       "salt": salt.base64EncodedString(),
     ]
     let header =
@@ -97,7 +121,8 @@ enum Backup {
     guard file.count <= maximumSize, let end = file.prefix(1024).firstIndex(of: 10),
       let json = try? JSONSerialization.jsonObject(with: file[..<end]) as? [String: Any],
       Set(json.keys) == ["format", "version", "rounds", "salt"],
-      json["format"] as? String == "secret-backup", whole(json["version"]) == 1,
+      json["format"] as? String == "secret-backup",
+      let version = whole(json["version"]), (1...2).contains(version),
       let rounds = whole(json["rounds"]), Self.rounds.contains(rounds),
       let salt = (json["salt"] as? String).flatMap({ Data(base64Encoded: $0) }), salt.count == 16
     else { throw unsupported }
@@ -107,10 +132,17 @@ enum Backup {
     else { throw Failure("Wrong passphrase or damaged backup") }
     guard let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
       Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: String]],
-      rows.allSatisfy({ Set($0.keys) == ["name", "value", "description", "rule"] }),
+      rows.allSatisfy({
+        Set($0.keys) == Set(["name", "value", "description", "rule"] + (version == 2 ? ["place"] : []))
+      }),
       // JSONSerialization drops an invisible first character (U+FEFF). JSONDecoder keeps it.
-      let entries = try? JSONDecoder().decode([String: [BackupEntry]].self, from: content)["entries"]
+      let found = try? JSONDecoder().decode([String: [Row]].self, from: content)["entries"]
     else { throw unsupported }
+    let entries = found.map {
+      BackupEntry(
+        name: $0.name, value: $0.value, description: $0.description, rule: $0.rule,
+        isolated: $0.place == .service)
+    }
     try check(entries)
     return entries
   }
@@ -191,23 +223,197 @@ enum Backup {
   }
 }
 
-extension Store {
-  func backup(to path: String) throws {
-    guard !native else { throw Failure("Native entries cannot be backed up") }
+extension Places {
+  /// Saves both places, or with `loginOnly` just the login Keychain. Never saves only a part
+  /// without being asked, because that could be mistaken for a complete backup.
+  func backup(to path: String, loginOnly: Bool) throws {
+    guard !store.native else { throw Failure("Native entries cannot be backed up") }
     let target = try Backup.target(path)
-    let names = try names()
-    guard !names.isEmpty else { throw Failure("No credentials to back up") }
+    let names = try store.names()
+    let isolated = try loginOnly ? [] : entriesToBackUp(besides: names)
+    guard !names.isEmpty || !isolated.isEmpty else { throw Failure("No credentials to back up") }
     for name in names where (try? validate(name)) == nil {
       throw Failure("Rename or delete this entry in Keychain Access first: \(name.debugDescription)")
+    }
+    if loginOnly {
+      do {
+        let count = try entries().count + damagedEntries().count
+        if count > 0 {
+          note(
+            "\(count) isolated credential\(count == 1 ? " is" : "s are") not included in this backup")
+        }
+      } catch { note("Isolated credentials are not included in this backup. \(error)") }
     }
     let passphrase = try hiddenValue("Backup passphrase: ")
     try Backup.check(passphrase: passphrase)
     guard try hiddenValue("Repeat passphrase: ") == passphrase else {
       throw Failure("The passphrases do not match")
     }
-    for name in names { try audit.begin("backup", name, native: false) }
-    let scope = names.contains(where: production) ? ", including production," : ""
-    try confirm("Export all \(names.count) credentials\(scope) to \(target.path)")
+    for name in names { try store.audit.begin("backup", name, native: false) }
+    let risky = names.contains(where: production)
+    if isolated.isEmpty {
+      let scope = risky ? ", including production," : ""
+      try store.confirm("Export all \(names.count) credentials\(scope) to \(target.path)")
+    } else {
+      // The service writes this prompt. One approval covers both places.
+      _ = try request(.export(login: names.count, production: risky, path: target.path))
+    }
+    let released = try isolated.map { entry in
+      BackupEntry(
+        name: entry.name, value: try export(entry.name), description: entry.description,
+        rule: entry.rule, isolated: true)
+    }
+    let all = try (store.readAll(names) + released).sorted { $0.name < $1.name }
+    forget()
+    guard try loginOnly || entriesToBackUp(besides: names) == isolated else {
+      throw Failure("Entries changed during the backup. Run it again.")
+    }
+    let data = try Backup.seal(all, passphrase: passphrase)
+    try Backup.write(data, to: target) {
+      try Backup.open($0, passphrase: passphrase) == all
+    }
+    let included = isolated.isEmpty ? "" : " (\(isolated.count) isolated)"
+    print("Backed up \(all.count) credentials\(included) to \(target.path)")
+    print("Keep the passphrase safe. The backup cannot be opened without it.")
+  }
+
+  private func entriesToBackUp(besides login: [String]) throws -> [IsolatedEntry] {
+    let found: [IsolatedEntry]
+    do { found = try entries() } catch {
+      throw Failure(
+        "Nothing was backed up. \(error). Add --login to back up only the login Keychain")
+    }
+    if let damaged = try damagedEntries().first {
+      throw Failure(
+        "Nothing was backed up, because an isolated credential is damaged. "
+          + "Remove it with secret delete damaged:\(damaged.id) --yes")
+    }
+    if let both = found.first(where: { login.contains($0.name) }) {
+      throw Failure(
+        "Nothing was backed up. \(both.name) is in both places after an unfinished move. "
+          + "Finish it with secret move \(both.name) --to service, or --to login")
+    }
+    return found
+  }
+
+  private func export(_ name: String) throws -> String {
+    do {
+      guard case .lock(let lock, let handle) = try request(.reopen(name: name)),
+        case .values(let values) = try request(
+          .exportValue(name: name, key: EnclaveKeys.unlock(lock, handle: handle))),
+        values.count == 1
+      else { throw Failure("Unexpected answer from the secret service") }
+      return values[0]
+    } catch { throw Backup.stopped(at: name, error) }
+  }
+
+  /// Adds missing entries where they came from. With `toLogin`, isolated ones go to the login
+  /// Keychain instead, for a Mac that cannot use the service.
+  func restore(from path: String, apply: Bool, toLogin: Bool) throws {
+    guard !store.native else { throw Failure("Native entries cannot be restored") }
+    let isolated = try namesToKeep(applying: apply)
+    guard let source = Backup.fullPath(path) else { throw Failure("Cannot read the backup file") }
+    guard !hasHiddenText(source) else { throw Failure("Use a plain file path") }
+    let data = try Backup.read(source)
+    let entries = try Backup.open(data, passphrase: hiddenValue("Backup passphrase: "))
+    let existing = Set(try store.names()).union(isolated)
+    var new: [BackupEntry] = [], kept: [String] = [], skipped = 0
+    for entry in entries {
+      // The live entry's rule may differ from the one in the file, so do not show it as fact.
+      if existing.contains(entry.name) {
+        print("exists  \(entry.name)")
+        kept.append(entry.name)
+      } else if (try? isDamaged(entry.name)) == true {
+        print(
+          "damaged \(entry.name). To restore it, first run "
+            + "secret delete damaged:\(Vault.id(entry.name)) --yes")
+        kept.append(entry.name)
+      } else if entry.isolated && !toLogin && !isInstalled {
+        print("skipped \(entry.name)\(entry.protection())")
+        skipped += 1
+      } else {
+        print("new     \(entry.name)\(entry.protection(toLogin: toLogin))")
+        new.append(entry)
+      }
+    }
+    if skipped > 0 {
+      print(
+        """
+        \(skipped) isolated credential\(skipped == 1 ? " needs" : "s need") the service. Run \
+        secret service install, then restore again. On a Mac that cannot use it, add --login to \
+        keep them in the login Keychain, where other programs can ask for them.
+        """)
+    }
+    guard apply else { return print("Preview only. Add --apply to restore new entries.") }
+    for name in kept { try store.audit.begin("restore", name, native: false) }
+    store.audit.finish("skipped")
+    guard !new.isEmpty else { return print("Nothing to restore.") }
+    do {
+      if store.biometrics {
+        let place = toLogin && new.contains(where: \.isolated) ? " to the login Keychain" : ""
+        try store.confirm("Restore \(new.count) credentials\(place) from \(source)")
+      } else {
+        try acceptUnusable(new.filter { !$0.protection().isEmpty }, toLogin: toLogin)
+      }
+    } catch {
+      for entry in new { try store.audit.begin("restore", entry.name, native: false) }
+      throw error
+    }
+    var restored = 0
+    for entry in new {
+      do {
+        try store.audit.begin("restore", entry.name, native: false)
+        if entry.isolated && !toLogin {
+          try addChecked(entry)
+        } else if try !store.create(entry) {
+          print("Skipped \(entry.name), which appeared during the restore")
+          store.audit.finish("skipped")
+          continue
+        }
+        restored += 1
+        store.audit.finish("success")
+      } catch {
+        let message =
+          "Restored \(restored) of \(new.count), then stopped at \(entry.name): \(error)."
+          + " Run the command again to continue."
+        if error is Denied { throw Denied(message) }
+        throw Failure(message)
+      }
+    }
+    print("Restored \(restored) of \(new.count) credentials")
+  }
+
+  private func addChecked(_ entry: BackupEntry) throws {
+    _ = try request(
+      .add(name: entry.name, value: entry.value, description: entry.description, rule: entry.rule))
+    do { try verify(entry.name, entry.value) } catch {
+      throw Failure(
+        "It was saved but could not be checked. \(error). "
+          + "Remove it first with secret delete \(entry.name) --yes")
+    }
+  }
+
+  private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
+    guard !entries.isEmpty else { return }
+    print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
+    for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
+    print("Type yes to restore anyway: ", terminator: "")
+    fflush(stdout)
+    guard readLine() == "yes" else { throw Denied("Cancelled") }
+  }
+}
+
+extension Backup {
+  static func stopped(at name: String, _ error: Error) -> Error {
+    let message = "Nothing was backed up. Problem with \(name): \(error)"
+    return error is Denied ? Denied(message) : Failure(message)
+  }
+}
+
+extension Store {
+  /// Every login entry, for a backup that the user has just approved.
+  fileprivate func readAll(_ names: [String]) throws -> [BackupEntry] {
+    guard !names.isEmpty else { return [] }
     print("macOS may ask for permission once per entry.")
     // Those dialogs can take minutes, so notice a value or rule that changes meanwhile.
     let changed = { (name: String) in
@@ -222,82 +428,11 @@ extension Store {
           rule: try policy(name))
         try entry.check()
         return entry
-      } catch {
-        // A partial backup could be mistaken for a complete one.
-        let message = "Nothing was backed up. Problem with \(name): \(error)"
-        if error is Denied { throw Denied(message) }
-        throw Failure(message)
-      }
+      } catch { throw Backup.stopped(at: name, error) }
     }
     guard try self.names() == names, try names.map(changed) == before else {
       throw Failure("Entries changed during the backup. Run it again.")
     }
-    let data = try Backup.seal(entries, passphrase: passphrase)
-    try Backup.write(data, to: target) {
-      try Backup.open($0, passphrase: passphrase) == entries
-    }
-    print("Backed up \(names.count) credentials to \(target.path)")
-    print("Keep the passphrase safe. The backup cannot be opened without it.")
-  }
-
-  /// `isolated` names are treated as existing, so a name never ends up in two places.
-  func restore(from path: String, apply: Bool, isolated: [String] = []) throws {
-    guard !native else { throw Failure("Native entries cannot be restored") }
-    guard let source = Backup.fullPath(path) else { throw Failure("Cannot read the backup file") }
-    guard !hasHiddenText(source) else { throw Failure("Use a plain file path") }
-    let data = try Backup.read(source)
-    let entries = try Backup.open(data, passphrase: hiddenValue("Backup passphrase: "))
-    let existing = Set(try names()).union(isolated)
-    for entry in entries {
-      // The live entry's rule may differ from the one in the file, so do not show it as fact.
-      let isNew = !existing.contains(entry.name)
-      print(isNew ? "new     \(entry.name)\(entry.protection)" : "exists  \(entry.name)")
-    }
-    let new = entries.filter { !existing.contains($0.name) }
-    guard apply else { return print("Preview only. Add --apply to restore new entries.") }
-    for entry in entries where existing.contains(entry.name) {
-      try audit.begin("restore", entry.name, native: false)
-    }
-    audit.finish("skipped")
-    guard !new.isEmpty else { return print("Nothing to restore.") }
-    do {
-      if biometrics {
-        try confirm("Restore \(new.count) credentials from \(source)")
-      } else {
-        try acceptUnusable(new.filter { !$0.protection.isEmpty })
-      }
-    } catch {
-      for entry in new { try audit.begin("restore", entry.name, native: false) }
-      throw error
-    }
-    var restored = 0
-    for entry in new {
-      do {
-        try audit.begin("restore", entry.name, native: false)
-        if try create(entry) {
-          restored += 1
-          audit.finish("success")
-        } else {
-          print("Skipped \(entry.name), which appeared during the restore")
-          audit.finish("skipped")
-        }
-      } catch {
-        let message =
-          "Restored \(restored) of \(new.count), then stopped at \(entry.name): \(error)."
-          + " Run the command again to continue."
-        if error is Denied { throw Denied(message) }
-        throw Failure(message)
-      }
-    }
-    print("Restored \(restored) of \(new.count) credentials")
-  }
-
-  private func acceptUnusable(_ entries: [BackupEntry]) throws {
-    guard !entries.isEmpty else { return }
-    print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
-    for entry in entries { print("  \(entry.name)\(entry.protection)") }
-    print("Type yes to restore anyway: ", terminator: "")
-    fflush(stdout)
-    guard readLine() == "yes" else { throw Denied("Cancelled") }
+    return entries
   }
 }

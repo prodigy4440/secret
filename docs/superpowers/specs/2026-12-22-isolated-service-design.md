@@ -1,6 +1,6 @@
 # Isolated credential service (v0.6.0)
 
-Status: approved by the user on 2026-12-22. Baseline: v0.5.1 (`9713f10`). Nothing here is built yet.
+Status: approved by the user on 2026-12-22. Baseline: v0.5.1 (`9713f10`).
 
 ## Intent
 
