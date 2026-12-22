@@ -22,7 +22,7 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Add project initialization, guided add and live fuzzy selection
 - [x] Add argument completion
 - [x] Add encrypted backup and recovery with a tested restore procedure
-- [ ] Verify a real backup and restore, including a Touch ID rule, on a logged-in Mac
+- [x] Verify a real backup and restore, including a Touch ID rule, on a logged-in Mac
 
 ## v0.3.0 — Credential protection
 
