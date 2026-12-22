@@ -39,17 +39,20 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Verify CLI environment injection with a disposable credential in fresh Codex, Claude Code and OMP sessions without printing its value. Codex requires the opt-in sandbox profile described in the README.
 - [x] Verify fresh-session MCP metadata calls in Codex and Claude Code
 - [x] Verify shared skill use in Orca-hosted Claude Code and OMP sessions
-- [ ] Verify a successful `secret_check` with a disposable token against a trusted endpoint
+- [x] Verify a successful `secret_check` with a disposable token against a trusted endpoint
 - [x] Provide stdio MCP metadata, fixed-endpoint status check and approval lock tools
 
-## v0.5.0 — Isolated broker
+## v0.5.0 — Scoped fetches and approved changes
+
+- [x] Limit read-only grants to a fixed destination, approved response fields and an expiry
+- [x] Verify `secret_fetch` with a disposable token against a trusted endpoint
+- [x] Add approved change actions with listed choices
+- [x] Verify `secret_act` with a disposable token against a trusted endpoint
+- [x] Test denied calls, redirects, expired grants and response leaks for read-only grants
+
+## v0.6.0 — Isolated broker
 
 - [ ] Move credential access under a separate OS identity with authenticated callers
-- [x] Limit read-only grants to a fixed destination, approved response fields and an expiry
-- [ ] Verify `secret_fetch` with a disposable token against a trusted endpoint
-- [x] Add approved change actions with listed choices
-- [ ] Verify `secret_act` with a disposable token against a trusted endpoint
-- [x] Test denied calls, redirects, expired grants and response leaks for read-only grants
 - [ ] Test denial of direct Keychain access
 
 ## v1.0.0 — Distribution
