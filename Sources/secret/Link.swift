@@ -67,6 +67,8 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
 final class ServiceClient {
   typealias Prove = (Challenge, Data) throws -> Proof
   private let connection: NSXPCConnection
+  /// Tab completion must not make the user wait.
+  var seconds: TimeInterval = 30
 
   init(connection: NSXPCConnection, requirement: String?) {
     self.connection = connection
@@ -77,17 +79,19 @@ final class ServiceClient {
   deinit { connection.invalidate() }
 
   /// Connects to the installed service, if this program is the approved one.
-  static func installed() throws -> ServiceClient {
+  static func installed(seconds: TimeInterval = 30) throws -> ServiceClient {
     let record = try InstallRecord.installed()
     guard CodeHash.isRunning(record) else {
       throw Failure("This copy of secret is not approved. Run secret service update")
     }
-    return ServiceClient(
+    let client = ServiceClient(
       connection: NSXPCConnection(machServiceName: Installer.label, options: .privileged),
       requirement: record.requirement)
+    client.seconds = seconds
+    return client
   }
 
-  func send(_ message: ClientMessage, seconds: TimeInterval = 30) throws -> ServiceMessage {
+  func send(_ message: ClientMessage) throws -> ServiceMessage {
     let data = try Wire.encode(message)
     let done = DispatchSemaphore(value: 0)
     let lock = NSLock()

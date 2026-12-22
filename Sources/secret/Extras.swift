@@ -24,7 +24,13 @@ func copyValue(_ value: String, seconds: UInt32 = 30) throws {
   let signals = [SIGINT, SIGTERM, SIGHUP]
   let handlers = signals.map { signal($0, { _ in stopWaiting = 1 }) }
   defer { for (sig, handler) in zip(signals, handlers) { signal(sig, handler) } }
-  let board = NSPasteboard.general
+  #if FIXTURE
+    // Tests must not replace what the user has copied.
+    let board = NSPasteboard(name: .init("secret-fixture"))
+    defer { board.releaseGlobally() }
+  #else
+    let board = NSPasteboard.general
+  #endif
   board.clearContents()
   guard board.setString(value, forType: .string) else { throw Failure("Clipboard unavailable") }
   let generation = board.changeCount

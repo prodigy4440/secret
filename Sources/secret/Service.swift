@@ -23,6 +23,7 @@ final class Service: @unchecked Sendable {
   private static let maximumWaiting = 4
   private static let pageSize = 262_144
   private static let maximumRead = 131_072
+  private static let moveSeconds: TimeInterval = 120
 
   private let vault: Vault
   private let uptime: () -> TimeInterval
@@ -30,6 +31,10 @@ final class Service: @unchecked Sendable {
   private let lock = NSLock()
   private var pending: [Peer: Pending] = [:]
   private var refusals = Refusals()
+  /// Entries added on a connection that is still open, as they were saved.
+  private var added: [Peer: [String: Data]] = [:]
+  /// Entries released by an approved move, as they were then.
+  private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Rejected requests logged in the current minute, so they cannot flood the history.
   private var rejected: [uid_t: (minute: Int, count: Int)] = [:]
 
@@ -68,6 +73,8 @@ final class Service: @unchecked Sendable {
     defer { lock.unlock() }
     dropExpired()
     refuse(peer)
+    added[peer] = nil
+    moving[peer] = nil
   }
 
   // MARK: Requests
@@ -101,8 +108,29 @@ final class Service: @unchecked Sendable {
         }
         return try logged(request, uid: peer.uid) {
           try add(name, value: value, description: description, rule: rule, uid: peer.uid)
+          added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
           return .done
         }
+      }
+      switch request {
+      case .reopen(let name):
+        let entry = try unchanged(name, in: added[peer], uid: peer.uid)
+        return .lock(
+          entry.stored.lock, unlockingHandle: try vault.keys(uid: peer.uid).unlockingHandle)
+      case .verify(let name, let value, let key):
+        guard try unchanged(name, in: added[peer], uid: peer.uid).open(with: key).hasSameBytes(as: value) else {
+          throw Failure("\(name) was not saved correctly")
+        }
+        return .done
+      case .finishMove(let name):
+        let entries = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
+        return try logged(request, uid: peer.uid) {
+          _ = try unchanged(name, in: entries, uid: peer.uid)
+          moving[peer]?.entries[name] = nil
+          try vault.delete(id: Vault.id(name), uid: peer.uid)
+          return .done
+        }
+      default: break
       }
       return .challenge(try ask(request, from: peer))
     }
@@ -131,6 +159,17 @@ final class Service: @unchecked Sendable {
         throw Failure("Unsupported program name")
       }
     }
+  }
+
+  /// These requests need no fingerprint, so they work only on the exact entry this connection
+  /// has just added or been allowed to move.
+  private func unchanged(_ name: String, in known: [String: Data]?, uid: uid_t) throws
+    -> Vault.Entry
+  {
+    guard let fingerprint = known?[name] else { throw Denied("This needs an approval first") }
+    let entry = try vault.entry(name, uid: uid)
+    guard entry.fingerprint == fingerprint else { throw Denied("\(name) has changed") }
+    return entry
   }
 
   private func page(after: String, uid: uid_t) throws -> ServiceMessage {
@@ -226,6 +265,7 @@ final class Service: @unchecked Sendable {
   private func checkRules(_ request: ServiceRequest, entries: [Vault.Entry], uid: uid_t) throws {
     let brokerOnly = entries.contains { $0.details.rule != "touch" }
     switch request {
+    case .read(_, .move): break
     case .read, .protect:
       guard !brokerOnly else { throw Denied("Broker-only entry") }
     default: break
@@ -266,6 +306,12 @@ final class Service: @unchecked Sendable {
       else { throw Denied("The entry changed while the approval was open") }
       let reply = try perform(waiting, keys: proof.keys, uid: peer.uid)
       _ = try Wire.encode(reply)
+      if case .read(let names, .move) = waiting.request {
+        moving[peer] = (
+          Dictionary(uniqueKeysWithValues: zip(names, waiting.fingerprints)),
+          uptime() + Self.moveSeconds
+        )
+      }
       return reply
     }
   }
@@ -296,7 +342,9 @@ final class Service: @unchecked Sendable {
         uid: uid, replacing: replacing)
     }
     switch waiting.request {
-    case .list, .add: throw Failure("Unexpected approval")
+    case .list, .add, .finishMove, .reopen, .verify: throw Failure("Unexpected approval")
+    case .compare(let name, let value):
+      guard values[0].hasSameBytes(as: value) else { throw Move.differ(name) }
     case .read: return .values(values)
     case .check: break
     case .delete, .deleteDamaged: try vault.delete(id: waiting.request.deletedID!, uid: uid)
@@ -372,7 +420,8 @@ extension ServiceRequest {
     case .rename(let name, let to): return existing ? [name] : [name, to]
     case .deleteDamaged(let id): return ["damaged/\(id)"]
     case .add(let name, _, _, _), .delete(let name), .describe(let name, _), .rotate(let name, _),
-      .protect(let name, _):
+      .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
+      .compare(let name, _):
       return [name]
     }
   }
@@ -389,9 +438,13 @@ extension ServiceRequest {
     switch self {
     case .list: return "list"
     case .check: return "check"
+    case .finishMove: return "moved"
+    case .reopen, .verify: return "verify"
+    case .compare: return "compare"
     case .add: return "add"
     case .read(_, .show): return "show"
     case .read(_, .copy): return "copy"
+    case .read(_, .move): return "move"
     case .read(_, .run(let program)): return "run/\(program)"
     case .delete, .deleteDamaged: return "delete"
     case .rename: return "rename"
@@ -405,7 +458,9 @@ extension ServiceRequest {
   func prompt(damaged: Bool) -> String {
     let list = names(existing: true).joined(separator: ", ")
     switch self {
-    case .list, .add: return action
+    case .list, .add, .finishMove, .reopen, .verify: return action
+    case .read(_, .move): return "move \(list) to the login Keychain"
+    case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"

@@ -17,7 +17,7 @@ enum ServiceCommand {
     // Started by launchd, or by the commands above.
     case ["run"]: try serve()
     case ["health"]:
-      guard case .status(let version, _, let entries) = try ServiceClient.installed().send(.status, seconds: 10)
+      guard case .status(let version, _, let entries) = try ServiceClient.installed(seconds: 10).send(.status)
       else { throw Failure("Unexpected answer from the service") }
       print(version, entries)
     case ["admin-install"]: try Installer.install()

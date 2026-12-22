@@ -188,6 +188,23 @@ if service "$link" '' enroll; then ok "enroll"; else bad "enroll"; fi
 refuse "signing key replaced" test "$(key signing)" = "$signing"
 check "unlocking key kept" test "$(key unlocking)" = "$unlocking"
 
+echo "Checking credentials in the installed service"
+mkdir -p "$work/commands"
+isolated() (cd "$work/commands" && FIXTURE_STORE="$work/commands/store.json" "$link" "$@")
+echo '{}' > "$work/commands/store.json"
+check "new credential" isolated generate moving/one
+check "not in the login store" test "$(cat "$work/commands/store.json")" = "{}"
+check "listed" isolated exists moving/one
+check "given to a program" isolated run --env V=moving/one -- /bin/sh -c 'test ${#V} = 32'
+check "move to login" isolated move moving/one --to login
+check "in the login store" grep -q moving/one "$work/commands/store.json"
+move_in() { echo yes | isolated move moving/one --to service; }
+check "move to service" move_in
+check "gone from the login store" test "$(cat "$work/commands/store.json")" = "{}"
+check "still opens" isolated run --env V=moving/one -- /bin/sh -c 'test ${#V} = 32'
+check "delete" isolated delete moving/one --yes
+refuse "deleted" isolated exists moving/one
+
 echo "Checking uninstall"
 if ! service "$link" uninstall uninstall && says "1 isolated credential will be permanently lost"; then ok "refused while credentials remain"; else bad "refused while credentials remain"; fi
 check "service still works" "$link" service health

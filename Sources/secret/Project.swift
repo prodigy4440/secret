@@ -68,7 +68,7 @@ func hiddenValue(_ label: String = "Enter secret: ") throws -> String {
   return value
 }
 
-func addEntry(_ requested: String?, store: Store) throws {
+func addEntry(_ requested: String?, store: Store, places: Places, login: Bool) throws {
   guard isatty(STDIN_FILENO) == 1 else { throw Failure("Use an interactive terminal") }
   func ask(_ prompt: String) throws -> String {
     print(prompt, terminator: "")
@@ -78,10 +78,12 @@ func addEntry(_ requested: String?, store: Store) throws {
   }
   let name = try requested ?? ask("Name (e.g. app/dev/token): ")
   try validate(name)
+  let isolating = try places.isolatesNew(name, login: login)
   guard !((try store.names()).contains(name)) else {
     throw Failure("Entry exists. Use set to replace it.")
   }
   let description = try ask("Public description (optional): ")
+  if isolating { return try places.add(name, hiddenValue(), description: description) }
   _ = try store.authorize(name, "add", creating: true)
   try store.save(
     name, hiddenValue(), replace: false, description: description.isEmpty ? nil : description)
