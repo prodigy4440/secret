@@ -110,7 +110,9 @@ Agent and workspace checks stay in the client, which can see the user's processe
 
 One method takes and returns `Data`. The content is versioned JSON, decoded into fixed types. Unknown versions, fields or operations are refused, as is anything over 1 MiB. Backup and restore use one message per entry.
 
-Each connection may have one approval waiting. After three refused or expired approvals in a minute, the service pauses new ones for that user for 60 seconds, to limit prompt spam.
+Each connection may have one approval waiting, and each user four. After three refused or expired approvals in a minute, the service ends that user's waiting approvals and pauses new ones for 60 seconds, to limit prompt spam.
+
+Requests are limited so that no caller can block the service or create an entry that cannot be managed: names have up to 80 characters, one request has up to 64 names, and history keeps about 8 MB per user. Long lists arrive in pages.
 
 ### Approval
 
@@ -122,6 +124,10 @@ A background service cannot show a Touch ID prompt, and a client simply reportin
 4. The service checks the signature, then discards the number. Approvals expire after 60 seconds, or 30 for change actions. Each works once, for that request on that connection.
 
 The key handle exists on disk only in the service's folder, so another program cannot use the key with a prompt of its own.
+
+This depends on the caller check. The verified client receives both key handles, so a program that somehow passed that check could show different text from the text it signs. The code hash and the hardened runtime are what prevent that.
+
+The program name in a `run` prompt is quoted and limited to plain letters, digits and `. _ + -`, so it cannot add its own message to the prompt.
 
 ### Encryption at rest
 
@@ -210,7 +216,7 @@ Uninstall refuses while isolated entries remain. The user moves them back, or ty
 - Service not installed, stopped or wrong version: isolated entries are refused with the command that fixes it. `secret` never falls back to another copy.
 - Touch ID unavailable, for example over SSH or with the lid closed: refused.
 - Fingerprints changed: refused, with instructions to run `secret service enroll`.
-- A damaged entry is named and refused. Other entries keep working.
+- A damaged entry is refused, and other entries keep working. It is listed by name if the name is still readable, otherwise by an ID. It can be deleted with approval.
 - Errors never include values, addresses or service responses.
 
 ## Tests

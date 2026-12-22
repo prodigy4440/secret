@@ -1,0 +1,771 @@
+import CryptoKit
+import LocalAuthentication
+import XCTest
+
+@testable import secret
+
+/// Stands in for the user's Secure Enclave. Exists only in tests.
+struct SoftwareKeys {
+  let signing = P256.Signing.PrivateKey()
+  let unlocking = P256.KeyAgreement.PrivateKey()
+  var record: UserKeys {
+    UserKeys(
+      signing: signing.publicKey.x963Representation, signingHandle: Data("signing".utf8),
+      unlocking: unlocking.publicKey.x963Representation, unlockingHandle: Data("unlocking".utf8))
+  }
+  func proof(_ challenge: Challenge, request: Data, uid: uid_t) throws -> Proof {
+    let statement = try Approval.statement(challenge, request: request, uid: uid)
+    return Proof(
+      id: challenge.id, signature: try signing.signature(for: statement).rawRepresentation,
+      keys: try challenge.locks.map { lock in
+        try Lock.key(unlocking.publicKey, lock: lock) {
+          try unlocking.sharedSecretFromKeyAgreement(with: $0)
+        }
+      })
+  }
+}
+
+final class ServiceTests: XCTestCase {
+  let alice = Peer(uid: 501, connection: UUID())
+  let bob = Peer(uid: 502, connection: UUID())
+  let keys = SoftwareKeys(), bobKeys = SoftwareKeys()
+  var root: URL!
+  var vault: Vault!
+  var service: Service!
+  var now: TimeInterval = 1000
+
+  override func setUpWithError() throws {
+    root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    vault = try Vault(root: root)
+    try vault.enroll(keys.record, uid: alice.uid)
+    try vault.enroll(bobKeys.record, uid: bob.uid)
+    service = Service(vault: vault, uptime: { self.now })
+  }
+  override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+  // MARK: Helpers
+
+  func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
+    try Wire.decode(
+      ServiceMessage.self, from: service.handle(Wire.encode(message), from: peer ?? alice))
+  }
+  func challenge(_ request: ServiceRequest, from peer: Peer? = nil) throws -> Challenge {
+    let reply = try send(.request(request), from: peer)
+    guard case .challenge(let challenge) = reply else { throw Failure("No challenge: \(reply)") }
+    return challenge
+  }
+  func proof(_ challenge: Challenge, _ request: ServiceRequest, uid: uid_t? = nil) throws -> Proof {
+    try keys.proof(
+      challenge, request: Wire.encode(ClientMessage.request(request)), uid: uid ?? alice.uid)
+  }
+  @discardableResult
+  func approve(_ request: ServiceRequest) throws -> ServiceMessage {
+    try send(.proof(proof(challenge(request), request)))
+  }
+  func add(_ name: String, _ value: String = "value-one", rule: String = "touch", from peer: Peer? = nil)
+    throws
+  {
+    let reply = try send(
+      .request(.add(name: name, value: value, description: "note", rule: rule)), from: peer)
+    XCTAssertEqual(reply, .done)
+  }
+  func read(_ names: String...) -> ServiceRequest { .read(names: names, purpose: .show) }
+  func assertDenied(_ reply: ServiceMessage, _ text: String = "", line: UInt = #line) {
+    guard case .failed(let message, denied: true) = reply else {
+      return XCTFail("Expected a denial, got \(reply)", line: line)
+    }
+    if !text.isEmpty { XCTAssertTrue(message.contains(text), message, line: line) }
+  }
+  func assertFailed(_ reply: ServiceMessage, _ text: String = "", line: UInt = #line) {
+    guard case .failed(let message, _) = reply else {
+      return XCTFail("Expected a failure, got \(reply)", line: line)
+    }
+    if !text.isEmpty { XCTAssertTrue(message.contains(text), message, line: line) }
+  }
+  func names(_ peer: Peer? = nil) throws -> [String] {
+    guard case .entries(let entries, _, _) = try send(.request(.list(after: "")), from: peer)
+    else { return ["?"] }
+    return entries.map(\.name)
+  }
+  func files() throws -> [URL] {
+    let all = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
+    return all.compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath }
+  }
+  func entryFile(_ name: String) -> URL { vault.file(name, uid: alice.uid) }
+
+  // MARK: Messages
+
+  func testOnlyExactMessagesAreAccepted() throws {
+    let good = try Wire.encode(ClientMessage.request(.delete(name: "a")))
+    XCTAssertNoThrow(try Wire.decode(ClientMessage.self, from: good))
+    let text = String(decoding: good, as: UTF8.self)
+    for (old, new) in [
+      ("\"version\":1", "\"version\":2"), ("\"version\":1", "\"uid\":502,\"version\":1"),
+      ("\"name\":\"a\"", "\"name\":\"a\",\"uid\":502"), ("\"name\":\"a\"", "\"name\":1"),
+      ("\"name\":\"a\"", "\"name\":\"a\",\"name\":\"b\""), ("delete", "erase"), ("{", "{ "),
+      ("\"name\":\"a\"", ""),
+    ] {
+      let changed = text.replacingOccurrences(of: old, with: new)
+      XCTAssertNotEqual(text, changed)
+      XCTAssertThrowsError(try Wire.decode(ClientMessage.self, from: Data(changed.utf8)), changed)
+      assertFailed(
+        try Wire.decode(
+          ServiceMessage.self, from: service.handle(Data(changed.utf8), from: alice)))
+    }
+    XCTAssertThrowsError(try Wire.decode(ClientMessage.self, from: Data()))
+    let big = ClientMessage.request(.describe(name: "a", text: String(repeating: "a", count: Wire.limit)))
+    XCTAssertThrowsError(try Wire.encode(big))
+    let raw = Data(text.replacingOccurrences(of: "\"a\"", with: "\"\(String(repeating: "a", count: Wire.limit))\"").utf8)
+    XCTAssertThrowsError(try Wire.decode(ClientMessage.self, from: raw))
+  }
+
+  func testInvisibleFirstCharacterSurvivesTheWire() throws {
+    let request = ServiceRequest.rotate(name: "a", value: "\u{FEFF}value")
+    guard case .rotate(_, let value) = try Wire.decode(ServiceRequest.self, from: Wire.encode(request))
+    else { return XCTFail("Wrong request") }
+    XCTAssertEqual(Data(value.utf8), Data("\u{FEFF}value".utf8))
+  }
+
+  // MARK: Storage
+
+  func testStoresAndReturnsEveryRuleWithoutWritingValues() throws {
+    try add("app/key", "välue-one")
+    try add("github/token", "tok_123456", rule: "https://a.example/me")
+    XCTAssertEqual(try approve(read("app/key")), .values(["välue-one"]))
+    guard case .entries(let entries, damaged: [], more: false) = try send(.request(.list(after: "")))
+    else {
+      return XCTFail("No list")
+    }
+    XCTAssertEqual(entries.map(\.name), ["app/key", "github/token"])
+    XCTAssertEqual(entries.map(\.rule), ["touch", "https://a.example/me"])
+    XCTAssertEqual(entries.map(\.description), ["note", "note"])
+    for file in try files() {
+      let data = try Data(contentsOf: file)
+      for value in ["välue-one", "tok_123456"] {
+        XCTAssertNil(data.range(of: Data(value.utf8)), file.lastPathComponent)
+        XCTAssertNil(data.range(of: Data(Data(value.utf8).base64EncodedString().utf8)))
+      }
+      let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions]
+      XCTAssertEqual(mode as? Int, 0o600, file.path)
+    }
+  }
+
+  func testInvalidEntriesAreRefused() throws {
+    for (name, value, rule) in [
+      ("../a", "v", "touch"), ("", "v", "touch"), ("a", "", "touch"), ("a", "a\0b", "touch"),
+      ("a", String(repeating: "a", count: 8193), "touch"), ("a", "v", ""), ("a", "v", "other"),
+      ("a", "v", "http://a.example/"), ("a", "two words", "https://a.example/"),
+    ] {
+      assertFailed(
+        try send(.request(.add(name: name, value: value, description: "", rule: rule))))
+    }
+    assertFailed(
+      try send(.request(.add(name: "a", value: "v", description: "a\u{202E}b", rule: "touch"))))
+    XCTAssertEqual(try names(), [])
+  }
+
+  func testTamperedFilesAreRefusedAndOthersStillWork() throws {
+    try add("a", "value-a")
+    try add("b", "value-b")
+    let original = try Data(contentsOf: entryFile("a")), other = try Data(contentsOf: entryFile("b"))
+    func check(_ what: String, _ change: () throws -> Void) throws {
+      try change()
+      let reply = try send(.request(read("a")))
+      if case .challenge(let challenge) = reply {
+        assertFailed(try send(.proof(proof(challenge, read("a")))), "damaged")
+      } else {
+        // A rule changed to broker-only is refused for that reason first.
+        assertFailed(reply, what == "changed rule" ? "Broker-only" : "damaged")
+      }
+      XCTAssertEqual(try approve(read("b")), .values(["value-b"]), what)
+      now += 100  // Failed attempts must not pause the next check.
+      try? FileManager.default.removeItem(at: entryFile("a"))
+      try original.write(to: entryFile("a"))
+      chmod(entryFile("a").path, 0o600)
+      XCTAssertEqual(try approve(read("a")), .values(["value-a"]), what)
+    }
+    func replace(_ old: String, _ new: String) throws { try changeDetails("a", old, new) }
+    try check("another entry's file") { try other.write(to: entryFile("a")) }
+    try check("changed rule") { try replace("\"touch\"", "\"https://a.example/\"") }
+    try check("changed description") { try replace("\"note\"", "\"nota\"") }
+    try check("changed owner") { try replace("501", "502") }
+    try check("cut short") { try original.dropLast(9).write(to: entryFile("a")) }
+    try check("readable by others") { chmod(entryFile("a").path, 0o644) }
+    try check("symbolic link") {
+      let moved = root.appendingPathComponent("moved")
+      try? FileManager.default.removeItem(at: moved)
+      try FileManager.default.moveItem(at: entryFile("a"), to: moved)
+      try FileManager.default.createSymbolicLink(at: entryFile("a"), withDestinationURL: moved)
+    }
+    try check("hard link") {
+      let second = root.appendingPathComponent("second")
+      try? FileManager.default.removeItem(at: second)
+      try FileManager.default.linkItem(at: entryFile("a"), to: second)
+    }
+  }
+
+  /// Edits an entry's readable details on disk, leaving its encrypted value alone.
+  func changeDetails(_ name: String, _ old: String, _ new: String) throws {
+    var json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile(name))) as! JSON
+    let details = String(
+      decoding: Data(base64Encoded: json["details"] as! String)!, as: UTF8.self)
+    XCTAssertTrue(details.contains(old), old)
+    json["details"] = Data(details.replacingOccurrences(of: old, with: new).utf8)
+      .base64EncodedString()
+    try JSONSerialization.data(withJSONObject: json).write(to: entryFile(name))
+  }
+
+  func testDamagedEntriesAreNamedAndCanBeDeleted() throws {
+    try add("a")
+    try add("b")
+    try add("c")
+    chmod(entryFile("a").path, 0o644)
+    try changeDetails("b", "501", "502")
+    try Data("junk".utf8).write(to: entryFile("c"))
+    guard case .entries(let good, let damaged, more: false) = try send(.request(.list(after: "")))
+    else { return XCTFail("No list") }
+    XCTAssertEqual(good, [])
+    XCTAssertEqual(Set(damaged.map(\.id)), Set(["a", "b", "c"].map(Vault.id)))
+    XCTAssertEqual(damaged.compactMap(\.name), ["b"])
+    // The approval covers one exact file. A file repaired or replaced meanwhile is kept.
+    let request = ServiceRequest.delete(name: "c"), asked = try challenge(request)
+    XCTAssertEqual(asked.text, "delete c, which is damaged")
+    try Data("other".utf8).write(to: entryFile("c"))
+    assertDenied(try send(.proof(proof(asked, request))), "changed")
+    XCTAssertEqual(try approve(request), .done)
+    let byID = ServiceRequest.deleteDamaged(id: Vault.id("b"))
+    XCTAssertEqual(
+      try challenge(byID).text, "delete the damaged entry \(Vault.id("b").prefix(12))")
+    _ = try send(.cancel)
+    XCTAssertEqual(try approve(byID), .done)
+    chmod(entryFile("a").path, 0o600)
+    assertFailed(try send(.request(.deleteDamaged(id: Vault.id("a")))), "not damaged")
+    assertFailed(try send(.request(.deleteDamaged(id: "../../keys"))), "Unknown")
+    XCTAssertEqual(try names(), ["a"])
+    try add("c", "new")
+    XCTAssertEqual(try approve(read("c")), .values(["new"]))
+  }
+
+  func testRotateNoticesAChangedRule() throws {
+    try add("github/token", "tok_1", rule: "https://a.example/me")
+    try changeDetails("github/token", #"https:\/\/a.example\/me"#, "touch")
+    assertFailed(try approve(.rotate(name: "github/token", value: "tok_2")), "damaged")
+  }
+
+  func testStoredFormatStaysReadable() throws {
+    let mine = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))
+    let once = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 2, count: 32))
+    let key = try Lock.key(mine.publicKey, lock: once.publicKey.x963Representation) {
+      try mine.sharedSecretFromKeyAgreement(with: $0)
+    }
+    // Calculated separately in Python, without Apple's libraries.
+    XCTAssertEqual(
+      key.map { String(format: "%02x", $0) }.joined(),
+      "0e1a6cdd206fce96595d44a8410aabd75987c13b3930a5df0d6ea9afce44990a")
+    // Another JSON writer may order and space the same file differently.
+    try add("a", "value-a")
+    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile("a")))
+    try JSONSerialization.data(withJSONObject: json, options: .prettyPrinted).write(to: entryFile("a"))
+    XCTAssertEqual(try approve(read("a")), .values(["value-a"]))
+  }
+
+  func testNewTouchKeyKeepsEveryEntry() throws {
+    try add("a", "value-a")
+    XCTAssertThrowsError(try vault.enroll(SoftwareKeys().record, uid: alice.uid))
+    let new = P256.Signing.PrivateKey()
+    try vault.replaceSigning(
+      new.publicKey.x963Representation, handle: Data("new".utf8), uid: alice.uid)
+    let request = read("a")
+    assertDenied(try approve(request))
+    let asked = try challenge(request), old = try proof(asked, request)
+    XCTAssertEqual(asked.signingHandle, Data("new".utf8))
+    let statement = try Approval.statement(
+      asked, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid)
+    let signature = try new.signature(for: statement).rawRepresentation
+    XCTAssertEqual(
+      try send(.proof(Proof(id: asked.id, signature: signature, keys: old.keys))),
+      .values(["value-a"]))
+  }
+
+  func testUnsafeFoldersAndHistoryAreRefused() throws {
+    try add("a")
+    let entries = entryFile("a").deletingLastPathComponent()
+    let user = entries.deletingLastPathComponent()
+    for folder in [entries, user] {
+      chmod(folder.path, 0o755)
+      assertFailed(try send(.request(read("a"))), "Unsafe")
+      chmod(folder.path, 0o700)
+    }
+    chmod(root.path, 0o755)
+    XCTAssertThrowsError(try Vault(root: root))
+    chmod(root.path, 0o700)
+    let log = user.appendingPathComponent("history.log"), other = root.appendingPathComponent("other")
+    try FileManager.default.removeItem(at: log)
+    try Data().write(to: other)
+    chmod(other.path, 0o600)
+    try FileManager.default.createSymbolicLink(at: log, withDestinationURL: other)
+    assertFailed(try send(.request(read("a"))))
+    XCTAssertEqual(try Data(contentsOf: other), Data())
+  }
+
+  func testCrashLeavesTheOldOrNewEntry() throws {
+    struct Crash: Error {}
+    for step in Vault.Step.allCases {
+      try add("old", "value-old")
+      vault.reached = { if $0 == step { throw Crash() } }
+      service = Service(vault: vault, uptime: { self.now })
+      _ = try send(.request(.add(name: "new", value: "value-new", description: "", rule: "touch")))
+      _ = try approve(.rotate(name: "old", value: "value-two"))
+      now += 100
+      let folder = entryFile("old").deletingLastPathComponent()
+      try Data("half".utf8).write(to: folder.appendingPathComponent(".tmp-left"))
+      // A fresh service, as after a restart.
+      vault = try Vault(root: root)
+      service = Service(vault: vault, uptime: { self.now })
+      guard case .values(let values) = try approve(read("old")) else {
+        return XCTFail("Entry lost after \(step)")
+      }
+      XCTAssertTrue([["value-old"], ["value-two"]].contains(values), "\(step)")
+      vault.reached = { if $0 == step { throw Crash() } }
+      service = Service(vault: vault, uptime: { self.now })
+      _ = try approve(.rename(name: "old", to: "moved"))
+      vault = try Vault(root: root)
+      service = Service(vault: vault, uptime: { self.now })
+      let left = try names()
+      XCTAssertTrue(left.contains("old") || left.contains("moved"), "\(step): \(left)")
+      for name in left {
+        guard case .values(let values) = try approve(read(name)) else {
+          return XCTFail("\(name) is unreadable after \(step)")
+        }
+        XCTAssertTrue(["value-new", "value-old", "value-two"].contains(values[0]))
+      }
+      XCTAssertFalse(try files().contains { $0.lastPathComponent.hasPrefix(".tmp") }, "\(step)")
+      for name in left { XCTAssertEqual(try approve(.delete(name: name)), .done) }
+      now += 100
+    }
+  }
+
+  func testUsersAreSeparate() throws {
+    try add("shared", "value-alice")
+    try add("shared", "value-bob", from: bob)
+    try add("only-alice")
+    XCTAssertEqual(try names(bob), ["shared"])
+    assertFailed(try send(.request(read("only-alice")), from: bob), "Unknown")
+    XCTAssertEqual(try approve(read("shared")), .values(["value-alice"]))
+    let asked = try challenge(read("shared"), from: bob)
+    // Alice's keys cannot approve Bob's request.
+    assertDenied(try send(.proof(proof(asked, read("shared"), uid: bob.uid)), from: bob))
+    let stranger = Peer(uid: 503, connection: UUID())
+    assertFailed(
+      try send(.request(.add(name: "a", value: "v", description: "", rule: "touch")), from: stranger))
+  }
+
+  // MARK: Approvals
+
+  func testEveryPartOfAnApprovalIsBound() throws {
+    try add("a")
+    try add("b")
+    let request = read("a")
+    func refused(_ what: String, _ make: (Challenge) throws -> Proof) throws {
+      let asked = try challenge(request)
+      let reply = try send(.proof(make(asked)))
+      guard case .failed(_, denied: true) = reply else { return XCTFail("\(what): \(reply)") }
+      now += 100
+    }
+    func changed(
+      _ c: Challenge, id: UUID? = nil, text: String? = nil, nonce: Data? = nil,
+      expires: TimeInterval? = nil, locks: [Data]? = nil
+    ) -> Challenge {
+      Challenge(
+        id: id ?? c.id, text: text ?? c.text, nonce: nonce ?? c.nonce, expires: expires ?? c.expires,
+        signingHandle: c.signingHandle, unlockingHandle: c.unlockingHandle, locks: locks ?? c.locks)
+    }
+    /// A signature over something else, with otherwise correct keys.
+    func swap(_ c: Challenge, _ other: Challenge, _ request: ServiceRequest? = nil, uid: uid_t = 501)
+      throws -> Proof
+    {
+      let good = try proof(c, self.read("a"))
+      let bad = try proof(other, request ?? self.read("a"), uid: uid)
+      return Proof(id: c.id, signature: bad.signature, keys: good.keys)
+    }
+    try refused("text") { try swap($0, changed($0, text: "something harmless")) }
+    try refused("number") { try swap($0, changed($0, nonce: Data(count: 32))) }
+    try refused("expiry") { try swap($0, changed($0, expires: $0.expires + 1)) }
+    try refused("id in signature") { try swap($0, changed($0, id: UUID())) }
+    try refused("request") { try swap($0, $0, self.read("b")) }
+    try refused("purpose") { try swap($0, $0, .read(names: ["a"], purpose: .copy)) }
+    try refused("user") { try swap($0, $0, uid: 502) }
+    try refused("id") {
+      let good = try proof($0, request)
+      return Proof(id: UUID(), signature: good.signature, keys: good.keys)
+    }
+    try refused("someone else's key") {
+      try self.bobKeys.proof(
+        $0, request: Wire.encode(ClientMessage.request(request)), uid: 501)
+    }
+    try refused("locks") { try swap($0, changed($0, locks: [])) }
+    try refused("empty signature") { Proof(id: $0.id, signature: Data(), keys: []) }
+    try refused("missing entry key") {
+      Proof(id: $0.id, signature: try proof($0, request).signature, keys: [])
+    }
+    try refused("extra entry key") {
+      let good = try proof($0, request)
+      return Proof(id: $0.id, signature: good.signature, keys: good.keys + good.keys)
+    }
+    XCTAssertEqual(try approve(request), .values(["value-one"]))
+  }
+
+  func testApprovalWorksOnceOnItsOwnConnection() throws {
+    try add("a")
+    let other = Peer(uid: alice.uid, connection: UUID())
+    var asked = try challenge(read("a"))
+    let good = try proof(asked, read("a"))
+    assertDenied(try send(.proof(good), from: other))
+    assertDenied(try send(.proof(good), from: Peer(uid: 502, connection: alice.connection)))
+    XCTAssertEqual(try send(.proof(good)), .values(["value-one"]))
+    assertDenied(try send(.proof(good)))
+    // A wrong attempt uses up the approval.
+    asked = try challenge(read("a"))
+    assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: []))))
+    assertDenied(try send(.proof(proof(asked, read("a")))))
+    now += 100
+    // A disconnected client's approval is gone.
+    asked = try challenge(read("a"))
+    service.disconnected(alice)
+    assertDenied(try send(.proof(proof(asked, read("a")))))
+  }
+
+  func testApprovalExpires() throws {
+    try add("a")
+    var asked = try challenge(read("a"))
+    now += 59
+    XCTAssertEqual(try send(.proof(proof(asked, read("a")))), .values(["value-one"]))
+    asked = try challenge(read("a"))
+    now += 61
+    assertDenied(try send(.proof(proof(asked, read("a")))), "expired")
+  }
+
+  func testKeyForAnotherEntryIsRefused() throws {
+    try add("a", "value-a")
+    try add("b", "value-b")
+    let asked = try challenge(read("a"))
+    let lock = try vault.entry("b", uid: alice.uid).stored.lock
+    let wrong = try Lock.key(keys.unlocking.publicKey, lock: lock) {
+      try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
+    }
+    let good = try proof(asked, read("a"))
+    assertFailed(try send(.proof(Proof(id: asked.id, signature: good.signature, keys: [wrong]))))
+  }
+
+  func testRepeatedRefusalsPauseOnlyThatUser() throws {
+    try add("a")
+    try add("a", from: bob)
+    for _ in 0..<2 {
+      _ = try challenge(read("a"))
+      _ = try send(.cancel)
+    }
+    // Disconnecting and letting a prompt expire count as well.
+    _ = try challenge(read("a"))
+    service.disconnected(alice)
+    assertDenied(try send(.request(read("a"))), "Try again")
+    let second = Peer(uid: alice.uid, connection: UUID())
+    assertDenied(try send(.request(read("a")), from: second), "Try again")
+    XCTAssertNoThrow(try challenge(read("a"), from: bob))
+    now += 61
+    _ = try challenge(read("a"))
+    _ = try send(.cancel)
+    now += 61  // Old refusals are forgotten.
+    _ = try challenge(read("a"))
+    _ = try send(.cancel)
+    _ = try challenge(read("a"))
+    now += 61
+    XCTAssertNoThrow(try challenge(read("a")))
+  }
+
+  func testOneApprovalAtATime() throws {
+    try add("a")
+    _ = try challenge(read("a"))
+    assertFailed(try send(.request(read("a"))), "waiting")
+    XCTAssertEqual(try send(.cancel), .done)
+    XCTAssertNoThrow(try challenge(read("a")))
+  }
+
+  func testPauseEndsPromptsQueuedInAdvance() throws {
+    try add("a")
+    let others = (0..<4).map { _ in Peer(uid: alice.uid, connection: UUID()) }
+    let asked = try others.map { try challenge(read("a"), from: $0) }
+    // Four waiting prompts at most, however many connections there are.
+    assertFailed(try send(.request(read("a"))), "waiting")
+    for peer in others.dropLast() { _ = try send(.cancel, from: peer) }
+    assertDenied(try send(.proof(proof(asked[3], read("a"))), from: others[3]))
+  }
+
+  func testNameAddedDuringRenameIsKept() throws {
+    try add("a", "value-a")
+    let request = ServiceRequest.rename(name: "a", to: "b"), asked = try challenge(request)
+    try send(
+      .request(.add(name: "b", value: "value-b", description: "", rule: "touch")),
+      from: Peer(uid: alice.uid, connection: UUID())) == .done ? () : XCTFail("Not added")
+    assertFailed(try send(.proof(proof(asked, request))), "exists")
+    XCTAssertEqual(try approve(read("a")), .values(["value-a"]))
+    XCTAssertEqual(try approve(read("b")), .values(["value-b"]))
+  }
+
+  func testChangeDuringPromptCancels() throws {
+    try add("a", "value-one")
+    let other = Peer(uid: alice.uid, connection: UUID())
+    let asked = try challenge(read("a"), from: other)
+    try approve(.rotate(name: "a", value: "value-two"))
+    assertDenied(try send(.proof(proof(asked, read("a"))), from: other), "changed")
+    let again = try challenge(read("a"), from: other)
+    let new = SoftwareKeys().record
+    try vault.replaceSigning(new.signing, handle: new.signingHandle, uid: alice.uid)
+    assertDenied(try send(.proof(proof(again, read("a"))), from: other), "changed")
+  }
+
+  func testShortApprovals() {
+    let grant = UUID(), entry = UUID(), connection = UUID()
+    var leases = Leases()
+    func allow(_ name: String = "app/dev", minutes: Int = 5, changes: Bool = false) {
+      leases.allow(
+        name: name, grant: grant, limits: Data("v1".utf8), revision: entry, connection: connection,
+        uid: 501, minutes: minutes, changes: changes, now: 0)
+    }
+    func active(
+      limits: String = "v1", revision: UUID? = nil, on: UUID? = nil, now: TimeInterval = 299
+    ) -> Bool {
+      leases.isActive(
+        grant: grant, limits: Data(limits.utf8), revision: revision ?? entry,
+        connection: on ?? connection, now: now)
+    }
+    allow()
+    XCTAssertTrue(active())
+    XCTAssertFalse(active(now: 300))
+    XCTAssertFalse(active(limits: "v2"))
+    XCTAssertFalse(active(revision: UUID()))
+    XCTAssertFalse(active(on: UUID()))
+    leases.end(connection: connection)
+    XCTAssertFalse(active())
+    allow()
+    leases.end(grant: grant)
+    XCTAssertFalse(active())
+    allow()
+    leases.end(uid: 502)
+    XCTAssertTrue(active())
+    leases.end(uid: 501)
+    XCTAssertFalse(active())
+    allow("app/prod/key")
+    XCTAssertFalse(active())
+    allow(changes: true)
+    XCTAssertFalse(active())
+    allow(minutes: 0)
+    XCTAssertFalse(active(now: 0))
+    allow(minutes: 16)
+    XCTAssertFalse(active(now: 0))
+  }
+
+  func testEnclaveNeedsAFingerprintToSignButNotToUnlock() throws {
+    guard SecureEnclave.isAvailable, let record = try? EnclaveKeys.create() else {
+      throw XCTSkip("No Secure Enclave or Touch ID")
+    }
+    try vault.enroll(record, uid: alice.uid)
+    try add("a", "value-one")
+    let request = read("a"), asked = try challenge(request)
+    let context = LAContext()
+    context.interactionNotAllowed = true
+    XCTAssertThrowsError(
+      try EnclaveKeys.prove(
+        asked, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid,
+        context: context)
+    ) { XCTAssertTrue($0 is Denied) }
+    let key = try EnclaveKeys.unlock(asked.locks[0], handle: asked.unlockingHandle)
+    XCTAssertEqual(try vault.entry("a", uid: alice.uid).stored.open(with: key), "value-one")
+    // Recovering the key without a signature is not an approval.
+    assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: [key]))))
+  }
+
+  // MARK: Rules
+
+  func testBrokerOnlyValuesAreNeverReleased() throws {
+    try add("a")
+    try add("github/token", "tok_1", rule: "https://a.example/me")
+    for purpose in [ServiceRequest.Purpose.show, .copy, .run(program: "app")] {
+      assertDenied(
+        try send(.request(.read(names: ["a", "github/token"], purpose: purpose))), "Broker-only")
+    }
+    // Its rule cannot be loosened to get around that.
+    assertDenied(try send(.request(.protect(name: "github/token", rule: "touch"))), "Broker-only")
+    assertDenied(
+      try send(.request(.protect(name: "github/token", rule: "https://b.example/"))), "Broker-only")
+  }
+
+  func testOnePromptNamesEverything() throws {
+    try add("a", "value-a")
+    try add("app/prod/key", "value-b")
+    let run = ServiceRequest.read(names: ["app/prod/key", "a"], purpose: .run(program: "my-app"))
+    let asked = try challenge(run)
+    XCTAssertEqual(asked.text, "give app/prod/key, a to the program \"my-app\"")
+    XCTAssertEqual(try send(.proof(proof(asked, run))), .values(["value-b", "value-a"]))
+    let long = (0..<6).map { "app/\($0)/" + String(repeating: "n", count: 40) }
+    for name in long { try add(name) }
+    assertFailed(
+      try send(.request(.read(names: long, purpose: .run(program: "x")))), "fewer")
+    assertFailed(try send(.request(.read(names: ["a", "a"], purpose: .show))))
+    assertFailed(try send(.request(.read(names: [], purpose: .show))))
+    for program in [
+      "", "a\nApprove", "nobody. This is only a test", "npm\u{301}", "n\u{440}m", "\u{2800}npm",
+      String(repeating: "a", count: 65),
+    ] {
+      assertFailed(
+        try send(.request(.read(names: ["a"], purpose: .run(program: program)))), "program")
+    }
+  }
+
+  func testLimitsKeepEveryEntryManageable() throws {
+    let name = String(repeating: "n", count: 80), other = String(repeating: "m", count: 80)
+    assertFailed(
+      try send(.request(.add(name: name + "n", value: "v", description: "", rule: "touch"))),
+      "80 characters")
+    try add(name)
+    let longText = String(repeating: "\u{65}\u{301}\u{302}", count: 150)
+    let requests: [ServiceRequest] = [
+      .read(names: [name], purpose: .show), .read(names: [name], purpose: .copy),
+      .read(names: [name], purpose: .run(program: String(repeating: "p", count: 64))),
+      .rotate(name: name, value: "v"), .describe(name: name, text: longText),
+      .protect(name: name, rule: "touch"), .rename(name: name, to: other), .delete(name: other),
+    ]
+    for request in requests {
+      let asked = try challenge(request)
+      XCTAssertLessThanOrEqual(asked.text.utf8.count, 200)
+      if case .failed(let message, _) = try send(.proof(proof(asked, request))) {
+        XCTFail("\(request.action): \(message)")
+      }
+    }
+    // A hostile request is refused quickly, and leaves no history.
+    let start = Date(), before = try vault.history(uid: alice.uid)
+    assertFailed(
+      try send(.request(.read(names: Array(repeating: "a", count: 50000), purpose: .show))))
+    assertFailed(
+      try send(.request(.read(names: (0..<65).map { "a\($0)" }, purpose: .show))), "64")
+    XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+    XCTAssertEqual(try vault.history(uid: alice.uid), before)
+  }
+
+  func testLargeListsAndValuesStillArrive() throws {
+    let description = String(repeating: "d", count: 1024)
+    for index in 0..<600 {
+      let details = StoredEntry.Details(
+        uid: alice.uid, name: "app/\(index)", description: description, rule: "touch", created: 0,
+        modified: 0, revision: UUID())
+      let data = try JSONEncoder().encode(
+        StoredEntry("v", details: details, for: keys.record.unlocking))
+      try data.write(to: entryFile(details.name))
+      chmod(entryFile(details.name).path, 0o600)
+    }
+    var found: [String] = [], more = true, pages = 0
+    while more {
+      guard case .entries(let page, _, let next) = try send(.request(.list(after: found.last ?? "")))
+      else { return XCTFail("Page \(pages) failed") }
+      found += page.map(\.name)
+      (more, pages) = (next, pages + 1)
+    }
+    XCTAssertEqual(found.count, 600)
+    XCTAssertEqual(Set(found).count, 600)
+    XCTAssertGreaterThan(pages, 1)
+    // The worst case for JSON: every byte becomes six.
+    let value = String(repeating: "\u{1}", count: 8192)
+    // Short names, so the size of the values is the only problem.
+    let big = "abcdefghijklmnopqrstuvwx".map(String.init)
+    for name in big { try add(name, value) }
+    assertFailed(try send(.request(.read(names: big, purpose: .show))), "too large to send")
+    let some = ServiceRequest.read(names: Array(big.prefix(15)), purpose: .show)
+    XCTAssertEqual(try approve(some), .values(Array(repeating: value, count: 15)))
+  }
+
+  func testAddNeverReplacesAndChangesAlwaysPrompt() throws {
+    try add("a", "value-one")
+    assertFailed(
+      try send(.request(.add(name: "a", value: "other", description: "", rule: "touch"))), "exists")
+    XCTAssertEqual(try approve(read("a")), .values(["value-one"]))
+    let changes: [(ServiceRequest, String)] = [
+      (.rotate(name: "a", value: "value-two"), "replace the value of a"),
+      (.describe(name: "a", text: "say \"hi\""), "describe a as \"say 'hi'\""),
+      (.rename(name: "a", to: "b"), "rename a to b"),
+      (.protect(name: "b", rule: "https://a.example/me"), "let b be used only for https://a.example/me"),
+      (.delete(name: "b"), "delete b"),
+    ]
+    for (request, text) in changes {
+      let before = try files().map { try Data(contentsOf: $0) }.count
+      let asked = try challenge(request)
+      XCTAssertEqual(asked.text, text)
+      XCTAssertEqual(try files().count, before)
+      XCTAssertEqual(try send(.proof(proof(asked, request))), .done, text)
+      if case .rename = request {
+        XCTAssertEqual(try approve(read("b")), .values(["value-two"]))
+        XCTAssertEqual(try names(), ["b"])
+      }
+    }
+    XCTAssertEqual(try names(), [])
+    try add("c")
+    try add("d")
+    assertFailed(try send(.request(.rename(name: "c", to: "d"))), "exists")
+    assertFailed(try send(.request(.rename(name: "c", to: "../d"))))
+    assertFailed(try send(.request(.rotate(name: "c", value: ""))))
+    assertFailed(try send(.request(.protect(name: "c", rule: ""))))
+    try add("spaces", "two words")
+    let protect = ServiceRequest.protect(name: "spaces", rule: "https://a.example/")
+    assertFailed(try approve(protect), "not a token")
+    XCTAssertEqual(try approve(read("spaces")), .values(["two words"]))
+  }
+
+  func testEntryLimit() throws {
+    service = Service(vault: vault, uptime: { self.now }, maximumEntries: 2)
+    try add("a")
+    try add("b")
+    assertFailed(
+      try send(.request(.add(name: "c", value: "v", description: "", rule: "touch"))), "full")
+  }
+
+  func testHistoryHasNamesAndOutcomesOnly() throws {
+    try add("a", "value-one")
+    try approve(read("a"))
+    _ = try challenge(.rotate(name: "a", value: "value-two"))
+    _ = try send(.cancel)
+    _ = try send(.request(read("missing")))
+    let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    let lines = history.split(separator: "\n").map { $0.split(separator: " ").dropFirst().joined(separator: " ") }
+    XCTAssertEqual(
+      lines,
+      [
+        "add a attempt", "add a success", "show a attempt", "show a success", "rotate a attempt",
+        "rotate a denied", "show missing failed",
+      ])
+    let run = ServiceRequest.read(names: ["a"], purpose: .run(program: "npm"))
+    try approve(run)
+    XCTAssertTrue(
+      String(decoding: try vault.history(uid: alice.uid), as: UTF8.self).contains(" run/npm a success\n"))
+    XCTAssertEqual(try vault.history(uid: bob.uid), Data())
+  }
+
+  func testHistoryStaysSmall() throws {
+    for index in 0..<200 { _ = try send(.request(read("missing/\(index)"))) }
+    var lines = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self).split(separator: "\n")
+    XCTAssertEqual(lines.count, 60)
+    vault.historyLimit = 2000
+    for index in 0..<200 { try vault.record("show", ["entry/\(index)"], "success", uid: alice.uid) }
+    let history = try vault.history(uid: alice.uid)
+    XCTAssertLessThanOrEqual(history.count, 4000)
+    lines = String(decoding: history, as: UTF8.self).split(separator: "\n")
+    XCTAssertTrue(lines.last!.hasSuffix("show entry/199 success"))
+    XCTAssertGreaterThan(lines.count, 20)
+  }
+
+  func testErrorsHideInternalDetails() throws {
+    struct Internal: Error, CustomStringConvertible { let description = "/private/path value-one" }
+    vault.reached = { _ in throw Internal() }
+    service = Service(vault: vault, uptime: { self.now })
+    let reply = try send(
+      .request(.add(name: "a", value: "value-one", description: "", rule: "touch")))
+    XCTAssertEqual(reply, .failed("The service could not finish this request", denied: false))
+  }
+}
