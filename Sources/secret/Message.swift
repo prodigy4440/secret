@@ -11,10 +11,14 @@ enum ServiceRequest: Codable, Equatable {
     case move
     case run(program: String)
   }
+  /// Where a code goes. The setup key behind it never leaves the service.
+  enum CodePurpose: String, Codable { case show, copy, output }
   /// One page, starting after this name. Empty for the first page.
   case list(after: String)
   case add(name: String, value: String, description: String, rule: String)
   case read(names: [String], purpose: Purpose)
+  /// The current code of one authenticator entry. The time is the service's own.
+  case code(name: String, purpose: CodePurpose)
   case delete(name: String)
   case deleteDamaged(id: String)
   case rename(name: String, to: String)
@@ -96,6 +100,8 @@ enum ServiceMessage: Codable, Equatable {
   /// An earlier approval still covers this request, so only the entry's key is needed.
   case unlock(id: UUID, lock: Data, unlockingHandle: Data)
   case values([String])
+  /// `seconds` says how much longer the code is current.
+  case code(digits: String, seconds: Int)
   case history(Data, more: Bool)
   case grants([AccessRule], damaged: [String], more: Bool)
   /// Damaged grants that were kept, and changes that were already on their way.
@@ -114,6 +120,8 @@ struct IsolatedEntry: Codable, Equatable {
   let rule: String
   /// Whole milliseconds since 1970.
   let modified: Int
+
+  var kind: EntryKind { EntryKind(rule: rule) }
 }
 
 /// An entry that cannot be read. Its name is known only if that part of the file survived.

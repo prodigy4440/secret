@@ -9,7 +9,7 @@ A macOS command line tool that lets your programs and coding agents use password
 
 It needs macOS 13 or later. It is free, open source and works without an Apple Developer account.
 
-**Contents:** [Install](#install) · [Quick start](#quick-start) · [Isolated credentials](#isolated-credentials) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
+**Contents:** [Install](#install) · [Quick start](#quick-start) · [Isolated credentials](#isolated-credentials) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
 
 ## Install
 
@@ -73,7 +73,7 @@ After that, new entries go to the service. Use `--login` with `add`, `set`, `gen
 | `secret service uninstall` | Remove the service |
 | `secret move NAME... --to login` | Move entries back |
 
-**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back.
+**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back. It cannot save [authenticator codes](#authenticator-codes) yet.
 
 ### Update
 
@@ -86,9 +86,11 @@ The service accepts only the exact version you approved. Extract the new release
 3. Run `secret restore FILE`, then the same with `--apply`.
 4. Allow agent access again. It is not part of a backup.
 
+If you have [authenticator codes](#authenticator-codes), `secret backup` refuses. First set up each code again at its site, on another device or with its recovery codes. Then delete it here with `secret delete NAME --yes`.
+
 ### Remove
 
-Run `secret move NAME... --to login` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost.
+Run `secret move NAME... --to login` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost. Authenticator codes cannot be moved out, so set them up elsewhere first.
 
 ### What it protects
 
@@ -112,6 +114,25 @@ Check these claims on your own Mac by running `Integration/attack.sh --live` fro
 ### Build your own version
 
 A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/secret/Install.swift`, so that both can be installed.
+
+## Authenticator codes
+
+`secret` can work out the 6-digit codes that sites ask for when you sign in. This needs the [isolated service](#isolated-credentials), which keeps the setup key and releases only the current code.
+
+```sh
+secret otp add github/otp       # Asks for the setup key, hidden
+secret otp github/otp           # Touch ID, then the code
+secret otp github/otp --copy
+```
+
+When a site shows a QR code, choose the option to enter a key by hand, and paste that key. An `otpauth://` address works too. `secret` then prints a first code to finish the setup. If a site refuses your codes, check your Mac's clock.
+
+The setup key is never shown again. `secret rotate NAME` replaces it, and `rename`, `edit` and `delete` work as usual. Codes cannot be used with `get`, `copy`, `run` or MCP, or moved to the login Keychain.
+
+- **`secret backup` does not support codes yet**, and refuses while you have any. `secret backup FILE --login` still saves the login Keychain. Keep each site's recovery codes somewhere other than this Mac.
+- Keeping passwords and codes on one Mac is convenient, but someone who can pass Touch ID there can get both. For your most important accounts, use a separate device or a passkey.
+- A code is not tied to a site, so a false site can still ask for it. Another program can also start `secret otp` and wait, so refuse a prompt you did not expect.
+- A program that watches your terminal while you type a setup key can take it.
 
 ## Agent access through MCP
 
@@ -312,7 +333,7 @@ secret restore ~/Documents/secrets.backup
 secret restore ~/Documents/secrets.backup --apply
 ```
 
-`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
+`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included. It refuses while you have [authenticator codes](#authenticator-codes), which it cannot save yet.
 
 If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--login` to back up only the login Keychain.
 

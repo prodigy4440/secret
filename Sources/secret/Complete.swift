@@ -3,6 +3,7 @@ import Foundation
 /// Suggests the next word of a command. It reads names only and never prompts or logs.
 struct Completion {
   let names: () throws -> [String]
+  var codes: () throws -> [String] = { [] }
   let profiles: () throws -> [String]
   let grants: () throws -> [String]
 
@@ -41,6 +42,9 @@ struct Completion {
     case ("import", 2): return ["--apply"]
     case ("backup", 1): return ["--login"]
     case ("restore", 1...2): return ["--apply", "--login"].filter { !args.contains($0) }
+    case ("otp", 0): return ["add"] + ((try? Self.safe(codes())) ?? [])
+    case ("otp", 1): return args == ["add"] ? [] : ["--copy"]
+    case ("otp", 2): return args[0] == "add" ? ["--description"] : []
     case ("service", 0): return ["check", "enroll", "install", "status", "uninstall", "update"]
     case ("move", _):
       if args.last == "--to" { return ["login", "service"] }
@@ -87,8 +91,10 @@ struct Completion {
   }
 
   /// Names go into a shell command line, so skip any that could carry shell syntax.
-  private func safeNames() throws -> [String] {
-    try names().filter { name in
+  private func safeNames() throws -> [String] { try Self.safe(names()) }
+
+  private static func safe(_ names: [String]) -> [String] {
+    names.filter { name in
       name.utf8.allSatisfy { $0 < 128 } && (try? validate(name)) != nil
     }
   }

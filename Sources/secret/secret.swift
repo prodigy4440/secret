@@ -26,6 +26,9 @@ let usage = """
   secret move NAME... --to service|login Move entries in or out of the service
                                          New entries go to the service if it is installed. Add
                                          --login to add, set, generate or import to avoid that
+  secret otp add NAME [--description TEXT]
+                                         Save an authenticator setup key using hidden input
+  secret otp NAME [--copy]               Show or copy the current code. Needs the service
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
@@ -159,6 +162,10 @@ struct CLI {
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))
     case ("add", 1...2):
       try addEntry(args.dropFirst().first, store: store, places: places, login: login)
+    case ("otp", _):
+      // `places` handles this command if the service is installed.
+      guard !store.native, args.count > 1 else { throw Failure(usage) }
+      throw Places.otpNeedsService
     case ("setup", _), ("agents", _): try Agents().run(args)
     case ("run", _): try launch(Array(args.dropFirst()), store: store, places: places)
     case ("generate", 2...3):
@@ -178,6 +185,9 @@ struct CLI {
         names: {
           try source.checkBackend()
           return try Places(source, seconds: 2).allNames(warn: false)
+        },
+        codes: {
+          try Places(source, seconds: 2).entries().filter { $0.kind == .code }.map(\.name)
         },
         profiles: { try readProfiles(".secret.toml") },
         grants: {

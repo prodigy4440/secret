@@ -67,10 +67,11 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 - [x] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
 - [x] Back up and restore isolated entries, and pass the attack checks and a security review
 
-## v0.7.0 — CLI authenticator support
+## v0.7.0 — Logins and authenticator codes
 
 - [ ] Enroll TOTP credentials through hidden CLI input accepting a manual setup key or `otpauth://` URI
-- [ ] Support standalone TOTP credentials and TOTP credentials linked to a password, stored and authorized separately
+- [ ] Support standalone TOTP credentials, and logins that group a username, password and optional TOTP under one name; keep password and OTP authorization separate
+- [ ] Store both only in the isolated service, and include them in backups
 - [ ] Generate TOTP codes locally on demand without logging or caching codes or exposing the seed
 - [ ] Allow explicitly granted agents to request a current code without exposing the TOTP seed; require a separate OTP grant from password access
 - [ ] Test RFC 6238 vectors, time-step rollover, malformed enrollment data and audit-log redaction
@@ -92,7 +93,7 @@ Optional follow-up: decode a user-selected local QR image for services that prov
 ## v0.10.0 — Local browser integration
 
 - [ ] Update the isolated-service design and protocol for a browser extension bridge while keeping the extension UI narrow and local
-- [ ] Define a login bundle with an account label, username, password and optional linked TOTP; keep password and OTP authorization separate
+- [ ] Add website addresses to the logins from v0.7.0
 - [ ] Authenticate the native messaging host, supported browser and installed extension; do not trust a caller-supplied origin or extension ID by itself
 - [ ] Fill only a user-approved active tab on an exact HTTPS scheme, host and port match; require explicit aliases for other login or SSO origins
 - [ ] Recheck the active tab and origin immediately before filling, including after redirects or multi-step login navigation

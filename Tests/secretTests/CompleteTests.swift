@@ -8,6 +8,7 @@ final class CompleteTests: XCTestCase {
   func complete(_ line: String) -> [String] {
     Completion(
       names: { ["app/dev/key", "app/prod/key", "bad;name", "$(touch x)", "github/token"] },
+      codes: { ["github/otp", "bad;otp"] },
       profiles: { parseProfiles("[dev]\nA = \"app/dev/key\"\n[ci-1]\n[bad;x]\n# [note]\n") },
       grants: { [self.id] }
     ).candidates(for: line.split(separator: " ", omittingEmptySubsequences: false).map(String.init))
@@ -33,6 +34,13 @@ final class CompleteTests: XCTestCase {
       XCTAssertEqual(complete("\(command) git"), [], command)
     }
     XCTAssertEqual(complete("get github/token "), [])
+  }
+
+  func testCodes() {
+    XCTAssertEqual(complete("otp "), ["add", "github/otp"])
+    XCTAssertEqual(complete("otp github/otp "), ["--copy"])
+    XCTAssertEqual(complete("otp add "), [])
+    XCTAssertEqual(complete("otp add new "), ["--description"])
   }
 
   func testRunArguments() {

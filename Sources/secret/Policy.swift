@@ -6,6 +6,26 @@ func production(_ name: String) -> Bool {
   name.lowercased().split(separator: "/").contains { ["prod", "production"].contains($0) }
 }
 
+/// What an entry's rule makes it.
+enum EntryKind: Equatable {
+  /// The value may be released, with or without Touch ID.
+  case password
+  /// The value only goes to the address in the rule. Includes rules this version does not know.
+  case brokerOnly
+  /// An authenticator setup key. Only the codes made from it are released, and only by the service.
+  case code
+
+  static let codeRule = "otp"
+
+  init(rule: String) {
+    switch rule {
+    case "", "touch": self = .password
+    case Self.codeRule: self = .code
+    default: self = .brokerOnly
+    }
+  }
+}
+
 struct Denied: Error, CustomStringConvertible {
   let description: String
   init(_ message: String) { description = message }
@@ -112,7 +132,7 @@ extension Store {
     try validate(name)
     try audit.begin(action, name, native: native)
     let rule = creating ? "" : try policy(name)
-    if !rule.isEmpty && rule != "touch"
+    if EntryKind(rule: rule) != .password
       && !["broker", "delete", "rename", "rotate"].contains(action)
     {
       throw Denied("Broker-only entry")
@@ -131,7 +151,7 @@ extension Store {
   func rotate(_ name: String, prompt: () throws -> String) throws {
     let rule = try authorize(name, "rotate")
     let replacement = try prompt()
-    if !rule.isEmpty && rule != "touch" {
+    if EntryKind(rule: rule) != .password {
       try validateBearer(replacement)
     }
     guard try policy(name) == rule else { throw Failure("Policy changed. Retry rotation.") }
