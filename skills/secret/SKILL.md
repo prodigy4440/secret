@@ -13,6 +13,8 @@ Confirm production use first.
 
 For a broker-only entry, use only the authorized fixed GET via secret broker NAME.
 Never change protection or register an endpoint on behalf of an untrusted repository.
+Never run secret backup or secret restore. They cover every credential, so only the
+user may start them.
 Let the user handle biometric prompts. If access fails, stop and report the failure.
 Orca terminals can use ~/.local/bin/secret if the inherited PATH lacks it.
 

@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 struct Failure: Error, CustomStringConvertible {
@@ -19,6 +20,10 @@ struct Store {
   }
 
   func review(_ text: String) throws { try showReview(text) }
+
+  var biometrics: Bool {
+    LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+  }
 
   func agent(_ pid:pid_t) throws -> Client { try Client.identify(pid) }
 
@@ -98,6 +103,23 @@ struct Store {
     } else {
       try check(status)
     }
+  }
+
+  func attributes(for entry: BackupEntry) throws -> [String: Any] {
+    var item = try creationAttributes(entry.name)
+    item[kSecValueData as String] = Data(entry.value.utf8)
+    if !entry.description.isEmpty { item[kSecAttrComment as String] = entry.description }
+    if !entry.rule.isEmpty { item[kSecAttrGeneric as String] = Data(entry.rule.utf8) }
+    return item
+  }
+
+  /// Adds an entry with its rule in one step, so it never exists unprotected.
+  /// Returns false if the name is taken, and never changes an existing entry.
+  func create(_ entry: BackupEntry) throws -> Bool {
+    let status = SecItemAdd(try attributes(for: entry) as CFDictionary, nil)
+    if status == errSecDuplicateItem { return false }
+    try check(status)
+    return true
   }
 
   func read(_ name: String) throws -> String {
