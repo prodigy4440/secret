@@ -9,7 +9,7 @@ backup_test="$PWD/Integration/backup.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
-swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Outcome,Preflight,Agents,Project,Access,Action,Allow,Backup,Complete,Fields,Inbox,MCP}.swift -o "$work/secret"
+swiftc -D FIXTURE -I Sources/Prompt/include Integration/Fixture.swift Sources/secret/{secret,Extras,Policy,Broker,Outcome,Preflight,Agents,Project,Access,Action,Allow,Approval,Backup,Complete,Fields,Inbox,Keys,MCP,Message,Service,Vault}.swift -o "$work/secret"
 echo "Checking metadata and injection"
 cd "$work"
 export PATH="$work:$PATH"
