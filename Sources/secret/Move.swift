@@ -169,7 +169,10 @@ struct Move {
     }
     guard !names.isEmpty else { return }
     let entries = Dictionary(uniqueKeysWithValues: try places.entries().map { ($0.name, $0) })
-    for name in names where login.contains(name) { try check(name, equals: entries[name]!) }
+    for name in names where login.contains(name) {
+      guard entries[name]!.username == nil else { throw Places.unfinished(entries[name]!) }
+      try check(name, equals: entries[name]!)
+    }
     // One approval releases all of them, and then allows only these entries to be deleted.
     try Platform.reached(.starting)
     let values = try approve(names) { try places.read(names, .move) }

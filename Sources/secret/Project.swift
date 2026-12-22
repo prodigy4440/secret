@@ -78,7 +78,7 @@ func hiddenValue(_ label: String = "Enter secret: ", oneLine: Bool = false, opti
 }
 
 /// Whether text is already waiting after Return, as with a paste. Blank lines do not count.
-private func moreTextFollows() -> Bool {
+func moreTextFollows() -> Bool {
   var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
   var byte: UInt8 = 0
   while poll(&input, 1, 100) > 0, read(STDIN_FILENO, &byte, 1) == 1 {

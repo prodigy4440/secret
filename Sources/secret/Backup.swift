@@ -244,6 +244,7 @@ extension Places {
     if let named = isolated.first(where: { $0.username != nil }) {
       throw Failure(
         "Nothing was saved. This version cannot back up usernames, such as the one of \(named.name). "
+          + Login.removing(named.name) + ". "
           + "Add --keychain to back up only the login Keychain")
     }
     guard !names.isEmpty || !isolated.isEmpty else { throw Failure("No credentials to back up") }

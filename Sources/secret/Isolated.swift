@@ -142,16 +142,21 @@ final class Places {
       return false
     }
     try checkDamage(name)
-    guard try entry(name) != nil else {
+    guard let entry = try entry(name) else {
       if changing { Unfinished.remove(name) }
       return false
     }
-    guard !inLogin else {
-      throw Failure(
-        "\(name) is in both places after an unfinished move. Compare them with secret info \(name). "
-          + "Then finish with secret move \(name) --to service, or --to keychain")
-    }
+    guard !inLogin else { throw Self.unfinished(entry) }
     return true
+  }
+
+  static func unfinished(_ entry: IsolatedEntry) -> Failure {
+    let name = entry.name
+    // Only the isolated copy can have a username.
+    return Failure(
+      "\(name) is in both places after an unfinished move. Compare them with secret info \(name). "
+        + "Then finish with secret move \(name) --to service"
+        + (entry.username == nil ? ", or --to keychain" : ""))
   }
 
   func checkDamage(_ name: String) throws {
@@ -507,7 +512,8 @@ final class Places {
     var args = input
     switch (args[0], args.last) {
     case ("add", "--keychain"), ("set", "--keychain"), ("generate", "--keychain"), ("import", "--keychain"):
-      args[args.count - 1] = "--login"
+      // As a description, it is text.
+      if args[args.count - 2] != "--description" { args[args.count - 1] = "--login" }
     case ("backup", _), ("restore", _):
       for index in args.indices.dropFirst(2) where args[index] == "--keychain" { args[index] = "--login" }
     case ("move", "keychain"), ("delete", "keychain"):

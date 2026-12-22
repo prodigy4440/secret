@@ -198,6 +198,9 @@ final class ServiceLoginTests: ServiceTestCase {
     }
     // A password under that name is not part of the login, and stays.
     try add("without/otp")
+    assertFailed(try send(.request(.deleteLogin(name: "without", code: true))), "added or removed")
+    assertFailed(
+      try send(.request(.renameLogin(from: "without", to: "new", code: true))), "added or removed")
     XCTAssertEqual(try approve(.renameLogin(from: "without", to: "new", code: false)), .done)
     XCTAssertEqual(try names(), ["new/password", "with/otp", "with/password", "without/otp"])
   }
@@ -267,7 +270,8 @@ final class ServiceLoginTests: ServiceTestCase {
       var left = stop
       vault.reached = { _ in
         left -= 1
-        if left == 0 { throw Crash() }
+        // Nothing more reaches the disk, as after a real crash.
+        if left <= 0 { throw Crash() }
       }
       service = Service(vault: vault, uptime: { self.now })
       let reply = try approve(.renameLogin(from: "site", to: "new", code: true))
@@ -286,8 +290,32 @@ final class ServiceLoginTests: ServiceTestCase {
       now += 100
       if left > 0 { break }
     }
-    // Two files saved, in two steps each, and two removed.
-    XCTAssertEqual(crashes, 6)
+    // Two files saved and two removed, in two steps each.
+    XCTAssertEqual(crashes, 8)
+  }
+
+  /// Such as a full disk, when the service itself keeps running.
+  func testFailedRenameIsUndoneOrExplained() throws {
+    struct Problem: Error {}
+    try addLogin("site")
+    let rename = ServiceRequest.renameLogin(from: "site", to: "new", code: true)
+    for (step, number) in [(Vault.Step.written, 1), (.placed, 1), (.written, 2), (.placed, 2)] {
+      var count = 0
+      vault.reached = {
+        count += $0 == step ? 1 : 0
+        if $0 == step && count == number { throw Problem() }
+      }
+      service = Service(vault: vault, uptime: { self.now })
+      assertFailed(try approve(rename))
+      XCTAssertEqual(try names(), ["site/otp", "site/password"], "\(step) \(number)")
+    }
+    vault.reached = { if $0 == .deleting { throw Problem() } }
+    service = Service(vault: vault, uptime: { self.now })
+    assertFailed(try approve(rename), "secret login delete site --yes")
+    try restart()
+    XCTAssertEqual(try names(), ["new/otp", "new/password", "site/otp", "site/password"])
+    XCTAssertEqual(try approve(.deleteLogin(name: "site", code: true)), .done)
+    XCTAssertEqual(try approve(read("new/password")), .values(["value-site"]))
   }
 
   func testStoppedDeleteCanBeRunAgain() throws {
@@ -295,7 +323,7 @@ final class ServiceLoginTests: ServiceTestCase {
     try addLogin("site")
     vault.reached = { if $0 == .deleted { throw Crash() } }
     service = Service(vault: vault, uptime: { self.now })
-    assertFailed(try approve(.deleteLogin(name: "site", code: true)))
+    assertFailed(try approve(.deleteLogin(name: "site", code: true)), "Run the command again")
     try restart()
     XCTAssertEqual(try names(), ["site/password"])
     XCTAssertEqual(try approve(.deleteLogin(name: "site", code: false)), .done)

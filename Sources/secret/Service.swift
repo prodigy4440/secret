@@ -622,17 +622,37 @@ final class Service: @unchecked Sendable {
     case .deleteLogin:
       try checkLogin(waiting.request, entries: waiting.entries, uid: uid)
       // The code goes first. If this stops halfway, a login is left that can be deleted again.
-      for entry in waiting.entries.reversed() { try remove(id: Vault.id(entry.details.name), uid: uid) }
-    case .renameLogin(_, let to, _):
+      do {
+        for entry in waiting.entries.reversed() { try remove(id: Vault.id(entry.details.name), uid: uid) }
+      } catch {
+        throw Failure("The login may be only partly deleted. Run the command again")
+      }
+    case .renameLogin(let from, let to, _):
       try checkLogin(waiting.request, entries: waiting.entries, uid: uid)
       let old = waiting.entries.map(\.details.name)
       let new = [Login(name: to).password, Login(name: to).code]
       let warnings = try zip(old, new).map { try vault.carryUnresolved(from: $0, to: $1, uid: uid) }
       // Everything is saved under the new name before anything is removed.
-      for (index, value) in values.enumerated() {
-        try save(value, of: index, replacing: false) { $0.name = new[index] }
+      do {
+        for (index, value) in values.enumerated() {
+          try save(value, of: index, replacing: false) { $0.name = new[index] }
+        }
+      } catch {
+        // `checkLogin` found neither name, so whatever is there now was saved a moment ago.
+        for name in new where vault.contains(name, uid: uid) {
+          do { try vault.delete(id: Vault.id(name), uid: uid) } catch {
+            throw Failure("Nothing was renamed, but a copy called \(name) was left. Delete it")
+          }
+        }
+        throw error
       }
-      for name in old.reversed() { try remove(id: Vault.id(name), uid: uid) }
+      do {
+        for name in old.reversed() { try remove(id: Vault.id(name), uid: uid) }
+      } catch {
+        throw Failure(
+          "The login was copied to \(to), but the old one was not completely removed. "
+            + "Run secret login delete \(from) --yes")
+      }
       for warning in warnings { try? vault.forget(warning, uid: uid) }
     case .rename(let name, let to):
       // Save the new name before removing the old one. A crash can leave both, never neither.

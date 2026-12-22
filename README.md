@@ -86,7 +86,7 @@ The service accepts only the exact version you approved. Extract the new release
 3. Run `secret restore FILE`, then the same with `--apply`.
 4. Allow agent access again. It is not part of a backup.
 
-If you have [authenticator codes](#authenticator-codes), `secret backup` refuses. First set up each code again at its site, on another device or with its recovery codes. Then delete it here with `secret delete NAME --yes`. It also refuses while a [login](#logins) has a username. Write the usernames down, then remove each one with `secret login edit NAME --username ""`.
+If you have [authenticator codes](#authenticator-codes), `secret backup` refuses. First set up each code again at its site, on another device or with its recovery codes. Then delete it here with `secret delete NAME --yes`. It also refuses while a [login](#logins) has a username. Write the usernames down, then remove each one with `secret login edit NAME --username ""`. The error names the entry, and says what to do if it no longer ends in `/password`.
 
 ### Remove
 

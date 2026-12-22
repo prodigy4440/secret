@@ -122,18 +122,25 @@ extension Places {
       print("Login", name)
       print("Username", username ?? "none")
       print("Password", login.password)
-      print("Code", hasCode ? login.code : "none. Add one with secret otp add \(login.code)")
+      print("Code", try hasCode ? login.code : "none. " + codeHint(login))
     case (let name?, 2) where args[1] == "--password":
       let login = try login(name).login
       try copyValue(read([login.password], .copy)[login.password]!)
     case (let name?, 2) where args[1] == "--otp":
       let (login, _, hasCode) = try login(name)
       guard hasCode else {
-        throw Failure("\(name) has no code. Add one with secret otp add \(login.code)")
+        throw try Failure("\(name) has no code. " + codeHint(login))
       }
       try otp([login.code, "--copy"])
     default: throw Failure(usage)
     }
+  }
+
+  private func codeHint(_ login: Login) throws -> String {
+    if try contains(login.code) {
+      return "\(login.code) is not an authenticator code. To add one, rename or delete that entry first"
+    }
+    return "Add one with secret otp add \(login.code)"
   }
 
   private func addLogin(_ name: String, generate: Bool) throws {
@@ -145,6 +152,12 @@ extension Places {
     print("Username (optional, visible without Touch ID): ", terminator: "")
     fflush(stdout)
     guard let username = readLine() else { throw Failure("Cancelled") }
+    guard !moreTextFollows() else {
+      tcflush(STDIN_FILENO, TCIFLUSH)
+      throw Failure(
+        "That was more than one line, so nothing was saved. If you pasted a password, it is now "
+          + "visible on the screen, so clear it")
+    }
     try Service.check(username: username)
     let value = generate ? try password(length: 32) : try hiddenValue("Password: ", oneLine: true)
     try BackupEntry(name: login.password, value: value, description: "", rule: "touch").check()

@@ -787,6 +787,9 @@ def adding_logins_carefully():
                        ("list", "is a command"), ("n" * 72, "71"), ("a b", "slash-separated")):
         out = run("login", "add", name, ok=False)
         assert hint in out and USER not in out, out
+    # A paste would show the password, and use only its first line.
+    out = run("login", "add", "bad", steps=[(USER, "me\nvisible\n" + SEED + "\n")], ok=False)
+    assert "more than one line" in out and "visible on the screen" in out and PASSWORD not in out, out
     # Everything is checked before anything is saved.
     out = add_login("bad", key="not a key", ok=False)
     assert "not a key" not in out and "bad" not in run("list")
@@ -816,6 +819,12 @@ def logins_that_are_not():
     for args in (["rename", "site", "here"], ["rename", "site", "code"], ["rename", "site", "add"],
                  ["rename", "site", "n" * 72], ["delete", "site"], ["edit", "site"], ["rename", "site"], []):
         assert "Service prompt" not in run("login", *args, ok=False)
+    # A password called NAME/otp is not the login's code.
+    add_login("odd", key="")
+    run("generate", "odd/otp")
+    for args in (["odd"], ["odd", "--otp"]):
+        out = run("login", *args, ok=args == ["odd"])
+        assert "secret otp add" not in out and "odd/otp is not an authenticator code" in out, out
     # Without the service, or while it does not answer, nothing is saved elsewhere.
     before = login()
     for args in (["add", "x"], ["list"], ["site"], ["site", "--password"], ["delete", "site", "--yes"]):
@@ -837,7 +846,17 @@ def usernames_are_not_lost():
     assert "usernames" in out and "passphrase: " not in out and "--keychain" in out and not file.exists()
     run("rename", "site/password", "loose")
     assert "ends in /password" in run("move", "loose", "--to", "keychain", ok=False)
+    assert "ends in /password" in run("backup", str(file), ok=False)
     run("rename", "loose", "site/password")
+    # Only one of two copies has the username, so only one way to finish is right.
+    entries = json.loads(store.read_text())
+    put(l=("v", "", ""), site__password=("pass-w", "", "touch"))
+    for args in (["move", "site/password", "--to", "keychain"], ["login", "site"], ["get", "site/password"]):
+        out = run(*args, ok=False)
+        assert "--to service" in out and "--to keychain" not in out and "login edit" not in out, out
+    run("move", "site/password", "--to", "service", steps=YES)
+    assert "Username me@example.com" in run("info", "site/password")
+    assert set(login()) == set(entries)
     run("rotate", "site/password", steps=[(HIDDEN, "second\n")])
     assert "Username me@example.com" in run("info", "site/password")
     run("login", "edit", "site", "--username", "")
@@ -865,6 +884,8 @@ def both_names_for_the_keychain():
         run("restore", str(file), "--apply", option, steps=words[:1])
         assert set(login()) == {"b", "c/K", "d"}
         file.unlink()
+    run("set", "text", "--description", "--keychain", steps=[(HIDDEN, "v\n")])
+    assert "Description --keychain" in run("info", "text") and "isolated service" in run("info", "text")
     for args in (["generate", "x", "--login", "--keychain"], ["restore", "f", "--login", "--keychain"]):
         run(*args, ok=False)
 
