@@ -66,6 +66,27 @@ Descriptions, names and broker URLs are visible metadata. Keep credentials out o
 
 Import accepts single-line KEY=value entries, optional export, simple matching quotes and whole-line comments. No shell expansion, escape processing or inline comments. Preview prints names only. Apply refuses existing names and leaves the input file untouched. A failure during writes may leave a partial import.
 
+### Back up and restore
+
+```sh
+secret backup ~/Documents/secrets.backup
+secret restore ~/Documents/secrets.backup
+secret restore ~/Documents/secrets.backup --apply
+```
+
+`backup` saves every login Keychain entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It asks for a passphrase of at least 12 characters twice, then for Touch ID. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
+
+macOS may ask for permission once per entry, mainly after you update secret, because each release has a new ad hoc signature.
+
+`restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for Touch ID and adds only the missing entries. It never changes an existing one, so you can run it again after an interruption. On a Mac without working Touch ID the passphrase is enough, but entries that need Touch ID cannot be used there. Restore lists them and asks you to type `yes` first.
+
+- **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
+- The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.
+- Only approve a Touch ID prompt that starts with "Export all" if you started the backup yourself. A program that controls your terminal could choose its own passphrase.
+- The file is AES-256-GCM encrypted. Its key comes from PBKDF2-HMAC-SHA256 with 600,000 rounds and a random salt.
+
+### Shell completion
+
 For zsh, run `autoload -Uz compinit && compinit` if needed, then `eval "$(secret completions zsh)"`. Bash uses `eval "$(secret completions bash)"`. Fish uses `secret completions fish | source`. Completion covers commands, options, credential names, `.secret.toml` profiles, agents and grant IDs. It reads names only, never prompts and is not logged.
 
 ## Access controls and broker
@@ -99,7 +120,7 @@ In a provisioned build, use `secret --native add app/dev/token` and `secret --na
 
 ### Audit history
 
-`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed, rejected, unknown or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
+`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed, rejected, unknown, skipped or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
 
 ## Agents and checks
 

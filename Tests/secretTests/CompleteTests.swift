@@ -72,6 +72,10 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("agents install o"), ["omp"])
     XCTAssertEqual(complete("import f.env app/dev "), ["--apply"])
     XCTAssertEqual(complete("import "), [])
+    XCTAssertEqual(complete("ba"), ["backup"])
+    XCTAssertEqual(complete("backup "), [])
+    XCTAssertEqual(complete("restore "), [])
+    XCTAssertEqual(complete("restore f "), ["--apply"])
   }
 
   func testErrorsGiveNothing() {

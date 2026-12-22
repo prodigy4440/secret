@@ -36,7 +36,7 @@ struct Completion {
     case ("completions", 0): return ["bash", "fish", "zsh"]
     case ("history", 0): return ["--agent"]
     case ("history", 1): return agents
-    case ("import", 2): return ["--apply"]
+    case ("import", 2), ("restore", 1): return ["--apply"]
     case ("validate", 0): return try profiles()
     case ("doctor", 0), ("version", 0): return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):
@@ -118,7 +118,7 @@ func completions(_ shell: String) throws -> String {
         found=(${(f)"$(command secret __complete "${(@)words[2, CURRENT - 1]}" "$PREFIX" 2>/dev/null)"})
         if (( $#found )); then
           compadd -- "${found[@]}"
-        elif [[ $words[CURRENT-1] == (import|--action) ]]; then
+        elif [[ $words[CURRENT-1] == (import|backup|restore|--action) ]]; then
           _files
         fi
       }
@@ -171,7 +171,7 @@ func completions(_ shell: String) throws -> String {
         set -l found (command secret __complete $typed "$current" 2>/dev/null)
         if set -q found[1]
           printf '%s\n' $found
-        else if set -q typed[1]; and contains -- $typed[-1] import --action
+        else if set -q typed[1]; and contains -- $typed[-1] import backup restore --action
           __fish_complete_path "$current"
         end
       end

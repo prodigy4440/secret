@@ -47,6 +47,7 @@ CASES = [
     ("secret access allow cod\tfixture/b\t--fe\t", ["secret", "access", "allow", "codex", "fixture/broker", "--fetch"]),
     ("secret access allow codex fixture/broker --action tabfolder/on\t",
      ["secret", "access", "allow", "codex", "fixture/broker", "--action", "tabfolder/only-file.json"]),
+    ("secret restore tabfolder/on\t--ap\t", ["secret", "restore", "tabfolder/only-file.json", "--apply"]),
     ("secret run --env A=fixture/dev -- cat tabfolder/on\t",
      ["secret", "run", "--env", "A=fixture/dev", "--", "cat", "tabfolder/only-file.json"]),
 ]

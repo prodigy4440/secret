@@ -23,6 +23,8 @@ let usage = """
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
+  secret backup FILE                     Encrypt every login Keychain entry to a new file
+  secret restore FILE [--apply]          Preview by default, never overwrite
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
@@ -224,8 +226,11 @@ struct CLI {
         try store.save(key, value, replace: false)
         store.audit.finish("success")
       }
+    case ("backup", 2): try store.backup(to: name)
+    case ("restore", 2): try store.restore(from: name, apply: false)
+    case ("restore", 3) where args.last == "--apply": try store.restore(from: name, apply: true)
     case ("rotate", 2):
-      try store.rotate(name, prompt: hiddenValue)
+      try store.rotate(name) { try hiddenValue() }
       print("Updated \(name)")
     case ("set", 2), ("set", 4):
       guard args.count == 2 || args[2] == "--description" else { throw Failure(usage) }

@@ -21,7 +21,9 @@ func initProject(_ options: [String], at file: URL) throws {
   print("Created .secret.toml for \(profile)")
 }
 
-func hiddenValue() throws -> String {
+func hiddenValue(_ label: String = "Enter secret: ") throws -> String {
+  // Only the main thread receives Ctrl-C, so read there to let it interrupt the prompt.
+  if !Thread.isMainThread { return try DispatchQueue.main.sync { try hiddenValue(label) } }
   var buffer = [CChar](repeating: 0, count: 8194)
   let size = buffer.count
   defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress!, size, 0, size) } }
@@ -31,7 +33,7 @@ func hiddenValue() throws -> String {
   let tty = open("/dev/tty", O_RDWR | O_CLOEXEC)
   if tty >= 0 {
     close(tty)
-    guard readpassphrase("Enter secret: ", &buffer, size, RPP_REQUIRE_TTY) != nil else {
+    guard readpassphrase(label, &buffer, size, RPP_REQUIRE_TTY) != nil else {
       throw Failure("Cannot read hidden input")
     }
   } else {
@@ -40,7 +42,7 @@ func hiddenValue() throws -> String {
       tcsetattr(STDIN_FILENO, TCSAFLUSH, &original)
       FileHandle.standardError.write(Data([10]))
     }
-    FileHandle.standardError.write(Data("Enter secret: ".utf8))
+    FileHandle.standardError.write(Data(label.utf8))
     var count = 0
     var byte: UInt8 = 0
     while true {

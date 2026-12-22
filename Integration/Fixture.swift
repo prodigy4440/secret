@@ -68,6 +68,8 @@ struct Store {
       }
       return
     }
+    if Self.setting["FIXTURE_DENY"] != nil { throw Denied("Refused") }
+    if reason.hasPrefix("Export all ") || reason.hasPrefix("Restore ") { return }
     if let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) {
       Thread.sleep(forTimeInterval: delay)
     }
@@ -79,13 +81,47 @@ struct Store {
     }
     FileHandle.standardError.write(Data("Fixture confirmation requested\n".utf8))
   }
+  /// A store in a JSON file, for backup and restore tests.
+  private static let setting = ProcessInfo.processInfo.environment
+  private var stored: [String: [String: String]]? {
+    get throws {
+      guard let path = Self.setting["FIXTURE_STORE"] else { return nil }
+      return try JSONDecoder().decode(
+        [String: [String: String]].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    }
+  }
+  var biometrics: Bool { Self.setting["FIXTURE_NO_TOUCH"] == nil }
+  func create(_ entry: BackupEntry) throws -> Bool {
+    guard var entries = try stored else { throw Failure("Expected a file store") }
+    if Self.setting["FIXTURE_FAIL_CREATE"] == entry.name { throw Failure("Simulated failure") }
+    if Self.setting["FIXTURE_DENY_CREATE"] == entry.name { throw Denied("Simulated refusal") }
+    let appears = Self.setting["FIXTURE_APPEARS"] == entry.name
+    guard entries[entry.name] == nil else { return false }
+    entries[entry.name] = [
+      "value": appears ? "appeared" : entry.value, "description": entry.description,
+      "rule": entry.rule,
+    ]
+    try JSONEncoder().encode(entries).write(
+      to: URL(fileURLWithPath: Self.setting["FIXTURE_STORE"]!))
+    return !appears
+  }
   func checkBackend() throws { if native { throw Failure("Native unavailable in fixture") } }
   func names() throws -> [String] {
+    if let stored = try stored { return stored.keys.sorted() }
     let entries = ["fixture/dev", "fixture/broker"]
     return ProcessInfo.processInfo.environment["FIXTURE_MISSING_DEV"] == "1"
       ? entries.filter { $0 != "fixture/dev" } : entries
   }
   func attributes(_ name: String) throws -> [String: Any] {
+    if let stored = try stored {
+      guard let entry = stored[name] else { throw Failure("Unknown fixture") }
+      return [
+        kSecAttrGeneric as String: Data(entry["rule"]!.utf8),
+        kSecAttrComment as String: entry["description"]!,
+        kSecAttrModificationDate as String: Date(
+          timeIntervalSince1970: entry["modified"] == nil ? 0 : 1),
+      ]
+    }
     if ["fixture/locked", "fixture/cancel", "fixture/prod/key"].contains(name) {
       return [kSecAttrGeneric as String: Data("touch".utf8)]
     }
@@ -99,6 +135,21 @@ struct Store {
     return [:]
   }
   func read(_ name: String) throws -> String {
+    if let stored = try stored {
+      if Self.setting["FIXTURE_DENY"] != nil { fatalError("Read before approval") }
+      if Self.setting["FIXTURE_FAIL_READ"] == name { throw Denied("Simulated refusal") }
+      // Another program changes the store while the backup is reading it.
+      var changed = stored
+      if Self.setting["FIXTURE_ROTATES"] == name { changed[name]?["modified"] = "yes" }
+      if let added = Self.setting["FIXTURE_ADDS"] {
+        changed[added] = ["value": "later", "description": "", "rule": ""]
+      }
+      if changed != stored {
+        try JSONEncoder().encode(changed).write(
+          to: URL(fileURLWithPath: Self.setting["FIXTURE_STORE"]!))
+      }
+      return stored[name]?["value"] ?? ""
+    }
     guard name == "fixture/dev" else { fatalError("Unauthorized read") }
     return "fixture-value"
   }
