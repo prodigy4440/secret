@@ -153,7 +153,7 @@ The setup key is never shown again. `secret rotate NAME` replaces it, and `renam
 - `secret backup` includes your setup keys. That is the only way they can leave the service. Still keep each site's recovery codes somewhere other than this Mac.
 - Keeping passwords and codes on one Mac is convenient, but someone who can pass Touch ID there can get both. For your most important accounts, use a separate device or a passkey.
 - A code is not tied to a site, so a false site can still ask for it. Another program can also start `secret otp` and wait, so refuse a prompt you did not expect.
-- A program that watches your terminal while you type a setup key can take it.
+- A program that watches while you type a setup key, or while a backup or restore runs, can take it.
 
 ## Agent access through MCP
 
@@ -366,7 +366,7 @@ macOS may ask for permission once per entry, mainly after you update secret, bec
 
 Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--keychain` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials. Versions before v0.7.0 cannot read one that contains usernames or codes.
 
-Codes and usernames are kept only in the service. With `--keychain`, `restore` skips the codes and puts passwords back without their usernames. The preview marks both.
+Codes and usernames are kept only in the service. With `--keychain`, `restore` skips the codes and puts passwords back without their usernames. The preview marks both. If you later move such a password to the service, `restore` shows the username that is still in the file.
 
 - **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
 - The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.

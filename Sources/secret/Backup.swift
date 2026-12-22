@@ -31,7 +31,11 @@ struct BackupEntry: Equatable {
     switch EntryKind(rule: rule) {
     case .password: return
     case .code:
-      guard isolated else { throw Failure("Authenticator codes are kept only in the isolated service") }
+      guard isolated else {
+        throw Failure(
+          "Authenticator codes are kept only in the isolated service. Set this one up again at its site, "
+            + "then remove this copy with secret delete \(name) --yes")
+      }
       _ = try OTP(stored: value)
       return
     case .brokerOnly: _ = try endpoint(rule)
@@ -308,8 +312,8 @@ extension Places {
     let codes = isolated.filter { $0.kind == .code }.count
     if codes > 0 {
       print(
-        "It holds passwords and \(codes) authenticator setup key\(codes == 1 ? "" : "s") together, so "
-          + "anyone with the file and its passphrase could sign in as you.")
+        "It includes \(codes) authenticator setup key\(codes == 1 ? "" : "s"). Anyone with the file and its "
+          + "passphrase can make your sign-in codes.")
     }
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
@@ -356,43 +360,37 @@ extension Places {
     let existing = Set(try store.names()).union(isolated)
     var new: [BackupEntry] = []
     var kept: [String] = []
-    var skipped = 0
-    var codes = 0
+    var skipped: [BackupEntry] = []
+    var missingUsername = false
     for entry in entries {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       if existing.contains(entry.name) {
-        print("exists  \(entry.name)")
+        // Usernames are not secret. This one would otherwise stay lost without a word.
+        if let username = entry.username, lacksUsername(entry.name) {
+          print("exists  \(entry.name) (username in the file: \"\(username)\")")
+          missingUsername = true
+        } else {
+          print("exists  \(entry.name)")
+        }
         kept.append(entry.name)
       } else if (try? isDamaged(entry.name)) == true {
         print(
           "damaged \(entry.name). To restore it, first run "
             + "secret delete damaged:\(Vault.id(entry.name)) --yes")
         kept.append(entry.name)
-      } else if entry.isCode && toLogin {
+      } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
-        codes += 1
-      } else if entry.isolated && !toLogin && !isInstalled {
-        print("skipped \(entry.name)\(entry.protection())")
-        skipped += 1
+        skipped.append(entry)
       } else {
         print("new     \(entry.name)\(entry.protection(toLogin: toLogin))")
         new.append(entry)
       }
     }
-    let skippedParts = entries.contains { $0.isCode || $0.username != nil }
-    if skipped > 0 {
+    explain(skipped, toLogin: toLogin)
+    if missingUsername {
       print(
-        """
-        \(skipped) isolated credential\(skipped == 1 ? " needs" : "s need") the service. Run \
-        secret service install, then restore again. On a Mac that cannot use it, add --keychain to \
-        keep them in the login Keychain, where other programs can ask for them.\
-        \(skippedParts ? " Codes and usernames cannot be kept there." : "")
-        """)
-    }
-    if codes > 0 {
-      print(
-        "\(codes) authenticator code\(codes == 1 ? " needs" : "s need") the service, so restore "
-          + "\(codes == 1 ? "it" : "them") without --keychain.")
+        "To add a username again, run secret login edit NAME --username TEXT. A password in the login "
+          + "Keychain needs secret move NAME/password --to service first.")
     }
     guard apply else { return print("Preview only. Add --apply to restore new entries.") }
     for name in kept { try store.audit.begin("restore", name, native: false) }
@@ -431,6 +429,32 @@ extension Places {
       }
     }
     print("Restored \(restored) of \(new.count) credentials")
+  }
+
+  private func lacksUsername(_ name: String) -> Bool {
+    if (try? store.names().contains(name)) == true { return true }
+    guard let live = try? entry(name) else { return false }
+    return live.kind == .password && live.username == nil
+  }
+
+  private func explain(_ skipped: [BackupEntry], toLogin: Bool) {
+    guard !skipped.isEmpty else { return }
+    let count = skipped.count
+    let what =
+      skipped.allSatisfy(\.isCode)
+      ? "authenticator code\(count == 1 ? "" : "s")" : "isolated credential\(count == 1 ? "" : "s")"
+    var text = "\(count) \(what) need\(count == 1 ? "s" : "") the service. "
+    text += isInstalled ? "Restore" : "Run secret service install, then restore"
+    text += toLogin ? " again without --keychain." : " again."
+    if !toLogin, !skipped.allSatisfy(\.isCode) {
+      text +=
+        " On a Mac that cannot use it, add --keychain to keep them in the login Keychain, where other "
+        + "programs can ask for them."
+      if skipped.contains(where: { $0.isCode || $0.username != nil }) {
+        text += " Codes and usernames cannot be kept there."
+      }
+    }
+    print(text)
   }
 
   private func addChecked(_ entry: BackupEntry) throws {
