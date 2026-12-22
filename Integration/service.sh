@@ -1,0 +1,202 @@
+#!/bin/bash
+# Installs, updates and removes the real service with a test build. Changes the whole Mac, so it
+# only runs on CI's disposable ones. Usage: service.sh RELEASE_BINARY
+set -euo pipefail
+# A self-hosted runner could be somebody's own Mac.
+if [[ ${CI:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+  echo "This changes system folders and accounts. It only runs on GitHub's disposable Macs."
+  exit 1
+fi
+cd "$(dirname "$0")/.."
+release=$1
+work=$(mktemp -d)
+folder="/Library/Application Support/Secret"
+data=/private/var/db/local.secret
+launch=/Library/LaunchDaemons/local.secret.service.plist
+link="$HOME/.local/bin/secret"
+plan=/private/tmp/secret-fixture-software-keys
+failed=0
+ok() { echo "ok      $1"; }
+bad() { echo "FAILED  $1"; [[ -f $work/output ]] && sed 's/^/        /' "$work/output"; failed=1; }
+check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+refuse() { local name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
+service() { # program, typed answer, command
+  printf '%s\n' "$2" | "$1" service "$3" > "$work/output" 2>&1
+}
+quiet() { ! grep -qE "DS Error|Could not find service|Bad request" "$work/output"; }
+says() { grep -qF "$1" "$work/output"; }
+absent() {
+  ! sudo test -e "$folder" && ! sudo test -e "$data" && ! test -e "$launch" &&
+    ! dscl . -read /Users/_secret && ! dscl . -read /Groups/_secret &&
+    ! sudo launchctl print system/local.secret.service
+}
+leftovers() { # update files that should be gone
+  local path
+  for path in "$folder/bin/secret" "$folder/approved.json" "$launch"; do
+    for end in new old; do if sudo test -e "$path.$end"; then return 0; fi; done
+  done
+  return 1
+}
+answers() { [[ "$("$link" service health)" = "$1 "* ]]; }
+content() { sudo find "$data/users" -type f -not -name history.log -exec shasum {} + | sort; }
+
+echo "Building test versions"
+variant() { # name, file to change, sed expression
+  mkdir -p "$work/$1.src"
+  cp -R Sources Integration "$work/$1.src/"
+  sed -i '' "$3" "$work/$1.src/Sources/secret/$2"
+  if diff -rq Sources "$work/$1.src/Sources" >/dev/null; then echo "No change for $1"; return 1; fi
+  Integration/build.sh "$work/$1" "$work/$1.src"
+}
+jobs=()
+Integration/build.sh "$work/secret" & jobs+=($!)
+variant newer Preflight.swift 's/^let version = .*/let version = "99.0.0"/' & jobs+=($!)
+for job in "${jobs[@]}"; do wait "$job"; done
+jobs=()
+# Starts, but never answers.
+variant broken ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
+# Looks for its data in another place.
+variant blind Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
+# Claims to be approved, so only the service itself can refuse it.
+variant liar Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
+for job in "${jobs[@]}"; do wait "$job"; done
+secret="$work/secret"
+
+echo "Checking the release build"
+refuse "release has no software keys" grep -qa secret-fixture-software-keys "$release"
+check "control: the test build has them" grep -qa secret-fixture-software-keys "$secret"
+if service "$release" yes install; then bad "release refuses this Mac"
+elif says "System Integrity Protection is off" || says "Touch ID is not available"; then ok "release refuses this Mac"
+else bad "release refuses this Mac"; fi
+check "nothing was changed" absent
+
+echo "Checking refused installs"
+if service "$secret" no install; then bad "needs confirmation"; else ok "needs confirmation"; fi
+check "nothing was changed" absent
+for path in "/Library/Application Support" /Library/LaunchDaemons; do
+  mode=$(stat -f %Lp "$path")
+  sudo chmod o+w "$path"
+  if ! service "$secret" yes install && says "Other programs could change"; then ok "unsafe $path"; else bad "unsafe $path"; fi
+  sudo chmod "$mode" "$path"
+  check "nothing was changed" absent
+done
+sudo dscl . -create /Users/_secret
+if ! service "$secret" yes install && says "already has an account"; then ok "existing account without an ID"; else bad "existing account without an ID"; fi
+sudo dscl . -create /Users/_secret UniqueID 380
+if ! service "$secret" yes install && says "already has an account"; then ok "existing account"; else bad "existing account"; fi
+check "existing account kept" dscl . -read /Users/_secret UniqueID
+sudo dscl . -delete /Users/_secret
+check "nothing else was changed" absent
+
+echo "Checking that every stage is undone"
+for stage in folder program record account data keys launchFile started healthy; do
+  printf 'fail %s' $stage > "$plan-stage"
+  if ! service "$secret" yes install && says "Stopped at $stage" && absent >/dev/null 2>&1; then ok "failed at $stage"
+  else bad "failed at $stage"; fi
+done
+rm -f "$plan-stage"
+touch "$plan-cancel"
+if ! service "$secret" yes install && says "not installed" && absent >/dev/null 2>&1; then ok "cancelled Touch ID"; else bad "cancelled Touch ID"; fi
+rm "$plan-cancel"
+refuse "command not linked after a failed install" test -L "$link"
+printf 'wait started' > "$plan-stage"
+(printf 'yes\n'; sleep 30) | "$secret" service install > "$work/output" 2>&1 &
+half=$!
+for _ in $(seq 100); do [[ -e $launch ]] && break; sleep 0.2; done
+check "control: install was under way" test -e "$launch"
+kill -9 "$half"
+rm "$plan-stage"
+for _ in $(seq 60); do absent >/dev/null 2>&1 && break; sleep 0.5; done
+check "undone when the user's half dies" absent
+for stage in program account keys started; do
+  printf 'kill %s' $stage > "$plan-stage"
+  service "$secret" yes install || true
+  rm "$plan-stage"
+  refuse "control: a crash at $stage leaves files" absent
+  if ! service "$secret" yes install; then ok "no install over a crashed one"; else bad "no install over a crashed one"; fi
+  service "$secret" uninstall uninstall || true
+  check "uninstall cleans up after it" absent
+done
+rm -f "$link"
+
+echo "Checking an install"
+if service "$secret" yes install; then ok "install"; else bad "install"; fi
+check "install shows no confusing messages" quiet
+facts() { sudo stat -f '%Su %Sg %Lp' "$1"; }
+expect() { local got; got=$(facts "$1"); if [[ $got = "$2" ]]; then ok "$1"; else bad "$1: $got"; fi; }
+expect "$folder" "root wheel 755"
+expect "$folder/bin" "root wheel 755"
+expect "$folder/bin/secret" "root wheel 755"
+expect "$folder/approved.json" "root wheel 644"
+expect "$launch" "root wheel 644"
+expect "$data" "_secret _secret 700"
+expect "$data/users/$(id -u)/entries" "_secret _secret 700"
+expect "$data/users/$(id -u)/keys.json" "_secret _secret 600"
+check "no other files" test "$(sudo find "$folder" "$data" | wc -l | tr -d ' ')" = 10
+check "command linked" test "$(readlink "$link")" = "$folder/bin/secret"
+check "health" "$link" service health
+if service "$link" '' status && says "Service is working" && says "Isolated credentials 0"; then ok "status"; else bad "status"; fi
+pid=$(sudo launchctl print system/local.secret.service | sed -n 's/^[[:space:]]*pid = //p' | head -1)
+check "runs as its own account" test "$(ps -o user= -p "$pid" | tr -d ' ')" = _secret
+refuse "user cannot list the data" ls "$data"
+refuse "user cannot change the program" cp "$secret" "$folder/bin/secret"
+refuse "user cannot stop the service" kill "$pid"
+if service "$secret" yes install; then bad "second install refused"; else ok "second install refused"; fi
+refuse "admin steps need sudo" "$secret" service admin-install
+refuse "service only starts from macOS" "$secret" service run
+
+if service "$link" '' check; then ok "approval through the service"; else bad "approval through the service"; fi
+
+echo "Checking other programs"
+if ! service "$work/newer" '' status && says "Run secret service update"; then ok "other version told to update"; else bad "other version told to update"; fi
+if ! service "$work/liar" '' health && says "did not answer"; then ok "service refuses another program"; else bad "service refuses another program"; fi
+
+echo "Checking updates"
+sudo -u _secret sh -c "umask 077; echo saved > '$data/users/$(id -u)/entries/test.json'"
+before=$(content)
+program=$(shasum < "$folder/bin/secret")
+current=$("$secret" version | cut -d' ' -f2)
+if ! service "$work/broken" yes update && says "is running again"; then ok "broken update refused"; else bad "broken update refused"; fi
+check "old program restored" test "$(shasum < "$folder/bin/secret")" = "$program"
+check "old version answers" answers "$current"
+if ! service "$work/blind" yes update && says "cannot read all isolated credentials"; then ok "update that cannot read the data refused"; else bad "update that cannot read the data refused"; fi
+check "old version answers" answers "$current"
+for stage in folder program; do
+  printf 'kill %s' $stage > "$plan-stage"
+  service "$work/newer" yes update || true
+  rm "$plan-stage"
+  refuse "control: a crash at $stage stops the service" "$link" service health
+  if service "$secret" yes update; then ok "repaired after a crash at $stage"; else bad "repaired after a crash at $stage"; fi
+  check "old version answers" answers "$current"
+  check "data unchanged" test "$(content)" = "$before"
+done
+refuse "no files left behind" leftovers
+check "data unchanged" test "$(content)" = "$before"
+refuse "no files left behind" leftovers
+if service "$work/newer" no update; then bad "update needs confirmation"; else ok "update needs confirmation"; fi
+if service "$work/newer" yes update; then ok "update"; else bad "update"; fi
+check "new version answers" answers 99.0.0
+check "data unchanged" test "$(content)" = "$before"
+refuse "old version no longer accepted" "$secret" service health
+if ! service "$work/liar" '' health && says "did not answer"; then ok "service refuses another program"; else bad "service refuses another program"; fi
+refuse "no files left behind" leftovers
+
+echo "Checking a new Touch ID key"
+key() { sudo plutil -extract "$1" raw -o - "$data/users/$(id -u)/keys.json"; }
+signing=$(key signing); unlocking=$(key unlocking)
+if service "$link" '' enroll; then ok "enroll"; else bad "enroll"; fi
+refuse "signing key replaced" test "$(key signing)" = "$signing"
+check "unlocking key kept" test "$(key unlocking)" = "$unlocking"
+
+echo "Checking uninstall"
+if ! service "$link" uninstall uninstall && says "1 isolated credential will be permanently lost"; then ok "refused while credentials remain"; else bad "refused while credentials remain"; fi
+check "service still works" "$link" service health
+if service "$link" "delete 1 isolated credential" uninstall; then ok "uninstall"; else bad "uninstall"; fi
+check "uninstall shows no confusing messages" quiet
+check "nothing left" absent
+refuse "command is a normal file again" test -L "$link"
+check "command still works" "$link" version
+rm -f "$link"
+rm -rf "$work"
+echo
+if [[ $failed = 0 ]]; then echo "PASSED"; else echo "FAILED"; exit 1; fi

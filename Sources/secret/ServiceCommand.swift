@@ -1,0 +1,282 @@
+import Foundation
+
+/// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
+enum ServiceCommand {
+  static let usage = "secret service install | status | check | update | enroll | uninstall"
+
+  static func run(_ args: [String]) throws {
+    switch args {
+    case ["install"]: try install()
+    case ["status"]: try status()
+    case ["update"]: try update()
+    case ["enroll"]: try enroll()
+    case ["check"]:
+      try approve()
+      print("Touch ID works with isolated credentials.")
+    case ["uninstall"]: try uninstall()
+    // Started by launchd, or by the commands above.
+    case ["run"]: try serve()
+    case ["health"]:
+      guard case .status(let version, _, let entries) = try ServiceClient.installed().send(.status, seconds: 10)
+      else { throw Failure("Unexpected answer from the service") }
+      print(version, entries)
+    case ["admin-install"]: try Installer.install()
+    case ["admin-update"]: try Installer.update()
+    case ["admin-enroll"]: try Installer.enroll()
+    case ["admin-uninstall"]: try Installer.uninstall()
+    case _ where args.count == 2 && args[0] == "store-keys":
+      guard let uid = uid_t(args[1]), uid >= 500 else { throw Failure(usage) }
+      try Installer.saveKeys(uid: uid)
+    default: throw Failure(usage)
+    }
+  }
+
+  private static func serve() throws -> Never {
+    let record = try InstallRecord.installed()
+    guard geteuid() == record.account, CodeHash.isRunning(record) else {
+      throw Failure("Only macOS starts the service. See secret service status")
+    }
+    let vault = try Vault(root: URL(fileURLWithPath: Installer.data))
+    let host = ServiceHost(
+      service: Service(vault: vault), listener: NSXPCListener(machServiceName: Installer.label),
+      requirement: record.requirement)
+    host.start()
+    while true {
+      withExtendedLifetime(host) { _ = sleep(3600) }
+    }
+  }
+
+  // MARK: Commands
+
+  private static func install() throws {
+    try checkUser()
+    guard !Installer.exists(Installer.record) else {
+      throw Failure("The service is already installed. See secret service status")
+    }
+    try Platform.check()
+    let (program, hashes) = try thisProgram()
+    print(
+      """
+      This sets up a background service that keeps chosen credentials away from other programs.
+
+      It will create:
+        \(Installer.folder)
+          a copy of this program (version \(version)), which only an administrator can change
+        \(Installer.launchPath)
+          starts the service when it is needed
+        \(Installer.data)
+          encrypted credentials, readable only by the service
+        a hidden macOS account named \(Installer.account), with no password or login
+        \(link)
+          becomes a link to the copy above
+
+      Program to approve: \(program)
+      Code hash: \(hashes.joined(separator: "\n           "))
+
+      Continue only if you trust this program. Your existing credentials are not changed.
+      """)
+    try ask("yes", "Type yes to continue: ")
+    let keys = try EnclaveKeys.create()
+    let admin = try administrator("install", program: program, hashes: hashes)
+    try send(keys, to: admin)
+    // The administrator's half undoes its work unless it receives "keep".
+    guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
+    do {
+      print("Approve Touch ID to finish.")
+      try approve()
+    } catch {
+      try? admin.input.close()
+      _ = admin.wait()
+      throw Failure("\(error). The service was not installed")
+    }
+    try? admin.input.write(contentsOf: Data("keep\n".utf8))
+    guard admin.wait() == 0 else { throw Failure("The service was not installed") }
+    print("The service is installed.")
+    linkProgram()
+  }
+
+  private static func status() throws {
+    let record = try InstallRecord.installed()
+    print("Installed version \(record.version)")
+    guard case .status(_, let enrolled, let entries) = try ServiceClient.installed().send(.status)
+    else { throw Failure("Unexpected answer from the service") }
+    print("Service is working")
+    print(enrolled ? "Isolated credentials \(entries)" : "Not set up for you. Run secret service enroll")
+    if let vault = try? Command.check("/usr/bin/fdesetup", ["status"]),
+      !vault.contains("FileVault is On")
+    {
+      print("FileVault is off. Turn it on to protect names and descriptions if this Mac is stolen")
+    }
+  }
+
+  private static func update() throws {
+    try checkUser()
+    let old = try InstallRecord.installed()
+    // An approved version that does not answer, or an unfinished update, needs the full update.
+    if CodeHash.isRunning(old), !Installer.exists(Installer.program + ".old"),
+      (try? ServiceClient.installed().send(.status)) != nil
+    {
+      print("Version \(old.version) is already approved.")
+      return linkProgram()
+    }
+    try Platform.check()
+    let (program, hashes) = try thisProgram()
+    print(
+      """
+      Approved now: \(old.version)
+           \(old.hashes.joined(separator: "\n     "))
+      New: \(version), \(program)
+           \(hashes.joined(separator: "\n     "))
+
+      The new version will be able to use your isolated credentials after your approval.
+      Continue only if you trust it.
+      """)
+    try ask("yes", "Type yes to continue: ")
+    let admin = try administrator("update", program: program, hashes: hashes)
+    try? admin.input.close()
+    guard admin.wait() == 0 else { throw Failure("The service was not updated") }
+    print("Version \(version) is approved.")
+    linkProgram()
+  }
+
+  private static func enroll() throws {
+    try checkUser()
+    _ = try ServiceClient.installed()
+    try Platform.check()
+    print("This creates a new Touch ID key. Your isolated credentials stay readable.")
+    let admin = try administrator("enroll")
+    try send(EnclaveKeys.create(), to: admin)
+    guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
+    print("Approve Touch ID to check it.")
+    try approve()
+    print("Touch ID is ready for isolated credentials.")
+  }
+
+  private static func uninstall() throws {
+    try checkUser()
+    guard
+      [Installer.folder, Installer.data, Installer.launchPath].contains(where: Installer.exists)
+    else { throw Failure("The service is not installed") }
+    print("This removes the background service, its account and its files.")
+    // Only an interrupted install or uninstall has no approved copy to run.
+    let admin: Command
+    if Installer.exists(Installer.program), (try? InstallRecord.installed()) != nil {
+      admin = try administrator("uninstall")
+    } else {
+      let (program, hashes) = try thisProgram()
+      print("Code hash: \(hashes.joined(separator: "\n           "))")
+      admin = try administrator("uninstall", program: program, hashes: hashes)
+    }
+    guard let line = admin.line(), line.hasPrefix("entries "), let entries = Int(line.dropFirst(8))
+    else { throw stopped(admin, "The service was not removed") }
+    let phrase = Installer.confirmation(entries)
+    do {
+      if entries > 0 {
+        print("\(entries) isolated credential\(entries == 1 ? "" : "s") will be permanently lost. This includes every user of this Mac.")
+      }
+      try ask(phrase, "Type \"\(phrase)\" to continue: ")
+      try unlinkProgram()
+    } catch {
+      try? admin.input.close()
+      _ = admin.wait()
+      throw error
+    }
+    try? admin.input.write(contentsOf: Data((phrase + "\n").utf8))
+    while let line = admin.line() { print(line) }
+    guard admin.wait() == 0 else { throw Failure("The service was not removed completely. Try again") }
+    print("The service was removed.")
+  }
+
+  // MARK: Helpers
+
+  private static func checkUser() throws {
+    guard geteuid() != 0 else { throw Failure("Run this as yourself, without sudo") }
+  }
+
+  private static func ask(_ answer: String, _ question: String) throws {
+    FileHandle.standardOutput.write(Data(question.utf8))
+    guard readLine() == answer else { throw Denied("Cancelled") }
+  }
+
+  /// The running program and its hashes. Its file could have been replaced since it started.
+  private static func thisProgram() throws -> (path: String, hashes: [String]) {
+    let path = try Installer.runningProgram()
+    let hashes = try CodeHash.of(path)
+    let record = InstallRecord(format: 1, version: version, hashes: hashes, account: 0)
+    guard CodeHash.isRunning(record) else {
+      throw Failure("\(path) changed while it was running. Start it again")
+    }
+    return (path, hashes)
+  }
+
+  /// `-k` makes sudo ask for the password now, even if another program used sudo a moment ago.
+  /// Without `program`, runs the approved copy, which only an administrator can change.
+  private static func administrator(
+    _ step: String, program: String? = nil, hashes: [String] = []
+  ) throws -> Command {
+    print("macOS needs your administrator password.")
+    let admin: Command
+    if let program {
+      guard let content = FileManager.default.contents(atPath: program) else {
+        throw Failure("Cannot read \(program)")
+      }
+      let record = InstallRecord(format: 1, version: version, hashes: hashes, account: 0)
+      admin = try Command(
+        "/usr/bin/sudo",
+        [
+          "-k", "/bin/sh", "-c", Installer.script, "secret", "/private/var/root",
+          String(content.count), record.requirement, "admin-" + step,
+        ])
+      try? admin.input.write(contentsOf: content)
+    } else {
+      admin = try Command("/usr/bin/sudo", ["-k", Installer.program, "service", "admin-" + step])
+    }
+    guard admin.line() == "start" else { throw stopped(admin, "Nothing was changed") }
+    return admin
+  }
+
+  private static func send(_ keys: UserKeys, to admin: Command) throws {
+    let line = try JSONEncoder().encode(keys).base64EncodedString() + "\n"
+    try? admin.input.write(contentsOf: Data(line.utf8))
+  }
+
+  private static func stopped(_ admin: Command, _ message: String) -> Failure {
+    try? admin.input.close()
+    _ = admin.wait()
+    return Failure(message)
+  }
+
+  private static func approve() throws {
+    _ = try ServiceClient.installed().perform(.check) {
+      try EnclaveKeys.prove($0, request: $1, uid: getuid())
+    }
+  }
+
+  // MARK: The user's own command
+
+  private static var link: String { NSHomeDirectory() + "/.local/bin/secret" }
+
+  /// Done as the user, so root never follows a path in the user's home folder.
+  private static func linkProgram() {
+    let temporary = link + ".new-\(getpid())"
+    try? FileManager.default.createDirectory(
+      atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    guard symlink(Installer.program, temporary) == 0, rename(temporary, link) == 0 else {
+      unlink(temporary)
+      return print("Could not link \(link). Use \(Installer.program)")
+    }
+  }
+
+  /// Leaves a normal copy behind, so `secret` keeps working for the login Keychain.
+  private static func unlinkProgram() throws {
+    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: link)) == Installer.program,
+      Installer.exists(Installer.program)
+    else { return }
+    let temporary = link + ".new-\(getpid())"
+    try FileManager.default.copyItem(atPath: Installer.program, toPath: temporary)
+    guard chmod(temporary, 0o755) == 0, rename(temporary, link) == 0 else {
+      unlink(temporary)
+      throw Failure("Cannot restore \(link)")
+    }
+  }
+}

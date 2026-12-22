@@ -59,7 +59,7 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 - [x] Confirm the platform assumptions with permanent automated and live checks
 - [ ] Hold credentials under a separate macOS account and accept only the approved `secret` program
 - [ ] Verify a fresh Touch ID approval in the service for every use, except short MCP approvals
-- [ ] Install, update and uninstall safely, restoring the previous version if an update fails
+- [x] Install, update and uninstall safely, restoring the previous version if an update fails
 - [ ] Move credentials between the login Keychain and the service without losing one
 - [ ] Verify revoked and expired grants, changed workspaces and invalid client identities are denied
 - [ ] Verify temporary approvals clear on service restart or crash and no stale session access is reused

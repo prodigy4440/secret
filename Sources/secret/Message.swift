@@ -17,18 +17,22 @@ enum ServiceRequest: Codable, Equatable {
   case describe(name: String, text: String)
   case rotate(name: String, value: String)
   case protect(name: String, rule: String)
+  /// Changes nothing. Setup uses it to prove that approvals work.
+  case check
 }
 
 enum ClientMessage: Codable, Equatable {
   case request(ServiceRequest)
   case proof(Proof)
   case cancel
+  case status
 }
 
 enum ServiceMessage: Codable, Equatable {
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
   case values([String])
+  case status(version: String, enrolled: Bool, entries: Int)
   case done
   case failed(String, denied: Bool)
 }

@@ -482,6 +482,48 @@ final class ServiceTests: XCTestCase {
     XCTAssertNoThrow(try challenge(read("a")))
   }
 
+  func testRootSeesHowMuchIsReadable() throws {
+    try add("a")
+    try add("b")
+    try add("c", from: bob)
+    let root = Peer(uid: 0, connection: UUID())
+    func readable() throws -> ServiceMessage { try send(.status, from: root) }
+    func count(_ number: Int) -> ServiceMessage {
+      .status(version: secret.version, enrolled: false, entries: number)
+    }
+    // Two key records and three entries.
+    XCTAssertEqual(try readable(), count(5))
+    try Data("junk".utf8).write(to: entryFile("a"))
+    XCTAssertEqual(try readable(), count(4))
+    let keys = entryFile("a").deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("keys.json")
+    try Data("junk".utf8).write(to: keys)
+    XCTAssertEqual(try readable(), count(2))
+  }
+
+  func testOnlyTheServiceItselfCleansUp() throws {
+    try add("a")
+    let file = entryFile("a").deletingLastPathComponent().appendingPathComponent(".tmp-one")
+    try Data().write(to: file)
+    _ = try Vault(root: root, cleaning: false)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    _ = try Vault(root: root)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+  }
+
+  func testStatusAndSetupCheck() throws {
+    let stranger = Peer(uid: 503, connection: UUID())
+    XCTAssertEqual(
+      try send(.status, from: stranger), .status(version: secret.version, enrolled: false, entries: 0))
+    try add("a")
+    XCTAssertEqual(try send(.status), .status(version: secret.version, enrolled: true, entries: 1))
+    let asked = try challenge(.check)
+    XCTAssertEqual(asked.text, "check that Touch ID works with isolated credentials")
+    assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: []))))
+    XCTAssertEqual(try approve(.check), .done)
+    XCTAssertEqual(try names(), ["a"])
+  }
+
   func testOneApprovalAtATime() throws {
     try add("a")
     _ = try challenge(read("a"))
