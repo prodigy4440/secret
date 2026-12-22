@@ -31,7 +31,8 @@ struct Vault {
     guard cleaning else { return }
     for user in try FileManager.default.contentsOfDirectory(atPath: users.path) {
       let folders = [users.appendingPathComponent(user)].flatMap {
-        [$0, $0.appendingPathComponent("entries")]
+        user in
+        [user] + ["entries", "grants", "unresolved"].map { user.appendingPathComponent($0) }
       }
       for folder in folders {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -179,7 +180,104 @@ struct Vault {
     }
   }
 
+  // MARK: Grants
+
+  /// Every grant that can be read, and the IDs of those that cannot. `complete` fails instead if
+  /// a grant may only be unreadable for now.
+  func grants(uid: uid_t, complete: Bool = false) throws -> (
+    rules: [AccessRule], damaged: [String]
+  ) {
+    var rules: [AccessRule] = [], damaged: [String] = []
+    for id in try names(in: grantFolder(uid)) {
+      do {
+        let data = try Self.read(grantFolder(uid).appendingPathComponent(id + ".json"))
+        guard let rule = try? GrantFormat.decode(data), rule.id.uuidString == id,
+          (try? rule.validateRule()) != nil
+        else { throw Damaged() }
+        rules.append(rule)
+      } catch {
+        guard error is Damaged || !complete else { throw error }
+        damaged.append(id)
+      }
+    }
+    return (rules, damaged)
+  }
+
+  func save(_ rule: AccessRule, uid: uid_t) throws {
+    try Self.makeFolder(grantFolder(uid))
+    try write(
+      GrantFormat.encode(rule),
+      to: grantFolder(uid).appendingPathComponent(rule.id.uuidString + ".json"), replacing: false)
+  }
+
+  func deleteGrant(_ id: String, uid: uid_t) throws {
+    guard unlink(grantFolder(uid).appendingPathComponent(id + ".json").path) == 0 else {
+      throw Failure("Cannot remove a grant")
+    }
+    try Self.flush(grantFolder(uid))
+  }
+
+  // MARK: Unresolved changes
+
+  private static let maximumUnresolved = 1000
+
+  /// One file for each attempt, named after the change, the entry and the attempt.
+  func unresolved(uid: uid_t) throws -> [String] { try names(in: unresolvedFolder(uid)) }
+
+  /// Written before a change is sent, so that a crash cannot hide it.
+  func remember(_ attempt: String, uid: uid_t) throws {
+    let folder = unresolvedFolder(uid)
+    try Self.makeFolder(folder)
+    let old = try unresolved(uid: uid)
+    if old.count >= Self.maximumUnresolved {
+      func age(_ name: String) -> Int {
+        var info = stat()
+        lstat(folder.appendingPathComponent(name + ".json").path, &info)
+        return info.st_mtimespec.tv_sec
+      }
+      if let oldest = old.min(by: { age($0) < age($1) }) {
+        try forget([oldest], uid: uid)
+        try? record("forgot-old-warning", ["service"], "success", uid: uid)
+      }
+    }
+    try write(
+      Data("{}".utf8), to: folder.appendingPathComponent(attempt + ".json"), replacing: false)
+  }
+
+  /// Copies the warnings of an entry that is getting a new name. Returns the old ones.
+  func carryUnresolved(from old: String, to new: String, uid: uid_t) throws -> [String] {
+    let (from, to) = ("-\(Self.id(old))-", "-\(Self.id(new))-")
+    let attempts = try unresolved(uid: uid).filter { $0.contains(from) }
+    for attempt in attempts {
+      let name = attempt.replacingOccurrences(of: from, with: to) + ".json"
+      try write(
+        Data("{}".utf8), to: unresolvedFolder(uid).appendingPathComponent(name), replacing: true)
+    }
+    return attempts
+  }
+
+  func forget(_ attempts: [String], uid: uid_t) throws {
+    guard !attempts.isEmpty else { return }
+    for attempt in attempts {
+      unlink(unresolvedFolder(uid).appendingPathComponent(attempt + ".json").path)
+    }
+    try Self.flush(unresolvedFolder(uid))
+  }
+
   // MARK: Files
+
+  private func grantFolder(_ uid: uid_t) -> URL { user(uid).appendingPathComponent("grants") }
+  private func unresolvedFolder(_ uid: uid_t) -> URL {
+    user(uid).appendingPathComponent("unresolved")
+  }
+
+  /// Sorted, without the extension. Empty if nothing was saved there yet.
+  private func names(in folder: URL) throws -> [String] {
+    guard Self.exists(folder) else { return [] }
+    try Self.verifyFolder(folder)
+    return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+      .filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+  }
 
   private func user(_ uid: uid_t) -> URL { root.appendingPathComponent("users/\(uid)") }
   private func entries(_ uid: uid_t) -> URL { user(uid).appendingPathComponent("entries") }

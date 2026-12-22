@@ -232,11 +232,16 @@ secret access allow codex app/dev/account --fetch status,plan.name --expires 7d
 secret mcp
 secret access list
 secret access revoke UUID
+secret access revoke --all
+secret access revoke --agent codex
+secret access revoke --workspace FOLDER
 ```
 
 The credential must already have a fixed endpoint, registered with `secret protect NAME HTTPS_URL`.
 
 New grants expire after 30 days unless you pass `--expires` with 1h to 90d. An expired grant stops working at once, stays visible in `secret access list` with `"expired":true`, and is replaced when you allow the same credential again. Revoke an active grant before changing it. Grants made by v0.4.0 keep working and do not expire.
+
+If something looks wrong, revoke with `--all`, `--agent` or `--workspace`. This needs no Touch ID, because it only removes access. It takes effect at once: open agent prompts close, short approvals end and the next request is denied. It also works when a grant file is damaged. It cannot take back a value that a program already received, for example through `secret run`, or a change that was already sent. If a value may have leaked, replace it at the provider.
 
 `--fetch` takes up to 20 comma-separated fields, 200 characters in total. Use dots for nested objects, such as `plan.name`. Arrays are not supported. Agents receive text up to 256 characters, numbers and booleans. Missing or longer values, other types, and text containing line breaks, control characters or invisible characters are listed by name as unavailable. The whole response is refused if it contains the credential, including in escaped JSON text. Encoded forms such as Base64 are not detected. Returned text comes from an outside service, so agents should not treat it as instructions.
 
@@ -276,11 +281,11 @@ Every run asks for Touch ID, shows the chosen values and sends one request witho
 | `not_sent` | The request never left this Mac. |
 | `unknown` | The change may have happened. This includes timeouts, server errors and redirects. Check the service before trying again. |
 
-After an unknown result, the prompt for the same action and values starts with `REPEAT: earlier result unknown`. This warning lasts until that action succeeds or the MCP server stops. The audit log records the action name and outcome, but not the choices, body or response.
+After an unknown result, the prompt for the same action and values starts with `REPEAT: earlier result unknown`. This warning lasts until that action succeeds or the MCP server stops. For an isolated credential it is kept on disk, so it also appears in later sessions. The audit log records the action name and outcome, but not the choices, body or response.
 
 ### Limits
 
-Field and action limits apply to MCP only. `secret broker NAME` still prints the whole JSON response after Touch ID, so check which command an agent is running before you approve a prompt. Grant files belong to your account, so an unsandboxed program running as you can edit them. Grants limit cooperating agents and are not a barrier against malicious ones.
+Field and action limits apply to MCP only. `secret broker NAME` still prints the whole JSON response after Touch ID, so check which command an agent is running before you approve a prompt. Grant files for login Keychain credentials belong to your account, so an unsandboxed program running as you can edit them. The service keeps the grants for isolated credentials, where such a program cannot. Grants limit cooperating agents and are not a barrier against malicious ones.
 
 After updating secret, restart open agent sessions. A v0.4.0 server that is still running refuses every request once a new grant exists, rather than ignoring its limits.
 

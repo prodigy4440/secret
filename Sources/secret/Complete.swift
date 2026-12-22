@@ -26,7 +26,9 @@ struct Completion {
     switch (command, args.count) {
     case ("run", _), ("init", 1...): return try environment(command, args, current)
     case ("access", 0): return ["allow", "list", "revoke"]
-    case ("access", 1) where args[0] == "revoke": return try grants()
+    case ("access", 1) where args[0] == "revoke":
+      return ["--all", "--agent", "--workspace"] + ((try? grants()) ?? [])
+    case ("access", 2) where args == ["revoke", "--agent"]: return agents
     case ("access", 1) where args[0] == "allow": return agents
     case ("access", 2) where args[0] == "allow": return try safeNames()
     case ("access", 3...) where args[0] == "allow": return grantOptions(Array(args.dropFirst(3)))
@@ -118,7 +120,7 @@ func completions(_ shell: String) throws -> String {
         found=(${(f)"$(command secret __complete "${(@)words[2, CURRENT - 1]}" "$PREFIX" 2>/dev/null)"})
         if (( $#found )); then
           compadd -- "${found[@]}"
-        elif [[ $words[CURRENT-1] == (import|backup|restore|--action) ]]; then
+        elif [[ $words[CURRENT-1] == (import|backup|restore|--action|--workspace) ]]; then
           _files
         fi
       }
@@ -171,7 +173,7 @@ func completions(_ shell: String) throws -> String {
         set -l found (command secret __complete $typed "$current" 2>/dev/null)
         if set -q found[1]
           printf '%s\n' $found
-        else if set -q typed[1]; and contains -- $typed[-1] import backup restore --action
+        else if set -q typed[1]; and contains -- $typed[-1] import backup restore --action --workspace
           __fish_complete_path "$current"
         end
       end

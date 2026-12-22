@@ -43,6 +43,43 @@ enum Outcome {
   ]
 }
 
+func jsonText(_ json: Any) throws -> String {
+  String(
+    decoding: try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]),
+    as: UTF8.self)
+}
+
+extension Outcome {
+  /// What the agent may see, and the word that history uses.
+  func report(fields: FieldList?) throws -> (text: String, audit: String) {
+    var json: [String: Any]
+    var audit = "success"
+    switch self {
+    case .succeeded(let status, let reply):
+      json = ["outcome": "succeeded", "status": status]
+      switch reply {
+      case .empty: json["response"] = "empty"
+      case .withheld: json["response"] = "withheld"
+      case .json(let body):
+        guard let selected = fields?.select(from: body) else { break }
+        json["fields"] = selected.fields
+        json["unavailable"] = selected.unavailable
+      }
+    case .rejected(let status):
+      json = ["outcome": "rejected", "status": status]
+      audit = "rejected"
+    case .unknown(let status):
+      json = ["outcome": "unknown"]
+      json["status"] = status
+      audit = "unknown"
+    case .notSent:
+      json = ["outcome": "not_sent"]
+      audit = "failed"
+    }
+    return (try jsonText(json), audit)
+  }
+}
+
 /// Sends one change and never repeats it. Tests confirm macOS does not resend these methods.
 struct Sender {
   private let protocols: [AnyClass]

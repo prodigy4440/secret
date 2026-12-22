@@ -49,6 +49,8 @@ final class CompleteTests: XCTestCase {
   func testAccess() {
     XCTAssertEqual(complete("access "), ["allow", "list", "revoke"])
     XCTAssertEqual(complete("access revoke 5"), [id])
+    XCTAssertEqual(complete("access revoke --agent c"), ["claude", "codex"])
+    XCTAssertEqual(complete("access revoke --all "), [])
     XCTAssertEqual(complete("access allow c"), ["claude", "codex"])
     XCTAssertEqual(complete("access allow codex git"), ["github/token"])
     XCTAssertEqual(complete("access allow codex a "),
@@ -83,7 +85,9 @@ final class CompleteTests: XCTestCase {
     let failing = Completion(
       names: { throw Broken() }, profiles: { throw Broken() }, grants: { throw Broken() })
     XCTAssertEqual(failing.candidates(for: ["get", ""]), [])
-    XCTAssertEqual(failing.candidates(for: ["access", "revoke", ""]), [])
+    // Emergency revocation must stay easy to find when a grant is damaged.
+    XCTAssertEqual(
+      failing.candidates(for: ["access", "revoke", ""]), ["--agent", "--all", "--workspace"])
     XCTAssertEqual(failing.candidates(for: []), [])
   }
 }

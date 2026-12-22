@@ -252,14 +252,16 @@ for label, change, undo in (
     ("revoked", path.unlink, lambda: path.write_text(original)),
     ("expired", expire, lambda: path.write_text(original)),
 ):
-    server = Server(FIXTURE_PROMPT_SECONDS="0.8")
+    server = Server(FIXTURE_PROMPT_SECONDS="1.5")
     server.start_act(service="web")
     wait_for(server.prompts)
     change()
     reply = server.read()["result"]
     undo()
     assert reply["content"][0]["text"] == "access_denied", label
-    assert "Prompt closed" not in pathlib.Path("server-errors").read_text(), label
+    # Without the grant there is nothing left to approve, so its prompt closes at once.
+    closed = "Prompt closed" in pathlib.Path("server-errors").read_text()
+    assert closed == (label in ("revoked", "expired")), label
     server.close()
 assert len(requests()) == before
 

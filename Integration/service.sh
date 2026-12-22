@@ -205,6 +205,12 @@ check "still opens" isolated run --env V=moving/one -- /bin/sh -c 'test ${#V} = 
 check "delete" isolated delete moving/one --yes
 refuse "deleted" isolated exists moving/one
 
+echo "Checking agents with the installed service"
+mkdir -p "$work/agents-run"
+if (cd "$work/agents-run" && PATH="$(dirname "$link"):$PATH" python3 "$OLDPWD/Integration/agents.py" installed); then
+  ok "agent checks"
+else bad "agent checks"; fi
+
 echo "Checking uninstall"
 if ! service "$link" uninstall uninstall && says "1 isolated credential will be permanently lost"; then ok "refused while credentials remain"; else bad "refused while credentials remain"; fi
 check "service still works" "$link" service health
