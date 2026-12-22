@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks the macOS behaviour the isolated service design relies on.
-# Usage: platform.sh [--live] [SECRET_BINARY]. Uses no Keychain entries and no admin password.
+# Usage: platform.sh [--live] [SECRET_BINARY]. Uses no Keychain entries.
+# --live also needs Touch ID, and the administrator password to try attaching a debugger as root.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 live=
@@ -78,6 +79,11 @@ if [[ $(uname -m) = arm64 ]]; then
 fi
 
 echo "Checking the hardened runtime"
+# The runtime depends on System Integrity Protection. GitHub's Macs may have it turned off.
+protection=$(csrutil status)
+echo "$protection"
+protected=
+if [[ $protection = *"status: enabled."* ]]; then protected=1; fi
 cat > "$work/insert.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,12 +102,18 @@ cp "$work/probe" "$work/open"
 printf '%s' '<?xml version="1.0"?><plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>' > "$work/open.plist"
 codesign --force --sign - --entitlements "$work/open.plist" "$work/open" 2>/dev/null
 inserts "$work/open" none && ok "control: insertion works without the runtime" || bad "control: insertion works without the runtime"
+debugger=()
 attaches() { # process ID
-  perl -e 'alarm 25; exec @ARGV' lldb --batch -o "process attach -p $1" -o "process status" -o detach </dev/null 2>&1 |
+  ${debugger[@]+"${debugger[@]}"} perl -e 'alarm 25; exec @ARGV' lldb --batch -o "process attach -p $1" -o "process status" -o detach </dev/null 2>&1 |
     grep -q "Process $1 stopped"
 }
 debugging=
-if DevToolsSecurity -status 2>/dev/null | grep -q enabled; then debugging=1; fi
+if [[ $live ]]; then
+  echo "macOS needs your administrator password to try attaching a debugger."
+  sudo -v
+  debugger=(sudo)
+  debugging=1
+elif DevToolsSecurity -status 2>/dev/null | grep -q enabled; then debugging=1; fi
 check_program() { # description, program, argument that keeps it running
   local flags
   flags=$(codesign -dvv "$2" 2>&1 | grep -o 'flags=[^ ]*' || true)
@@ -109,6 +121,7 @@ check_program() { # description, program, argument that keeps it running
   if codesign -d --entitlements - "$2" 2>/dev/null | grep -q get-task-allow; then
     bad "$1 has no debugging permission"
   else ok "$1 has no debugging permission"; fi
+  if [[ ! $protected ]]; then skip "$1 with inserted libraries or a debugger: System Integrity Protection is off"; return; fi
   if inserts "$2" version; then bad "$1 ignores inserted libraries"; else ok "$1 ignores inserted libraries"; fi
   if [[ $debugging ]]; then
     sleep 60 | "$2" "$3" >/dev/null 2>&1 &
