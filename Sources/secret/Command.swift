@@ -8,7 +8,8 @@ final class Command {
   private let pid: pid_t
 
   init(_ path: String, _ arguments: [String], quiet: Bool = false) throws {
-    var toChild: [Int32] = [-1, -1], fromChild: [Int32] = [-1, -1]
+    var toChild: [Int32] = [-1, -1]
+    var fromChild: [Int32] = [-1, -1]
     guard pipe(&toChild) == 0 else { throw Failure("Cannot start \(path)") }
     guard pipe(&fromChild) == 0 else {
       toChild.forEach { close($0) }

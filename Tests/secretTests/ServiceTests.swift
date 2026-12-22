@@ -119,7 +119,8 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertThrowsError(try Wire.decode(ClientMessage.self, from: Data()))
     let big = ClientMessage.request(.describe(name: "a", text: String(repeating: "a", count: Wire.limit)))
     XCTAssertThrowsError(try Wire.encode(big))
-    let raw = Data(text.replacingOccurrences(of: "\"a\"", with: "\"\(String(repeating: "a", count: Wire.limit))\"").utf8)
+    let raw = Data(
+      text.replacingOccurrences(of: "\"a\"", with: "\"\(String(repeating: "a", count: Wire.limit))\"").utf8)
     XCTAssertThrowsError(try Wire.decode(ClientMessage.self, from: raw))
   }
 
@@ -171,7 +172,8 @@ final class ServiceTests: ServiceTestCase {
   func testTamperedFilesAreRefusedAndOthersStillWork() throws {
     try add("a", "value-a")
     try add("b", "value-b")
-    let original = try Data(contentsOf: entryFile("a")), other = try Data(contentsOf: entryFile("b"))
+    let original = try Data(contentsOf: entryFile("a"))
+    let other = try Data(contentsOf: entryFile("b"))
     func check(_ what: String, _ change: () throws -> Void) throws {
       try change()
       let reply = try send(.request(read("a")))
@@ -232,7 +234,8 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertEqual(Set(damaged.map(\.id)), Set(["a", "b", "c"].map(Vault.id)))
     XCTAssertEqual(damaged.compactMap(\.name), ["b"])
     // The approval covers one exact file. A file repaired or replaced meanwhile is kept.
-    let request = ServiceRequest.delete(name: "c"), asked = try challenge(request)
+    let request = ServiceRequest.delete(name: "c")
+    let asked = try challenge(request)
     XCTAssertEqual(asked.text, "delete c, which is damaged")
     try Data("other".utf8).write(to: entryFile("c"))
     assertDenied(try send(.proof(proof(asked, request))), "changed")
@@ -281,7 +284,8 @@ final class ServiceTests: ServiceTestCase {
       new.publicKey.x963Representation, handle: Data("new".utf8), uid: alice.uid)
     let request = read("a")
     assertDenied(try approve(request))
-    let asked = try challenge(request), old = try proof(asked, request)
+    let asked = try challenge(request)
+    let old = try proof(asked, request)
     XCTAssertEqual(asked.signingHandle, Data("new".utf8))
     let statement = try Approval.statement(
       asked, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid)
@@ -303,7 +307,8 @@ final class ServiceTests: ServiceTestCase {
     chmod(root.path, 0o755)
     XCTAssertThrowsError(try Vault(root: root))
     chmod(root.path, 0o700)
-    let log = user.appendingPathComponent("history.log"), other = root.appendingPathComponent("other")
+    let log = user.appendingPathComponent("history.log")
+    let other = root.appendingPathComponent("other")
     try FileManager.default.removeItem(at: log)
     try Data().write(to: other)
     chmod(other.path, 0o600)
@@ -692,7 +697,8 @@ final class ServiceTests: ServiceTestCase {
 
   func testNameAddedDuringRenameIsKept() throws {
     try add("a", "value-a")
-    let request = ServiceRequest.rename(name: "a", to: "b"), asked = try challenge(request)
+    let request = ServiceRequest.rename(name: "a", to: "b")
+    let asked = try challenge(request)
     try send(
       .request(.add(name: "b", value: "value-b", description: "", rule: "touch")),
       from: Peer(uid: alice.uid, connection: UUID())) == .done ? () : XCTFail("Not added")
@@ -714,7 +720,9 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testShortApprovals() {
-    let grant = UUID(), entry = UUID(), connection = UUID()
+    let grant = UUID()
+    let entry = UUID()
+    let connection = UUID()
     var leases = Leases()
     func allow(_ name: String = "app/dev", minutes: Int = 5, changes: Bool = false) {
       leases.allow(
@@ -760,7 +768,8 @@ final class ServiceTests: ServiceTestCase {
     }
     try vault.enroll(record, uid: alice.uid)
     try add("a", "value-one")
-    let request = read("a"), asked = try challenge(request)
+    let request = read("a")
+    let asked = try challenge(request)
     let context = LAContext()
     context.interactionNotAllowed = true
     XCTAssertThrowsError(
@@ -812,7 +821,8 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testLimitsKeepEveryEntryManageable() throws {
-    let name = String(repeating: "n", count: 80), other = String(repeating: "m", count: 80)
+    let name = String(repeating: "n", count: 80)
+    let other = String(repeating: "m", count: 80)
     assertFailed(
       try send(.request(.add(name: name + "n", value: "v", description: "", rule: "touch"))),
       "80 characters")
@@ -832,7 +842,8 @@ final class ServiceTests: ServiceTestCase {
       }
     }
     // A hostile request is refused quickly, and leaves no history.
-    let start = Date(), before = try vault.history(uid: alice.uid)
+    let start = Date()
+    let before = try vault.history(uid: alice.uid)
     assertFailed(
       try send(.request(.read(names: Array(repeating: "a", count: 50000), purpose: .show))))
     assertFailed(
@@ -852,7 +863,9 @@ final class ServiceTests: ServiceTestCase {
       try data.write(to: entryFile(details.name))
       chmod(entryFile(details.name).path, 0o600)
     }
-    var found: [String] = [], more = true, pages = 0
+    var found: [String] = []
+    var more = true
+    var pages = 0
     while more {
       guard case .entries(let page, _, let next) = try send(.request(.list(after: found.last ?? "")))
       else { return XCTFail("Page \(pages) failed") }
@@ -923,7 +936,9 @@ final class ServiceTests: ServiceTestCase {
     _ = try send(.cancel)
     _ = try send(.request(read("missing")))
     let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
-    let lines = history.split(separator: "\n").map { $0.split(separator: " ").dropFirst().joined(separator: " ") }
+    let lines = history.split(separator: "\n").map {
+      $0.split(separator: " ").dropFirst().joined(separator: " ")
+    }
     XCTAssertEqual(
       lines,
       [

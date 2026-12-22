@@ -71,7 +71,9 @@ enum CodeHash {
       let rights = details[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
       guard flags & SecCodeSignatureFlags.runtime.rawValue != 0,
         !rights.keys.contains(where: { $0.hasPrefix("com.apple.security.") })
-      else { throw Failure("This program is not protected by the hardened runtime. Rebuild it with ./install.sh") }
+      else {
+        throw Failure("This program is not protected by the hardened runtime. Rebuild it with ./install.sh")
+      }
       hashes.append(hash.map { String(format: "%02x", $0) }.joined())
     }
     guard !hashes.isEmpty else { throw Failure("This program's signature is not valid") }

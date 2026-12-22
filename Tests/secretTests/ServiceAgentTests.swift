@@ -96,7 +96,8 @@ final class ServiceAgentTests: ServiceTestCase {
     }
     return rules
   }
-  func result(_ message: ServiceMessage, line: UInt = #line) -> (text: String, audit: String, receipt: UUID?) {
+  func result(_ message: ServiceMessage, line: UInt = #line) -> (text: String, audit: String, receipt: UUID?)
+  {
     guard case .result(let text, let audit, let receipt) = message else {
       XCTFail("Expected a result, got \(message)", line: line)
       return ("", "", nil)
@@ -161,7 +162,9 @@ final class ServiceAgentTests: ServiceTestCase {
           """.utf8))
       try vault.save(rule(.action, action: action), uid: alice.uid)
     }
-    var found: [AccessRule] = [], more = true, pages = 0
+    var found: [AccessRule] = []
+    var more = true
+    var pages = 0
     while more {
       guard
         case .grants(let page, _, let next) = try send(
@@ -186,7 +189,8 @@ final class ServiceAgentTests: ServiceTestCase {
     let fetch = try grant(rule(.fetch, agent: .claude))
     XCTAssertEqual(try challenge(use(fetch, .fetch)).text, fetch.usePrompt)
     _ = try send(.cancel)
-    let reply = try approve(use(fetch, .fetch)), text = result(reply).text
+    let reply = try approve(use(fetch, .fetch))
+    let text = result(reply).text
     XCTAssertEqual(text, #"{"fields":{"status":"ok"},"status":200,"unavailable":["missing"]}"#)
     let raw = String(decoding: try Wire.encode(reply), as: UTF8.self)
     for hidden in ["tok_1", "private-field"] { XCTAssertFalse(raw.contains(hidden)) }
@@ -217,20 +221,29 @@ final class ServiceAgentTests: ServiceTestCase {
   func testAccessThatEndsDuringThePromptIsDenied() throws {
     var changes: [(String, (AccessRule) throws -> Void)] = [
       ("expired", { _ in self.date += 86400 }),
-      ("rotated", { _ in
-        let other = Peer(uid: self.alice.uid, connection: UUID())
-        let request = ServiceRequest.rotate(name: "app/token", value: "tok_2")
-        guard case .challenge(let asked) = try self.send(.request(request), from: other) else { return }
-        XCTAssertEqual(try self.send(.proof(self.proof(asked, request)), from: other), .done)
-      }),
+      (
+        "rotated",
+        { _ in
+          let other = Peer(uid: self.alice.uid, connection: UUID())
+          let request = ServiceRequest.rotate(name: "app/token", value: "tok_2")
+          guard case .challenge(let asked) = try self.send(.request(request), from: other) else { return }
+          XCTAssertEqual(try self.send(.proof(self.proof(asked, request)), from: other), .done)
+        }
+      ),
     ]
-    changes.append(("revoked", { rule in
-      let other = Peer(uid: self.alice.uid, connection: UUID())
-      XCTAssertEqual(
-        try self.send(.request(.revoke(.one(rule.id))), from: other), .revoked(1))
-    }))
+    changes.append(
+      (
+        "revoked",
+        { rule in
+          let other = Peer(uid: self.alice.uid, connection: UUID())
+          XCTAssertEqual(
+            try self.send(.request(.revoke(.one(rule.id))), from: other), .revoked(1))
+        }
+      ))
     for (label, change) in changes {
-      let good = try grant(rule()), request = use(good), asked = try challenge(request)
+      let good = try grant(rule())
+      let request = use(good)
+      let asked = try challenge(request)
       XCTAssertEqual(try send(.waiting), .done)
       try change(good)
       if label == "revoked" { assertDenied(try send(.waiting)) }
@@ -247,13 +260,16 @@ final class ServiceAgentTests: ServiceTestCase {
   }
 
   func testSlowWebsiteDoesNotBlockTheService() throws {
-    let good = try grant(rule()), started = expectation(description: "started")
-    let finished = expectation(description: "finished"), release = DispatchSemaphore(value: 0)
+    let good = try grant(rule())
+    let started = expectation(description: "started")
+    let finished = expectation(description: "finished")
+    let release = DispatchSemaphore(value: 0)
     site.during = {
       started.fulfill()
       release.wait()
     }
-    let request = use(good), answer = try Wire.encode(
+    let request = use(good)
+    let answer = try Wire.encode(
       ClientMessage.proof(proof(challenge(request), request)))
     service.handle(answer, from: alice) { _ in finished.fulfill() }
     wait(for: [started], timeout: 5)
@@ -412,7 +428,8 @@ final class ServiceAgentTests: ServiceTestCase {
   func testTwoPromptsForTheSameChangeSendItOnce() throws {
     let good = try grant(rule(.action, action: restartAction()))
     let other = Peer(uid: alice.uid, connection: UUID())
-    let first = try challenge(act(good)), second = try challenge(act(good), from: other)
+    let first = try challenge(act(good))
+    let second = try challenge(act(good), from: other)
     XCTAssertFalse(second.text.hasPrefix("REPEAT"))
     _ = result(try send(.proof(proof(first, act(good)))))
     // The user approved the second one without knowing about the first.
@@ -487,7 +504,8 @@ final class ServiceAgentTests: ServiceTestCase {
 
   func testRequestsUnderWayAreLimited() throws {
     let good = try grant(rule())
-    let gate = DispatchSemaphore(value: 0), done = DispatchGroup()
+    let gate = DispatchSemaphore(value: 0)
+    let done = DispatchGroup()
     site.during = { gate.wait() }
     func ask(_ peer: Peer) throws -> Data {
       try Wire.encode(ClientMessage.proof(proof(challenge(use(good), from: peer), use(good))))
@@ -502,7 +520,9 @@ final class ServiceAgentTests: ServiceTestCase {
     service.handle(try ask(alice), from: alice) {
       if case .failed(let text, _)? = try? Wire.decode(ServiceMessage.self, from: $0),
         text.contains("Too many")
-      { refused.fulfill() }
+      {
+        refused.fulfill()
+      }
     }
     wait(for: [refused], timeout: 2)
     for _ in 0..<17 { gate.signal() }
@@ -525,7 +545,8 @@ final class ServiceAgentTests: ServiceTestCase {
   }
 
   func testShortApprovalEndsAfterAFailureARefusalOrANewKey() throws {
-    let good = try grant(rule(minutes: 5)), other = try grant(rule(agent: .claude))
+    let good = try grant(rule(minutes: 5))
+    let other = try grant(rule(agent: .claude))
     func isOver(line: UInt = #line) throws {
       guard case .challenge = try send(.request(use(good))) else {
         return XCTFail("Still approved", line: line)
@@ -571,7 +592,8 @@ final class ServiceAgentTests: ServiceTestCase {
 
   func testEmergencyRevocationEndsOnlyMatchingAccess() throws {
     let elsewhere = Workspace(path: "/tmp/other", device: 1, inode: 3)
-    let mine = try grant(rule(minutes: 5)), claude = try grant(rule(agent: .claude, minutes: 5))
+    let mine = try grant(rule(minutes: 5))
+    let claude = try grant(rule(agent: .claude, minutes: 5))
     let other = try grant(rule(workspace: elsewhere, minutes: 5))
     for rule in [mine, claude, other] { _ = try approve(use(rule)) }
     let second = Peer(uid: alice.uid, connection: UUID())
@@ -595,7 +617,8 @@ final class ServiceAgentTests: ServiceTestCase {
   }
 
   func testDamagedGrantStopsNothingElseAndCanBeCleared() throws {
-    let good = try grant(rule()), bad = try grant(rule(agent: .claude))
+    let good = try grant(rule())
+    let bad = try grant(rule(agent: .claude))
     let folder = root.appendingPathComponent("users/501/grants")
     try Data("{".utf8).write(to: folder.appendingPathComponent(bad.id.uuidString + ".json"))
     guard case .grants(let rules, let damaged, _) = try send(.request(.grants(after: ""))) else {
@@ -611,7 +634,8 @@ final class ServiceAgentTests: ServiceTestCase {
   }
 
   func testUnreadableGrantCannotBlockRevocation() throws {
-    let good = try grant(rule()), bad = try grant(rule(agent: .claude))
+    let good = try grant(rule())
+    let bad = try grant(rule(agent: .claude))
     let file = root.appendingPathComponent("users/501/grants/\(bad.id.uuidString).json")
     chmod(file.path, 0)
     // A later entry with this name could inherit it, so the entry has to stay for now.
@@ -627,8 +651,11 @@ final class ServiceAgentTests: ServiceTestCase {
       let good = try grant(rule())
       XCTAssertEqual(try approve(request), .done)
       XCTAssertEqual(try grants(), [])
-      XCTAssertEqual(try send(.request(.add(
-        name: "app/token", value: "tok_9", description: "", rule: url))), .done)
+      XCTAssertEqual(
+        try send(
+          .request(
+            .add(
+              name: "app/token", value: "tok_9", description: "", rule: url))), .done)
       assertDenied(try send(.request(use(good))))
     }
     try grant(rule())
@@ -645,7 +672,8 @@ final class ServiceAgentTests: ServiceTestCase {
     let log = root.appendingPathComponent("users/501/history.log")
     try Data(lines.utf8).write(to: log)
     XCTAssertEqual(chmod(log.path, 0o600), 0)
-    var data = Data(), more = true
+    var data = Data()
+    var more = true
     while more {
       guard case .history(let part, let next) = try send(.request(.history(skip: data.count))) else {
         return XCTFail()

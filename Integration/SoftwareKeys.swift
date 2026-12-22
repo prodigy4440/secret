@@ -12,9 +12,10 @@ enum Platform {
 
   /// A pretend website, controlled by files that the test and the service can both reach.
   static let web: Web = {
-    let folder = setting["FIXTURE_SERVICE"].map {
-      URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("web")
-    } ?? URL(fileURLWithPath: "/private/tmp/\(marker)-web")
+    let folder =
+      setting["FIXTURE_SERVICE"].map {
+        URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("web")
+      } ?? URL(fileURLWithPath: "/private/tmp/\(marker)-web")
     func file(_ name: String) -> String? {
       try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
     }

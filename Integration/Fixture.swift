@@ -10,9 +10,11 @@ struct Store {
   let native: Bool
   let audit = Audit()
   init(native: Bool = false) { self.native = native }
-  func agent(_ pid:pid_t) throws -> Client { .codex }
-  func checkEndpoint(_ url:URL,name:String) async throws {
-    guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else { throw Denied("Bad target") }
+  func agent(_ pid: pid_t) throws -> Client { .codex }
+  func checkEndpoint(_ url: URL, name: String) async throws {
+    guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else {
+      throw Denied("Bad target")
+    }
   }
   func review(_ text: String) throws {
     if FileManager.default.fileExists(atPath: "fixture-review-refused") { throw Denied("Refused") }
@@ -69,9 +71,11 @@ struct Store {
       return
     }
     if Self.setting["FIXTURE_DENY"] != nil { throw Denied("Refused") }
-    guard Self.setting["FIXTURE_STORE"] != nil ||
-      reason.hasPrefix("Allow ") || reason.hasPrefix("GET https://example.invalid ")
-        || reason.hasPrefix("Read status, plan.name, missing from https://example.invalid ") || reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
+    guard
+      Self.setting["FIXTURE_STORE"] != nil || reason.hasPrefix("Allow ")
+        || reason.hasPrefix("GET https://example.invalid ")
+        || reason.hasPrefix("Read status, plan.name, missing from https://example.invalid ")
+        || reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
     else {
       throw Denied("Simulated biometric cancellation")
     }
@@ -137,7 +141,10 @@ struct Store {
       let rotated = FileManager.default.fileExists(atPath: "fixture-rotated")
       let changed = FileManager.default.fileExists(atPath: "fixture-url-changed")
       let url = changed ? "https://changed.invalid" : "https://example.invalid"
-      return [kSecAttrGeneric as String: Data(url.utf8), kSecAttrModificationDate as String: Date(timeIntervalSince1970: rotated ? 1 : 0)]
+      return [
+        kSecAttrGeneric as String: Data(url.utf8),
+        kSecAttrModificationDate as String: Date(timeIntervalSince1970: rotated ? 1 : 0),
+      ]
     }
     return [:]
   }

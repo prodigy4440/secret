@@ -22,8 +22,9 @@ final class InstallTests: XCTestCase {
   }
 
   func testLaunchFileRunsOnlyTheApprovedProgram() throws {
-    let plist = try PropertyListSerialization.propertyList(
-      from: Installer.launchFile(), format: nil) as! JSON
+    let plist =
+      try PropertyListSerialization.propertyList(
+        from: Installer.launchFile(), format: nil) as! JSON
     XCTAssertEqual(
       Set(plist.keys),
       ["Label", "UserName", "GroupName", "ProgramArguments", "MachServices", "Umask"])
@@ -67,7 +68,8 @@ final class InstallTests: XCTestCase {
   }
 
   func testApprovalRecordAcceptsOnlyKnownContent() throws {
-    let hash = String(repeating: "a1", count: 20), other = String(repeating: "b2", count: 20)
+    let hash = String(repeating: "a1", count: 20)
+    let other = String(repeating: "b2", count: 20)
     func record(_ format: Int = 1, hashes: [String], account: uid_t = 389) -> InstallRecord {
       InstallRecord(format: format, version: "0.6.0", hashes: hashes, account: account)
     }
@@ -121,9 +123,12 @@ final class InstallTests: XCTestCase {
     try FileManager.default.createDirectory(at: safe, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     func build(_ text: String) throws -> (content: Data, requirement: String) {
-      let source = folder.appendingPathComponent("\(text).c"), path = folder.path + "/" + text
-      try Data("#include <stdio.h>\nint main(int c, char **v) { printf(\"\(text) %s %s\\n\", v[1], v[2]); }".utf8)
-        .write(to: source)
+      let source = folder.appendingPathComponent("\(text).c")
+      let path = folder.path + "/" + text
+      try Data(
+        "#include <stdio.h>\nint main(int c, char **v) { printf(\"\(text) %s %s\\n\", v[1], v[2]); }".utf8
+      )
+      .write(to: source)
       try Command.check(
         "/usr/bin/xcrun", ["clang", "-arch", "arm64", "-arch", "x86_64", source.path, "-o", path])
       try Command.check("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", path])
@@ -138,7 +143,8 @@ final class InstallTests: XCTestCase {
       XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: safe.path), [])
       return (result.status, String(decoding: result.output, as: UTF8.self))
     }
-    let good = try build("good"), evil = try build("evil")
+    let good = try build("good")
+    let evil = try build("evil")
     var result = try run(good.content, size: good.content.count, good.requirement)
     XCTAssertEqual(result.0, 0)
     XCTAssertEqual(result.1, "good service admin-install\n")
@@ -159,7 +165,8 @@ final class InstallTests: XCTestCase {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try Data().write(to: file)
     defer { try? FileManager.default.removeItem(at: file) }
-    let log = open(file.path, O_WRONLY | O_APPEND), saved = dup(2)
+    let log = open(file.path, O_WRONLY | O_APPEND)
+    let saved = dup(2)
     dup2(log, 2)
     defer { close(log) }
     let noisy = try? Command.run("/bin/sh", ["-c", "echo shown >&2; exit 5"])
@@ -268,7 +275,8 @@ final class LinkTests: XCTestCase {
 
   func testBusyReadersCannotKeepARevocationOut() throws {
     // Saving an entry takes a while, so everything else has to wait.
-    let saving = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0)
+    let saving = DispatchSemaphore(value: 0)
+    let finish = DispatchSemaphore(value: 0)
     host.stop()
     vault.reached = { step in
       guard step == .written else { return }
@@ -280,8 +288,10 @@ final class LinkTests: XCTestCase {
     let limit = ServiceHost.maximumConnections
     let all = DispatchGroup()
     let clients = (1..<limit).map { _ in client() }
-    let adding = client(), revoking = client()
-    var added: ServiceMessage?, revoked: ServiceMessage?
+    let adding = client()
+    let revoking = client()
+    var added: ServiceMessage?
+    var revoked: ServiceMessage?
     let threads = { (work: @escaping () -> Void) in
       all.enter()
       Thread.detachNewThread {

@@ -135,7 +135,8 @@ private final class Exchange: NSObject, URLSessionDataDelegate, @unchecked Senda
   /// Without this, macOS answers a 401 sign-in challenge by sending the change again.
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) ->
+    completionHandler:
+      @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) ->
       Void
   ) {
     // TLS checks have no HTTP reply yet and keep their normal handling.

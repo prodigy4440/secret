@@ -72,7 +72,8 @@ final class ActionTests: XCTestCase {
   func testDifferentChoicesNeverLookTheSame() throws {
     let action = try action(
       #"{"name":"a","method":"POST","url":"https://a.example/","body":{"a":"{{a}}","b":"{{b}}"},"#
-        + #""choices":{"a":["x","x, b=y","say \"hi\"","Live check","web: POST other.example"],"b":["y, b=y","y"]}}"#)
+        + #""choices":{"a":["x","x, b=y","say \"hi\"","Live check","web: POST other.example"],"b":["y, b=y","y"]}}"#
+    )
     let first = try action.choose(["a": "x", "b": "y, b=y"]).summary
     let second = try action.choose(["a": "x, b=y", "b": "y"]).summary
     XCTAssertEqual(first, #"a=x, b="y, b=y""#)

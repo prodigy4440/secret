@@ -105,7 +105,9 @@ final class Places {
   private func load() throws -> (entries: [IsolatedEntry], damaged: [DamagedEntry]) {
     if let saved { return saved }
     guard try client() != nil else { return ([], []) }
-    var entries: [IsolatedEntry] = [], damaged: [DamagedEntry] = [], more = true
+    var entries: [IsolatedEntry] = []
+    var damaged: [DamagedEntry] = []
+    var more = true
     while more {
       guard
         case .entries(let page, let bad, let next) = try request(
@@ -197,7 +199,9 @@ final class Places {
 
   func grants() throws -> (rules: [AccessRule], damaged: [String]) {
     guard try client() != nil else { return ([], []) }
-    var rules: [AccessRule] = [], damaged: [String] = [], more = true
+    var rules: [AccessRule] = []
+    var damaged: [String] = []
+    var more = true
     while more {
       guard
         case .grants(let page, let bad, let next) = try request(
@@ -234,7 +238,8 @@ final class Places {
     let local = plainHistory(try Audit.history())
     do {
       guard try client() != nil else { return local }
-      var other = Data(), more = true
+      var other = Data()
+      var more = true
       while more {
         guard case .history(let part, let next) = try request(.history(skip: other.count)),
           !next || !part.isEmpty
@@ -273,7 +278,8 @@ final class Places {
       return true
     case "allow" where args.count >= 3:
       guard try isIsolated(args[2]), let entry = try entry(args[2]) else { return false }
-      let request = try parseAllow(Array(args.dropFirst())), workspace = try Workspace.current()
+      let request = try parseAllow(Array(args.dropFirst()))
+      let workspace = try Workspace.current()
       var rule = try request.rule(workspace: workspace, policy: entry.rule)
       if rule.action != nil {
         try store.review(rule.reviewText)
@@ -298,7 +304,8 @@ final class Places {
   /// Removes access in both places. A problem in one never stops the other.
   private func revoke(_ args: [String]) throws {
     guard let filter = GrantFilter(args) else { throw Failure(usage) }
-    var count = 0, problems: [String] = []
+    var count = 0
+    var problems: [String] = []
     do {
       if case .revoked(let removed, let damaged, let sending)? = try revokeIsolated(filter) {
         count += removed
@@ -318,8 +325,9 @@ final class Places {
       let local = try AccessFile().revoke(filter, audit: store.audit)
       count += local.count
       if filter != .all, !local.damaged.isEmpty, args.count == 2 {
-        note("Damaged grants cannot be used, but were not removed: "
-          + local.damaged.joined(separator: ", "))
+        note(
+          "Damaged grants cannot be used, but were not removed: "
+            + local.damaged.joined(separator: ", "))
       }
     } catch { problems.append("\(error)") }
     if args.count == 1, filter != .all {

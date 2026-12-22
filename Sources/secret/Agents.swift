@@ -55,8 +55,7 @@ struct Agents {
     guard fm.isReadableFile(atPath: guide.path) else {
       throw Failure("Missing shared skill. Run ./install.sh first.")
     }
-    if fm.contentsEqual(atPath: guide.path, andPath: target.appendingPathComponent("SKILL.md").path)
-    {
+    if fm.contentsEqual(atPath: guide.path, andPath: target.appendingPathComponent("SKILL.md").path) {
       return
     }
     let parent = target.deletingLastPathComponent()
@@ -68,15 +67,16 @@ struct Agents {
   func run(_ args: [String]) throws {
     let rows = status()
     let detected = rows.filter { $0.detected && $0.name != "orca" }.map(\.name)
-    if args == ["agents","verify"] {
+    if args == ["agents", "verify"] {
       var failed = false
       for client in Client.allCases {
-        guard let path = paths.map({ $0 + "/" + client.rawValue }).first(where:fm.isExecutableFile(atPath:)) else {
+        guard let path = paths.map({ $0 + "/" + client.rawValue }).first(where: fm.isExecutableFile(atPath:))
+        else {
           print("\(client.rawValue): not on PATH")
           continue
         }
         do {
-          try client.verifyExecutable(URL(fileURLWithPath:path))
+          try client.verifyExecutable(URL(fileURLWithPath: path))
           print("\(client.rawValue): signature verified")
         } catch {
           print("\(client.rawValue): \(error)")

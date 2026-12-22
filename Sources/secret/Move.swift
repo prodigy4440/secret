@@ -128,7 +128,8 @@ struct Move {
       }
     }
     try each(names) { name in
-      let before = originals[name]!, value = before.value
+      let before = originals[name]!
+      let value = before.value
       if let entry = try places.entry(name) {
         try check(name, equals: entry)
         _ = try places.request(.compare(name: name, value: value))
@@ -184,7 +185,8 @@ struct Move {
     login: Set<String>
   ) throws {
     try each(names) { name in
-      let entry = entries[name]!, value = values[name]!
+      let entry = entries[name]!
+      let value = values[name]!
       if !login.contains(name) {
         let copy = BackupEntry(
           name: name, value: value, description: entry.description, rule: entry.rule)

@@ -317,7 +317,9 @@ extension Places {
     let data = try Backup.read(source)
     let entries = try Backup.open(data, passphrase: hiddenValue("Backup passphrase: "))
     let existing = Set(try store.names()).union(isolated)
-    var new: [BackupEntry] = [], kept: [String] = [], skipped = 0
+    var new: [BackupEntry] = []
+    var kept: [String] = []
+    var skipped = 0
     for entry in entries {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       if existing.contains(entry.name) {
