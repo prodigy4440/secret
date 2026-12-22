@@ -65,7 +65,7 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 - [x] Verify temporary approvals clear on service restart or crash and no stale session access is reused
 - [x] Add emergency grant revocation for all grants or a selected agent/workspace, clearing broker-side temporary approvals
 - [x] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
-- [ ] Back up and restore isolated entries, and pass the attack checks and a security review
+- [x] Back up and restore isolated entries, and pass the attack checks and a security review
 
 ## v0.7.0 — CLI authenticator support
 
