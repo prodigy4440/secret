@@ -1,16 +1,24 @@
 """Agent access to isolated credentials, with a pretend website, Touch ID and login Keychain.
 Normally the service runs inside each test program. In CI, `agents.py installed` uses a really
 installed service instead."""
+import base64
 import datetime
+import hashlib
+import hmac
 import json
 import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
 import traceback
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import terminals  # noqa: E402
 
 INSTALLED = sys.argv[1:] == ["installed"]
 MARKER = "secret-fixture-software-keys"
@@ -580,6 +588,92 @@ def many_connections():
         agent.close()
 
 
+SEED = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+def code_at(seconds):
+    digest = hmac.new(base64.b32decode(SEED), struct.pack(">Q", int(seconds) // 30), hashlib.sha1).digest()
+    start = digest[-1] & 15
+    return str((struct.unpack(">I", digest[start:start + 4])[0] & 0x7FFFFFFF) % 10**6).zfill(6)
+
+
+def codes():
+    reset("app/token", plain=["app/plain"])
+    settings = {"FIXTURE_STORE": str(store)} if INSTALLED else {
+        "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)}
+    for name in ("site/otp", "other/otp"):
+        status, out = terminals.drive(program, ["otp", "add", name], [("setup key: ", SEED + "\n")], settings)
+        assert status == 0, out
+    for name in ("app/plain", "app/token", "app/missing"):
+        assert SEED not in allow(name, "--otp", ok=False)
+    assert "--otp" in allow("site/otp", "--broker", ok=False)
+    grant = allow("site/otp", "--otp", "--expires", "7d")
+    allow("other/otp")
+    allow("app/token", "--broker")
+    summary = {rule["id"]: rule for rule in listed()}[grant]
+    assert summary["kind"] == "otp" and summary["isolated"] and "url" not in summary, summary
+    agent = Agent()
+    failed, text = agent.call("secret_list")
+    scopes = {entry["name"]: entry["scope"] for entry in json.loads(text)}
+    assert scopes == {"app/token": "check", "other/otp": "metadata", "site/otp": "otp"}, scopes
+    for count in (1, 2):
+        before = time.time()
+        failed, text = agent.call("secret_otp", name="site/otp")
+        reply = json.loads(text)
+        assert not failed and set(reply) == {"code", "seconds_left"} and 1 <= reply["seconds_left"] <= 30, text
+        assert reply["code"] in (code_at(before), code_at(time.time())), text
+        assert len(agent.prompts()) == count, "every code needs its own approval"
+    prompt = agent.prompts()[0]
+    assert prompt.startswith("Give codex the current code for site/otp in ") and "will see" in prompt, prompt
+    for tool, name in (("secret_otp", "app/token"), ("secret_otp", "app/plain"), ("secret_otp", "other/otp"),
+                       ("secret_otp", "none"), ("secret_check", "site/otp"), ("secret_fetch", "site/otp")):
+        assert agent.call(tool, name=name) == (True, "access_denied"), (tool, name)
+    assert agent.call("secret_otp", name="site/otp", time=0) == (True, "invalid_arguments")
+    assert len(agent.prompts()) == 2 and SEED not in agent.errors()
+    # Another folder.
+    (work / "elsewhere").mkdir(exist_ok=True)
+    stranger = Agent(cwd=work / "elsewhere")
+    assert stranger.call("secret_otp", name="site/otp") == (True, "access_denied")
+    stranger.close()
+    history = run("history", "--agent", "codex")
+    assert "/otp site/otp success" in history
+    assert SEED not in history and reply["code"] not in history
+    run("access", "revoke", grant)
+    assert agent.call("secret_otp", name="site/otp") == (True, "access_denied")
+    agent.close()
+    # Cancelling or revoking while the prompt is open gives nothing.
+    allow("site/otp", "--otp")
+    agent = Agent(FIXTURE_PROMPT_SECONDS="3")
+    request = agent.start_call("secret_otp", name="site/otp")
+    wait_for(agent.prompts)
+    agent.write({"method": "notifications/cancelled", "params": {"requestId": request}})
+    if INSTALLED:
+        # An installed service sees every program's prompts.
+        agent.start_call("secret_otp", name="site/otp")
+        wait_for(lambda: len(agent.prompts()) == 2)
+        run("access", "revoke", "--all")
+        assert agent.result() == (True, "access_denied")
+    else:
+        assert agent.names() == ["app/token", "other/otp", "site/otp"]
+    agent.close()
+    # Never from the login Keychain, whatever other grants or forged grant files are there.
+    reset()
+    login(stray=(f"otpauth://totp/secret?secret={SEED}&algorithm=SHA1&digits=6&period=30", "otp"),
+          web=(TOKEN, URL))
+    assert "not an isolated" in allow("stray", "--otp", ok=False)
+    real = allow("web", "--broker")
+    forged = json.loads((grants / f"{real}.json").read_text())
+    forged["grant"].update(id="00000000-0000-4000-8000-000000000001", name="stray", kind="otp")
+    del forged["grant"]["url"]
+    (grants / f"{forged['grant']['id']}.json").write_text(json.dumps(forged))
+    agent = Agent()
+    assert agent.names() == ["web"], "the forged grant is valid, but not offered"
+    for name in ("stray", "web"):
+        assert agent.call("secret_otp", name=name) == (True, "access_denied"), name
+    assert requests() == []
+    agent.close()
+
+
 def real_website():
     """The service's own account can reach the internet. GitHub refuses the made-up token."""
     reset()
@@ -593,7 +687,7 @@ def real_website():
     agent.close()
 
 
-checks = [checking_and_fetching, broker_command, changes, giving_up, access_ends_during_a_prompt,
+checks = [checking_and_fetching, codes, broker_command, changes, giving_up, access_ends_during_a_prompt,
           agent_dies_during_a_change, folder_moves_during_a_prompt, revoking_while_access_is_being_given,
           slow_review, cleaning_up_grants, emergency_revocation, local_files_have_no_effect, grants_end_with_the_entry]
 checks += [service_killed, many_connections, real_website] if INSTALLED else [without_the_service, stuck_service, service_stops_after_approval]

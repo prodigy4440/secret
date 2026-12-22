@@ -78,8 +78,14 @@ struct Workspace: Codable, Hashable {
 }
 
 struct AccessRule: Codable, Hashable {
-  /// What the agent may do with the credential. None of these return its value.
-  enum Kind: String, Codable { case metadata, check, fetch, action }
+  /// What the agent may do with the credential. None of these return its value. `otp` returns codes
+  /// made from an authenticator setup key.
+  enum Kind: String, Codable {
+    case metadata, check, fetch, action, otp
+
+    /// Changes and codes can do more harm, so access to them ends sooner.
+    var isShort: Bool { self == .action || self == .otp }
+  }
 
   let id: UUID
   let agent: Client
@@ -123,7 +129,7 @@ struct AccessRule: Codable, Hashable {
       throw Failure("Use 0–15 minutes for non-production broker checks only")
     }
     if let url { _ = try endpoint(url) }
-    guard (kind == .metadata) == (url == nil), (kind == .fetch) == (fields != nil),
+    guard (kind == .metadata || kind == .otp) == (url == nil), (kind == .fetch) == (fields != nil),
       (kind == .action) == (action != nil), action == nil || (action?.url == url && minutes == 0)
     else {
       throw Failure("Grant type does not match its limits")
@@ -132,15 +138,15 @@ struct AccessRule: Codable, Hashable {
     case (nil, nil): break
     case (let created?, let expires?):
       let seconds = expires.timeIntervalSince(created)
-      guard Self.lifetime.contains(seconds), kind != .action || seconds <= Self.actionLifetime else {
-        throw Failure("Grants last from 1 hour to 90 days, or 30 days for actions")
+      guard Self.lifetime.contains(seconds), !kind.isShort || seconds <= Self.shortLifetime else {
+        throw Failure("Grants last from 1 hour to 90 days, or 30 days for actions and codes")
       }
     default: throw Failure("Incomplete grant dates")
     }
   }
 
   static let lifetime: ClosedRange<TimeInterval> = 3600...(90 * 86400)
-  static let actionLifetime: TimeInterval = 30 * 86400
+  static let shortLifetime: TimeInterval = 30 * 86400
 
   /// A credential can have one normal grant, plus any number of differently named actions.
   func conflicts(with other: AccessRule) -> Bool {
@@ -300,6 +306,7 @@ struct AccessFile {
     }
     guard args.first == "allow" else { throw Failure(usage) }
     let request = try parseAllow(Array(args.dropFirst()))
+    guard request.kind != .otp else { throw Failure("\(request.name) is not an isolated authenticator code") }
     let agent = request.agent
     let name = request.name
     let workspace = try Workspace.current()

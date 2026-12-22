@@ -33,6 +33,9 @@ extension Service {
     guard let created = rule.created, abs(created.timeIntervalSince(date())) < 120 else {
       throw Failure("New grants must start now and expire")
     }
+    guard rule.kind != .otp || EntryKind(rule: entry.rule) == .code else {
+      throw Failure("\(rule.name) is not an authenticator code")
+    }
     if let action = rule.action {
       try checkHost(of: action.url, matches: entry.rule)
     } else if let url = rule.url {
@@ -119,6 +122,9 @@ extension Service {
       guard let action = grant.action else { throw Denied("No matching permission") }
       _ = try action.choose(choices.mapValues(\.json))
       try checkHost(of: action.url, matches: rule)
+    case .code:
+      guard grant.kind == .otp else { throw Denied("No matching permission") }
+      guard EntryKind(rule: rule) == .code else { throw Denied("Policy changed") }
     }
   }
 
@@ -138,7 +144,9 @@ extension Service {
   func covers(_ grant: AccessRule, entry: Vault.Entry, request: ServiceRequest, from peer: Peer)
     -> Bool
   {
-    guard let limits = try? limits(grant, uid: peer.uid), grant.action == nil else { return false }
+    guard request.usesWeb, grant.action == nil, let limits = try? limits(grant, uid: peer.uid) else {
+      return false
+    }
     return leases.isActive(
       grant: grant.id, limits: limits, revision: entry.details.revision,
       connection: peer.connection, now: uptime())

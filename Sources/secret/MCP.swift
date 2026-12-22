@@ -105,6 +105,16 @@ final class MCPServer {
       ] as JSON,
     ],
     [
+      "name": "secret_otp",
+      "description":
+        "Get the current sign-in code of an authenticator with otp scope. The user approves every request, and the code becomes part of this conversation. Use it only for the sign-in the user asked for. Never repeat it, save it or send it anywhere else.",
+      "annotations": ["readOnlyHint": true],
+      "inputSchema": [
+        "type": "object", "properties": ["name": ["type": "string"]], "required": ["name"],
+        "additionalProperties": false,
+      ] as JSON,
+    ],
+    [
       "name": "secret_lock", "description": "Clear temporary approvals in this session.",
       "inputSchema": ["type": "object", "properties": JSON(), "additionalProperties": false] as JSON,
     ],
@@ -152,7 +162,7 @@ final class MCPServer {
       // Grant files in this account cannot affect isolated entries, even when damaged.
       let rules = try other.rules.isEmpty ? local.get() : (try? local.get()) ?? []
       let existing = Set(try store.names()).subtracting(other.isolated)
-      let entries = (rules.filter { existing.contains($0.name) } + other.rules)
+      let entries = (rules.filter { existing.contains($0.name) && $0.kind != .otp } + other.rules)
         .map {
           Listing(
             name: $0.name, scope: $0.kind, fields: $0.fields, action: $0.action?.name,
@@ -160,6 +170,8 @@ final class MCPServer {
         }
       return Output(text: String(decoding: try JSONEncoder().encode(entries), as: UTF8.self))
     }
+    // Only the service keeps setup keys.
+    guard tool != "secret_otp" else { throw Denied("No matching permission") }
     let rules = try files.matching(agent, workspace)
     if tool == "secret_act" {
       return try await act(args, rules: rules, agent: agent, label: label, call: call)
@@ -276,15 +288,16 @@ final class MCPServer {
     _ tool: String, _ name: String, _ args: JSON, _ places: Places, agent: Client, call: Cancellation
   ) throws -> Output {
     let changing = tool == "secret_act"
+    let coding = tool == "secret_otp"
     guard
       let rule = try places.grants().rules.first(where: {
         $0.agent == agent && $0.workspace == workspace && $0.name == name && $0.active(at: Date())
           && (changing
             ? $0.action != nil && $0.action?.name == args["action"] as? String
-            : $0.url != nil && $0.action == nil)
+            : coding ? $0.kind == .otp : $0.url != nil && $0.action == nil)
       })
     else { throw Denied("No matching permission") }
-    var how = tool == "secret_fetch" ? GrantUse.How.fetch : .check
+    var how = coding ? GrantUse.How.code : tool == "secret_fetch" ? .fetch : .check
     if changing, let action = rule.action {
       let choices = args["choices"] as? JSON ?? [:]
       _ = try action.choose(choices)
@@ -304,7 +317,10 @@ final class MCPServer {
     } catch is Unanswered where changing && sent {
       return try Output(Outcome.unknown(status: nil).report(fields: nil))
     }
-    guard case .result(let text, let audit, let receipt) = reply else {
+    if coding, case .code(let digits, let seconds) = reply {
+      return Output(text: try jsonText(["code": digits, "seconds_left": seconds] as JSON))
+    }
+    guard !coding, case .result(let text, let audit, let receipt) = reply else {
       throw Failure("Unexpected answer from the secret service")
     }
     if let receipt { settleIsolated = { _ = try? places.request(.settle(receipt)) } }
@@ -314,7 +330,7 @@ final class MCPServer {
 
   private static func validArguments(_ tool: String, _ args: JSON) -> Bool {
     switch tool {
-    case "secret_check", "secret_fetch": return args.count == 1 && args["name"] is String
+    case "secret_check", "secret_fetch", "secret_otp": return args.count == 1 && args["name"] is String
     case "secret_act":
       return Set(args.keys).isSubset(of: ["name", "action", "choices"])
         && args["name"] is String && args["action"] is String

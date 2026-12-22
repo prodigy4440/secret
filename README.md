@@ -3,7 +3,7 @@
 A macOS command line tool that lets your programs and coding agents use passwords and API tokens without pasting them into files, prompts or shell history.
 
 - **Run programs with credentials.** `secret run` passes a value to one command as an environment variable.
-- **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential.
+- **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential. The one thing it can receive is a sign-in code, if you allow that.
 - **Keep other programs out.** An optional background service encrypts credentials under its own macOS account and checks every Touch ID approval itself.
 - **Recover them.** One encrypted file backs up everything.
 
@@ -148,7 +148,7 @@ secret otp github/otp --copy
 
 When a site shows a QR code, choose the option to enter a key by hand, and paste that key. An `otpauth://` address works too. `secret` then prints a first code to finish the setup. If a site refuses your codes, check your Mac's clock.
 
-The setup key is never shown again. `secret rotate NAME` replaces it, and `rename`, `edit` and `delete` work as usual. Codes cannot be used with `get`, `copy`, `run` or MCP, or moved to the login Keychain.
+The setup key is never shown again. `secret rotate NAME` replaces it, and `rename`, `edit` and `delete` work as usual. Codes cannot be used with `get`, `copy` or `run`, or moved to the login Keychain. An agent can only ask for one if you [allow it](#sign-in-codes-for-agents).
 
 - `secret backup` includes your setup keys. That is the only way they can leave the service. Still keep each site's recovery codes somewhere other than this Mac.
 - Keeping passwords and codes on one Mac is convenient, but someone who can pass Touch ID there can get both. For your most important accounts, use a separate device or a passkey.
@@ -157,7 +157,7 @@ The setup key is never shown again. `secret rotate NAME` replaces it, and `renam
 
 ## Agent access through MCP
 
-The stdio MCP server exposes only five tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_act` runs a change you defined, using only choices you listed. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
+The stdio MCP server exposes only six tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_act` runs a change you defined, using only choices you listed. `secret_otp` returns a sign-in code if you [allowed that](#sign-in-codes-for-agents). `secret_lock` clears the server process's temporary approvals. None returns passwords, tokens or setup keys, or accepts a command, URL or bearer token from the caller.
 
 Configure a grant from the intended project directory:
 
@@ -174,11 +174,26 @@ secret access revoke --workspace FOLDER
 
 The credential must already have a fixed endpoint, registered with `secret protect NAME HTTPS_URL`.
 
-New grants expire after 30 days unless you pass `--expires` with 1h to 90d. An expired grant stops working at once, stays visible in `secret access list` with `"expired":true`, and is replaced when you allow the same credential again. Revoke an active grant before changing it. Grants made by v0.4.0 keep working and do not expire.
+New grants expire after 30 days unless you pass `--expires` with 1h to 90d. Grants for actions and sign-in codes last 7 days, and 30 days at most. An expired grant stops working at once, stays visible in `secret access list` with `"expired":true`, and is replaced when you allow the same credential again. Revoke an active grant before changing it. Grants made by v0.4.0 keep working and do not expire.
 
 If something looks wrong, revoke with `--all`, `--agent` or `--workspace`. This needs no Touch ID, because it only removes access. It takes effect at once: open agent prompts close, short approvals end and the next request is denied. It also works when a grant file is damaged. It cannot take back a value that a program already received, for example through `secret run`, or a change that was already sent. If a value may have leaked, replace it at the provider.
 
 `--fetch` takes up to 20 comma-separated fields, 200 characters in total. Use dots for nested objects, such as `plan.name`. Arrays are not supported. Agents receive text up to 256 characters, numbers and booleans. Missing or longer values, other types, and text containing line breaks, control characters or invisible characters are listed by name as unavailable. The whole response is refused if it contains the credential, including in escaped JSON text. Encoded forms such as Base64 are not detected. Returned text comes from an outside service, so agents should not treat it as instructions.
+
+### Sign-in codes for agents
+
+An agent that signs in to a site for you may need an [authenticator code](#authenticator-codes). You can let one agent ask for it, in one project directory:
+
+```sh
+secret access allow claude github/otp --otp --expires 7d
+```
+
+The agent calls `secret_otp` with the name and gets the code and how many seconds are left. Touch ID is needed for every code, and the prompt names the agent, the code and the directory. An approval is never reused.
+
+- **The agent sees the code.** It becomes part of the conversation and goes to the agent's provider. A code works for about a minute, and some sites accept it more than once in that time.
+- The setup key never leaves the service, and access to a code gives no access to the password of the same login. Access to the password gives no code either.
+- A code is not tied to a site. Before you approve, check that you asked for this sign-in and that the agent is on the right site. A web page or file the agent read could have told it to ask.
+- Without `--otp`, a grant for a code only shows the agent its name.
 
 ### Change actions
 

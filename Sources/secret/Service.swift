@@ -478,7 +478,7 @@ final class Service: @unchecked Sendable {
       try refuseCodes()
       _ = try endpoint(entries[0].details.rule)
     case .allow(let rule):
-      if rule.kind != .metadata { try refuseCodes() }
+      if rule.kind != .metadata && rule.kind != .otp { try refuseCodes() }
       try checkGrant(rule, entry: entries[0].details, uid: uid)
     // `checkUse` compares the grant with the entry.
     case .use: break
@@ -600,13 +600,14 @@ final class Service: @unchecked Sendable {
     }
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
-      .use, .exportValue:
+      .exportValue:
       throw Failure("Unexpected approval")
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Move.differ(name) }
     case .read: return .values(values)
-    case .code:
+    case .code, .use:
+      if case .use(let use) = waiting.request, use.how != .code { throw Failure("Unexpected approval") }
       // Worked out now, because the prompt may have been open for a while.
       let code = try OTP(stored: values[0]).code(at: date())
       return .code(digits: code.digits, seconds: code.seconds)
@@ -766,7 +767,8 @@ extension ServiceRequest {
 
   var usesWeb: Bool {
     switch self {
-    case .broker, .use: return true
+    case .broker: return true
+    case .use(let use): return use.how != .code
     default: return false
     }
   }
@@ -805,6 +807,7 @@ extension ServiceRequest {
       case .check: return "\(label)/check"
       case .fetch: return "\(label)/fetch"
       case .act: return "\(label)/act" + (grant?.action.map { "/\($0.name)" } ?? "")
+      case .code: return "\(label)/otp"
       }
     case .list: return "list"
     case .check: return "check"
@@ -844,8 +847,11 @@ extension ServiceRequest {
     case .allow(let rule): return rule.approval
     case .broker: return "GET \(entries.first?.rule ?? "") using \(list) and print the reply"
     case .use(let use):
-      guard case .act(let choices) = use.how else { return grant?.usePrompt ?? "" }
-      return grant?.actPrompt(Action.describe(choices)) ?? ""
+      switch use.how {
+      case .check, .fetch: return grant?.usePrompt ?? ""
+      case .act(let choices): return grant?.actPrompt(Action.describe(choices)) ?? ""
+      case .code: return grant?.codePrompt ?? ""
+      }
     case .read(_, .move): return "move \(list) to the login Keychain"
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"

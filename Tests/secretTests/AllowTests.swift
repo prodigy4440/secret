@@ -127,4 +127,21 @@ final class AllowTests: XCTestCase {
     XCTAssertEqual(active["expired"] as? Bool, false)
     XCTAssertEqual(try json(grant, grant.expires!)["expired"] as? Bool, true)
   }
+
+  func testCodes() throws {
+    let request = try parse("claude github/otp --otp")
+    XCTAssertEqual(request.kind, .otp)
+    XCTAssertEqual(request.lifetime, 7 * 86400)
+    XCTAssertEqual(try parse("claude github/otp --expires 30d --otp").lifetime, 30 * 86400)
+    for extra in ["--expires 31d", "--minutes 0", "--minutes 5", "--broker", "--fetch id", "--otp"] {
+      XCTAssertThrowsError(try parse("claude github/otp --otp \(extra)"), extra)
+    }
+    let folder = Workspace(path: "/w", device: 1, inode: 1)
+    let rule = try request.rule(workspace: folder, policy: "otp")
+    XCTAssertNil(rule.url)
+    XCTAssertEqual(try GrantFormat.decode(GrantFormat.encode(rule)), rule)
+    for policy in ["", "touch", "https://a.example/"] {
+      XCTAssertThrowsError(try request.rule(workspace: folder, policy: policy), policy)
+    }
+  }
 }

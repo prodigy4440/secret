@@ -79,7 +79,8 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("access allow codex git"), ["github/token"])
     XCTAssertEqual(
       complete("access allow codex a "),
-      ["--action", "--broker", "--expires", "--fetch", "--minutes"])
+      ["--action", "--broker", "--expires", "--fetch", "--minutes", "--otp"])
+    XCTAssertEqual(complete("access allow codex a --otp "), ["--expires"])
     XCTAssertEqual(complete("access allow codex a --action "), [])
     XCTAssertEqual(complete("access allow codex a --action f "), ["--expires"])
     XCTAssertEqual(complete("access allow codex a --broker "), ["--expires", "--minutes"])
