@@ -1,0 +1,85 @@
+import XCTest
+
+@testable import secret
+
+final class CompleteTests: XCTestCase {
+  let id = "548FAA3E-2D18-4913-AE20-87B01D65A339"
+
+  func complete(_ line: String) -> [String] {
+    Completion(
+      names: { ["app/dev/key", "app/prod/key", "bad;name", "$(touch x)", "github/token"] },
+      profiles: { parseProfiles("[dev]\nA = \"app/dev/key\"\n[ci-1]\n[bad;x]\n# [note]\n") },
+      grants: { [self.id] }
+    ).candidates(for: line.split(separator: " ", omittingEmptySubsequences: false).map(String.init))
+  }
+
+  func testCommands() {
+    XCTAssertEqual(complete("bro"), ["broker"])
+    XCTAssertEqual(complete("ac"), ["access"])
+    XCTAssertTrue(Set(complete("")).isSuperset(of: ["get", "run", "access", "--native"]))
+    XCTAssertFalse(complete("").contains("__complete"))
+    XCTAssertEqual(complete("--native ge"), ["generate", "get"])
+  }
+
+  func testNamesSkipShellSyntax() {
+    XCTAssertEqual(complete("get "), ["app/dev/key", "app/prod/key", "github/token"])
+    for command in ["copy", "info", "rotate", "set", "delete", "protect", "unprotect", "broker",
+      "exists", "edit", "rename", "list", "pick"]
+    {
+      XCTAssertEqual(complete("\(command) git"), ["github/token"], command)
+    }
+    for command in ["add", "generate", "search", "mcp", "setup"] {
+      XCTAssertEqual(complete("\(command) git"), [], command)
+    }
+    XCTAssertEqual(complete("get github/token "), [])
+  }
+
+  func testRunArguments() {
+    XCTAssertEqual(complete("run "), ["--env", "ci-1", "dev"])
+    XCTAssertEqual(complete("run --env "), [])
+    XCTAssertEqual(complete("run --env KEY=app/d"), ["KEY=app/dev/key"])
+    XCTAssertEqual(complete("run --env KEY="),
+      ["KEY=app/dev/key", "KEY=app/prod/key", "KEY=github/token"])
+    XCTAssertEqual(complete("run --env A=app/dev/key "), ["--", "--env"])
+    XCTAssertEqual(complete("run dev "), ["--"])
+    XCTAssertEqual(complete("run dev -- g"), [])
+    XCTAssertEqual(complete("init dev --env K=git"), ["K=github/token"])
+  }
+
+  func testAccess() {
+    XCTAssertEqual(complete("access "), ["allow", "list", "revoke"])
+    XCTAssertEqual(complete("access revoke 5"), [id])
+    XCTAssertEqual(complete("access allow c"), ["claude", "codex"])
+    XCTAssertEqual(complete("access allow codex git"), ["github/token"])
+    XCTAssertEqual(complete("access allow codex a "),
+      ["--action", "--broker", "--expires", "--fetch", "--minutes"])
+    XCTAssertEqual(complete("access allow codex a --action "), [])
+    XCTAssertEqual(complete("access allow codex a --action f "), ["--expires"])
+    XCTAssertEqual(complete("access allow codex a --broker "), ["--expires", "--minutes"])
+    XCTAssertEqual(complete("access allow codex a --minutes 5 "), ["--broker", "--expires", "--fetch"])
+  }
+
+  func testOtherArguments() {
+    XCTAssertEqual(complete("delete app/dev/key "), ["--yes"])
+    XCTAssertEqual(complete("set app/dev/key "), ["--description"])
+    XCTAssertEqual(complete("edit app/dev/key --description "), [])
+    XCTAssertEqual(complete("validate "), ["ci-1", "dev"])
+    XCTAssertEqual(complete("validate dev "), ["--json"])
+    XCTAssertEqual(complete("doctor "), ["--json"])
+    XCTAssertEqual(complete("completions "), ["bash", "fish", "zsh"])
+    XCTAssertEqual(complete("history --agent c"), ["claude", "codex"])
+    XCTAssertEqual(complete("agents "), ["install", "list", "verify"])
+    XCTAssertEqual(complete("agents install o"), ["omp"])
+    XCTAssertEqual(complete("import f.env app/dev "), ["--apply"])
+    XCTAssertEqual(complete("import "), [])
+  }
+
+  func testErrorsGiveNothing() {
+    struct Broken: Error {}
+    let failing = Completion(
+      names: { throw Broken() }, profiles: { throw Broken() }, grants: { throw Broken() })
+    XCTAssertEqual(failing.candidates(for: ["get", ""]), [])
+    XCTAssertEqual(failing.candidates(for: ["access", "revoke", ""]), [])
+    XCTAssertEqual(failing.candidates(for: []), [])
+  }
+}

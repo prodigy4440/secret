@@ -193,10 +193,20 @@ assert "Prompt closed" not in pathlib.Path("server-errors").read_text(), "wrong 
 server.cancel(request)
 server.ask("ping")  # A cancelled request gets no reply, so the next one is for the ping.
 assert time.time() - started < 3 and len(requests()) == before
+# A change cancelled while it waits in line never opens a prompt.
 request = server.start_act(service="web")
 wait_for(lambda: len(server.prompts()) == 2)
+server.cancel(server.start_act(service="api"))
+time.sleep(0.2)
+server.cancel(request)
+server.ask("ping")
+assert len(server.prompts()) == 2, "prompted for a cancelled change"
+server.write({"id": True, "method": "ping"})
+assert server.read()["error"]["message"] == "Invalid ID"
+request = server.start_act(service="web")
+wait_for(lambda: len(server.prompts()) == 3)
 server.close()
-assert pathlib.Path("server-errors").read_text().count("Prompt closed") == 2
+assert pathlib.Path("server-errors").read_text().count("Prompt closed") == 3
 assert len(requests()) == before, "sent after the client left"
 
 # Giving up after approving, but before sending, still sends nothing and leaves no warning.

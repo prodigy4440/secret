@@ -1,0 +1,173 @@
+import Foundation
+
+/// Suggests the next word of a command. It reads names only and never prompts or logs.
+struct Completion {
+  let names: () throws -> [String]
+  let profiles: () throws -> [String]
+  let grants: () throws -> [String]
+
+  /// The last word is the one being typed, and may be empty.
+  func candidates(for words: [String]) -> [String] {
+    guard let current = words.last else { return [] }
+    var prior = Array(words.dropLast())
+    let native = prior.first == "--native"
+    if native { prior.removeFirst() }
+    let found: [String]
+    if let command = prior.first {
+      found = (try? arguments(command, Array(prior.dropFirst()), current)) ?? []
+    } else {
+      found = commands.split(separator: " ").map(String.init) + (native ? [] : ["--native"])
+    }
+    return Set(found).filter { $0.hasPrefix(current) }.sorted()
+  }
+
+  private func arguments(_ command: String, _ args: [String], _ current: String) throws -> [String] {
+    let agents = Client.allCases.map(\.rawValue)
+    switch (command, args.count) {
+    case ("run", _), ("init", 1...): return try environment(command, args, current)
+    case ("access", 0): return ["allow", "list", "revoke"]
+    case ("access", 1) where args[0] == "revoke": return try grants()
+    case ("access", 1) where args[0] == "allow": return agents
+    case ("access", 2) where args[0] == "allow": return try safeNames()
+    case ("access", 3...) where args[0] == "allow": return grantOptions(Array(args.dropFirst(3)))
+    case ("agents", 0): return ["install", "list", "verify"]
+    case ("agents", 1) where args[0] == "list": return ["--json"]
+    case ("agents", 1...) where args[0] == "install": return agents.filter { !args.contains($0) }
+    case ("completions", 0): return ["bash", "fish", "zsh"]
+    case ("history", 0): return ["--agent"]
+    case ("history", 1): return agents
+    case ("import", 2): return ["--apply"]
+    case ("validate", 0): return try profiles()
+    case ("doctor", 0), ("version", 0): return ["--json"]
+    case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):
+      return args == ["--json"] ? [] : ["--json"]
+    case ("delete", 1), ("unprotect", 1): return ["--yes"]
+    case ("set", 1), ("edit", 1): return ["--description"]
+    case ("get", 0), ("copy", 0), ("info", 0), ("rotate", 0), ("set", 0), ("edit", 0),
+      ("delete", 0), ("protect", 0), ("unprotect", 0), ("broker", 0), ("exists", 0),
+      ("rename", 0), ("list", 0), ("pick", 0):
+      return try safeNames()
+    default: return []
+    }
+  }
+
+  /// `run` and `init` take KEY=NAME pairs. After `--` the shell completes the user's own command.
+  private func environment(_ command: String, _ args: [String], _ current: String) throws
+    -> [String]
+  {
+    if args.contains("--") { return [] }
+    if args.last == "--env" {
+      guard let equals = current.firstIndex(of: "=") else { return [] }
+      return try safeNames().map { current[...equals] + $0 }
+    }
+    if command == "init" { return ["--env"] }
+    if args.isEmpty { return ["--env"] + ((try? profiles()) ?? []) }
+    return args.first == "--env" ? ["--env", "--"] : ["--"]
+  }
+
+  private func grantOptions(_ used: [String]) -> [String] {
+    if let last = used.last, ["--fetch", "--action", "--minutes", "--expires"].contains(last) {
+      return []
+    }
+    var options = Set(["--broker", "--fetch", "--action", "--minutes", "--expires"])
+    let scopes: Set = ["--broker", "--fetch", "--action"]
+    if !scopes.isDisjoint(with: used) { options.subtract(scopes) }
+    if used.contains("--action") { options.remove("--minutes") }
+    if used.contains("--minutes") { options.remove("--action") }
+    return Array(options.subtracting(used))
+  }
+
+  /// Names go into a shell command line, so skip any that could carry shell syntax.
+  private func safeNames() throws -> [String] {
+    try names().filter { name in
+      name.utf8.allSatisfy { $0 < 128 } && (try? validate(name)) != nil
+    }
+  }
+}
+
+func parseProfiles(_ text: String) -> [String] {
+  text.split(whereSeparator: \.isNewline).compactMap { line in
+    line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+      .wholeMatch(of: #/\[([a-zA-Z0-9_-]+)\]/#).map { String($0.1) }
+  }
+}
+
+/// Each script asks `secret __complete` for candidates. Files are offered only where one is expected.
+func completions(_ shell: String) throws -> String {
+  switch shell {
+  case "zsh":
+    return #"""
+      _secret() {
+        local -a found
+        local split=${words[(ie)--]}
+        if (( split < CURRENT )); then
+          words=("${(@)words[split + 1, -1]}")
+          (( CURRENT -= split ))
+          _normal
+          return
+        fi
+        found=(${(f)"$(command secret __complete "${(@)words[2, CURRENT - 1]}" "$PREFIX" 2>/dev/null)"})
+        if (( $#found )); then
+          compadd -- "${found[@]}"
+        elif [[ $words[CURRENT-1] == (import|--action) ]]; then
+          _files
+        fi
+      }
+      compdef _secret secret
+      """#
+  case "bash":
+    // Written for bash 3.2, which macOS includes. Newer versions split words at "=".
+    return #"""
+      _secret() {
+        local -a typed
+        local word name last split= joined= i
+        for ((i = 1; i <= COMP_CWORD; i++)); do
+          word=${COMP_WORDS[i]}
+          last=$((${#typed[@]} - 1))
+          if [[ $last -ge 0 && ( $word == =* || ( -n $joined && -n $word ) ) ]]; then
+            typed[last]+=$word
+          else
+            typed+=("$word")
+          fi
+          joined=
+          [[ $word == *= ]] && joined=1
+        done
+        COMPREPLY=()
+        last=$((${#typed[@]} - 1))
+        for ((i = 0; i < last; i++)); do
+          if [[ ${typed[i]} == -- ]]; then
+            ((i == last - 1)) && COMPREPLY=($(compgen -c -- "${typed[last]}"))
+            return 0
+          fi
+        done
+        [[ ${typed[last]} == *=* && $COMP_WORDBREAKS == *=* ]] && split=1
+        while IFS= read -r name; do
+          [[ -n $split ]] && name=${name#*=}
+          COMPREPLY+=("$name")
+        done < <(command secret __complete "${typed[@]}" 2>/dev/null)
+      }
+      complete -o default -F _secret secret
+      """#
+  case "fish":
+    return #"""
+      function __secret_complete
+        set -l typed (commandline -opc)
+        set -l current (commandline -ct)
+        set -e typed[1]
+        if set -l split (contains -i -- -- $typed)
+          set -e typed[1..$split]
+          complete -C (string join ' ' -- (string escape -- $typed) $current)
+          return
+        end
+        set -l found (command secret __complete $typed "$current" 2>/dev/null)
+        if set -q found[1]
+          printf '%s\n' $found
+        else if set -q typed[1]; and contains -- $typed[-1] import --action
+          __fish_complete_path "$current"
+        end
+      end
+      complete -c secret -f -a '(__secret_complete)'
+      """#
+  default: throw Failure("Choose zsh, bash or fish")
+  }
+}

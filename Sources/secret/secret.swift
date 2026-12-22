@@ -145,6 +145,17 @@ struct CLI {
       _ = try store.authorize(name, "edit")
       try store.update(name, [kSecAttrComment as String: args[3]])
     case ("completions", 2): print(try completions(name))
+    case ("__complete", _):
+      let words = Array(args.dropFirst())
+      let source = Store(native: words.first == "--native")
+      let completion = Completion(
+        names: {
+          try source.checkBackend()
+          return try source.names()
+        },
+        profiles: { parseProfiles(try String(contentsOfFile: ".secret.toml", encoding: .utf8)) },
+        grants: { try AccessFile().rules().map(\.id.uuidString) })
+      for candidate in completion.candidates(for: words) { print(candidate) }
     case ("history",3) where name == "--agent":
       guard let agent = Client(rawValue:args[2]) else { throw Failure(usage) }
       let lines = String(decoding:try Audit.history(),as:UTF8.self).split(separator:"\n")

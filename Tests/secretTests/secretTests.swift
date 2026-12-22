@@ -52,7 +52,7 @@ final class PolicyTests: XCTestCase {
   }
   func testCompletions() throws {
     for shell in ["fish", "bash", "zsh"] {
-      XCTAssertTrue(try completions(shell).contains("broker"))
+      XCTAssertTrue(try completions(shell).contains("secret __complete"))
     }
     XCTAssertThrowsError(try completions("unknown"))
   }

@@ -8,8 +8,8 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Environment injection, project profiles, import previews, shell completion and shared agent skill
 - [x] CLI biometric prompts, production namespace checks, attempt history and fixed HTTPS GET broker
 - [x] Verify saving, reading, command injection, biometric approval and deletion on a logged-in Mac
-- [ ] Verify overwrite and rename in a logged-in Mac session
-- [ ] Verify create-only generation and description edits against disposable login Keychain entries
+- [x] Verify overwrite and rename in a logged-in Mac session
+- [x] Verify create-only generation and description edits against disposable login Keychain entries
 - [ ] Verify clipboard expiry, picker, import, biometric cancellation, and a disposable broker token against a trusted endpoint
 
 ## v0.2.0 — Agent preflight and local setup
@@ -19,7 +19,7 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Generate passwords directly into Keychain and edit descriptions without reading values
 - [x] Add an interactive agent setup wizard
 - [x] Add project initialization, guided add and live fuzzy selection
-- [ ] Add argument completion
+- [x] Add argument completion
 - [ ] Add encrypted backup and recovery with a tested restore procedure
 
 ## v0.3.0 — Credential protection

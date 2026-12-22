@@ -69,6 +69,18 @@ final class ActionTests: XCTestCase {
     XCTAssertThrowsError(try action.choose(["\u{212A}": "K1"]))
   }
 
+  func testDifferentChoicesNeverLookTheSame() throws {
+    let action = try action(
+      #"{"name":"a","method":"POST","url":"https://a.example/","body":{"a":"{{a}}","b":"{{b}}"},"#
+        + #""choices":{"a":["x","x, b=y","say \"hi\"","Live check"],"b":["y, b=y","y"]}}"#)
+    let first = try action.choose(["a": "x", "b": "y, b=y"]).summary
+    let second = try action.choose(["a": "x, b=y", "b": "y"]).summary
+    XCTAssertEqual(first, #"a=x, b="y, b=y""#)
+    XCTAssertEqual(second, #"a="x, b=y", b=y"#)
+    XCTAssertEqual(try action.choose(["a": "say \"hi\"", "b": "y"]).summary, #"a="say \"hi\"", b=y"#)
+    XCTAssertEqual(try action.choose(["a": "Live check", "b": "y"]).summary, "a=Live check, b=y")
+  }
+
   func testInvalidDefinitions() throws {
     let long = String(repeating: "a", count: 65)
     let cases: [(String, Any?)] = [

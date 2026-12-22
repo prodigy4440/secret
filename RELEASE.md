@@ -4,6 +4,7 @@
 - Let an agent make a change you defined with the new `secret_act` tool. The agent only picks from values you listed, you approve every run with Touch ID, and each approval sends one request.
 - Review the whole change in a window before allowing it. See "Change actions" in the README.
 - New grants expire: after 30 days by default, or 7 days for change actions.
+- Complete credential names, options, profiles, agents and grant IDs with Tab in zsh, bash and fish. Reload your shell after upgrading. The fish script has not been tested in fish.
 - Refuse responses that contain the credential in escaped JSON text.
 - Upgrading: grants made by 0.4.0 keep working. If you go back to 0.4.0, revoke newer grants first, because 0.4.0 refuses all agent access while they exist.
 - Known limitation: grants limit cooperating agents. An unsandboxed program running as you can still edit grant files or reach login Keychain items.
