@@ -23,6 +23,7 @@ refuse() { local name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else
 service() { # program, typed answer, command
   printf '%s\n' "$2" | "$1" service "$3" > "$work/output" 2>&1
 }
+quiet() { ! grep -qE "DS Error|Could not find service|Bad request" "$work/output"; }
 says() { grep -qF "$1" "$work/output"; }
 absent() {
   ! sudo test -e "$folder" && ! sudo test -e "$data" && ! test -e "$launch" &&
@@ -120,6 +121,7 @@ rm -f "$link"
 
 echo "Checking an install"
 if service "$secret" yes install; then ok "install"; else bad "install"; fi
+check "install shows no confusing messages" quiet
 facts() { sudo stat -f '%Su %Sg %Lp' "$1"; }
 expect() { local got; got=$(facts "$1"); if [[ $got = "$2" ]]; then ok "$1"; else bad "$1: $got"; fi; }
 expect "$folder" "root wheel 755"
@@ -190,6 +192,7 @@ echo "Checking uninstall"
 if ! service "$link" uninstall uninstall && says "1 isolated credential will be permanently lost"; then ok "refused while credentials remain"; else bad "refused while credentials remain"; fi
 check "service still works" "$link" service health
 if service "$link" "delete 1 isolated credential" uninstall; then ok "uninstall"; else bad "uninstall"; fi
+check "uninstall shows no confusing messages" quiet
 check "nothing left" absent
 refuse "command is a normal file again" test -L "$link"
 check "command still works" "$link" version

@@ -7,7 +7,7 @@ final class Command {
   let output: FileHandle
   private let pid: pid_t
 
-  init(_ path: String, _ arguments: [String]) throws {
+  init(_ path: String, _ arguments: [String], quiet: Bool = false) throws {
     var toChild: [Int32] = [-1, -1], fromChild: [Int32] = [-1, -1]
     guard pipe(&toChild) == 0 else { throw Failure("Cannot start \(path)") }
     guard pipe(&fromChild) == 0 else {
@@ -19,7 +19,11 @@ final class Command {
     defer { posix_spawn_file_actions_destroy(&files) }
     posix_spawn_file_actions_adddup2(&files, toChild[0], 0)
     posix_spawn_file_actions_adddup2(&files, fromChild[1], 1)
-    posix_spawn_file_actions_adddup2(&files, 2, 2)
+    if quiet {
+      posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0)
+    } else {
+      posix_spawn_file_actions_adddup2(&files, 2, 2)
+    }
     var options: posix_spawnattr_t?
     posix_spawnattr_init(&options)
     defer { posix_spawnattr_destroy(&options) }
@@ -68,10 +72,11 @@ final class Command {
     return status & 0x7f == 0 ? (status >> 8) & 0xff : -1
   }
 
-  static func run(_ path: String, _ arguments: [String], input: Data = Data()) throws -> (
-    status: Int32, output: Data
-  ) {
-    let command = try Command(path, arguments)
+  /// `quiet` hides error messages, for questions where "not found" is a normal answer.
+  static func run(
+    _ path: String, _ arguments: [String], input: Data = Data(), quiet: Bool = false
+  ) throws -> (status: Int32, output: Data) {
+    let command = try Command(path, arguments, quiet: quiet)
     DispatchQueue.global().async {
       try? command.input.write(contentsOf: input)
       try? command.input.close()

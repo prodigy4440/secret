@@ -431,7 +431,7 @@ enum Installer {
   /// Looks for the name itself, because an account can exist without an ID.
   private static func find(_ kind: String) throws -> (exists: Bool, id: uid_t?) {
     let key = kind == "Users" ? "UniqueID" : "PrimaryGroupID"
-    let found = try Command.run("/usr/bin/dscl", [".", "-read", "/\(kind)/\(account)", key])
+    let found = try Command.run("/usr/bin/dscl", [".", "-read", "/\(kind)/\(account)", key], quiet: true)
     // 56 means the name is unknown. Any other failure must not be mistaken for that.
     guard [0, 56].contains(found.status) else { throw Failure("Cannot look up \(account)") }
     let id = String(decoding: found.output, as: UTF8.self).split(whereSeparator: \.isWhitespace).last
@@ -534,13 +534,13 @@ enum Installer {
   // MARK: Service
 
   private static func isLoaded() throws -> Bool {
-    try Command.run("/bin/launchctl", ["print", "system/\(label)"]).status == 0
+    try Command.run("/bin/launchctl", ["print", "system/\(label)"], quiet: true).status == 0
   }
 
   private static func start() throws {
     // macOS can take a moment to notice a new account, or to finish stopping an old copy.
     try retry("macOS could not start the service") {
-      _ = try Command.run("/bin/launchctl", ["bootstrap", "system", launchPath])
+      _ = try Command.run("/bin/launchctl", ["bootstrap", "system", launchPath], quiet: true)
       return try isLoaded()
     }
   }
@@ -548,7 +548,7 @@ enum Installer {
   private static func stop() throws {
     try retry("macOS could not stop the service") {
       guard try isLoaded() else { return true }
-      _ = try Command.run("/bin/launchctl", ["bootout", "system/\(label)"])
+      _ = try Command.run("/bin/launchctl", ["bootout", "system/\(label)"], quiet: true)
       return try !isLoaded()
     }
   }

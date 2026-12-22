@@ -155,6 +155,24 @@ final class InstallTests: XCTestCase {
     XCTAssertEqual(result.1, "")
   }
 
+  func testQuietCommandsHideExpectedErrors() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let log = open(file.path, O_WRONLY | O_APPEND), saved = dup(2)
+    dup2(log, 2)
+    defer { close(log) }
+    let noisy = try? Command.run("/bin/sh", ["-c", "echo shown >&2; exit 5"])
+    let quiet = try? Command.run("/bin/sh", ["-c", "echo hidden >&2; exit 6"], quiet: true)
+    dup2(saved, 2)
+    close(saved)
+    XCTAssertEqual(noisy?.status, 5)
+    XCTAssertEqual(quiet?.status, 6)
+    let text = try String(contentsOf: file, encoding: .utf8)
+    XCTAssertTrue(text.contains("shown"))
+    XCTAssertFalse(text.contains("hidden"))
+  }
+
   func testCommandsPassInputAndCaptureOutput() throws {
     let echo = try Command.run("/bin/cat", [], input: Data("hello".utf8))
     XCTAssertEqual(echo.status, 0)
