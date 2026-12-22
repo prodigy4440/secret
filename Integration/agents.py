@@ -325,6 +325,9 @@ def giving_up():
         agent.act("api")
         assert agent.prompts()[-1].startswith("REPEAT")
     agent.close()
+    # Three closed prompts in a minute pause all approvals, as three refusals do.
+    if INSTALLED:
+        kill_service()
 
 
 def agent_dies_during_a_change():
@@ -421,6 +424,14 @@ def stuck_service():
         assert agent.names() == ["local"]
     assert time.time() - began < 2
     agent.close()
+
+
+def kill_service():
+    """macOS may wait up to ten seconds before it starts the service again."""
+    subprocess.run(["sudo", "launchctl", "kill", "KILL", "system/local.secret.service"], check=True)
+    time.sleep(0.3)
+    wait_for(lambda: subprocess.run([program, "service", "health"], env=environment, cwd=work,
+                                    capture_output=True, timeout=60).returncode == 0, 30)
 
 
 def access_ends_during_a_prompt():
@@ -534,21 +545,18 @@ def without_the_service():
 
 def service_killed():
     """The service stops while a change is under way, then macOS starts it again."""
-    def kill():
-        subprocess.run(["sudo", "launchctl", "kill", "KILL", "system/local.secret.service"], check=True)
-
     reset("app/token")
     allow_action()
     allow("app/token", "--broker", "--minutes", "5")
     agent = Agent()
     assert not agent.call("secret_check", name="app/token")[0]
-    kill()
+    kill_service()
     assert not agent.call("secret_check", name="app/token")[0]
     assert len(agent.prompts()) == 2, "a restart ends short approvals"
     site(seconds=10)
     agent.start_call("secret_act", name="app/token", action="restart", choices={"service": "web"})
     wait_for(lambda: any(line.startswith("POST") for line in requests()))
-    kill()
+    kill_service()
     failed, text = agent.result()
     assert failed and json.loads(text) == {"outcome": "unknown"}, text
     site()
