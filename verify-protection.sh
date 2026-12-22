@@ -3,9 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 cli="${1:-./secret}"
 [[ -x $cli ]] || { echo "Pass the path to the candidate executable." >&2; exit 1; }
-[[ "$("$cli" version)" = 'secret 0.5.1' ]] || { echo "Expected the v0.5.1 candidate." >&2; exit 1; }
+[[ "$("$cli" version)" = 'secret 0.6.0' ]] || { echo "Expected the v0.6.0 candidate." >&2; exit 1; }
 name="smoke/$(uuidgen)"
-"$cli" generate "$name"
+"$cli" generate "$name" --login
 cleanup() {
   "$cli" delete "$name" --yes || echo "Cleanup required for $name" >&2
 }
