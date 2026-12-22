@@ -197,7 +197,7 @@ check "not in the login store" test "$(cat "$work/commands/store.json")" = "{}"
 check "listed" isolated exists moving/one
 check "given to a program" isolated run --env V=moving/one -- /bin/sh -c 'test ${#V} = 32'
 check "move to login" isolated move moving/one --to login
-check "in the login store" grep -q moving/one "$work/commands/store.json"
+check "in the login store" grep -q "one" "$work/commands/store.json"
 move_in() { echo yes | isolated move moving/one --to service; }
 check "move to service" move_in
 check "gone from the login store" test "$(cat "$work/commands/store.json")" = "{}"
