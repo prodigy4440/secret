@@ -306,12 +306,14 @@ struct AccessFile {
     }
     guard args.first == "allow" else { throw Failure(usage) }
     let request = try parseAllow(Array(args.dropFirst()))
-    guard request.kind != .otp else { throw Failure("\(request.name) is not an isolated authenticator code") }
     let agent = request.agent
     let name = request.name
     let workspace = try Workspace.current()
     let before = lastRevocation()
     try store.audit.begin("allow/\(agent.rawValue)/\(workspace.label)", name, native: false)
+    guard request.kind != .otp else {
+      throw Failure("No isolated authenticator code is called \(name). Run secret otp add \(name)")
+    }
     let policy = try store.policy(name)
     let rule = try request.rule(workspace: workspace, policy: policy)
     guard try !rules().contains(where: { $0.conflicts(with: rule) && $0.active(at: Date()) }) else {

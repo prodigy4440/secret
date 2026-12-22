@@ -3,7 +3,7 @@
 A macOS command line tool that lets your programs and coding agents use passwords and API tokens without pasting them into files, prompts or shell history.
 
 - **Run programs with credentials.** `secret run` passes a value to one command as an environment variable.
-- **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential. The one thing it can receive is a sign-in code, if you allow that.
+- **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential. The only sign-in secret it can receive is a one-time code, if you allow that.
 - **Keep other programs out.** An optional background service encrypts credentials under its own macOS account and checks every Touch ID approval itself.
 - **Recover them.** One encrypted file backs up everything.
 
@@ -191,7 +191,7 @@ secret access allow claude github/otp --otp --expires 7d
 The agent calls `secret_otp` with the name and gets the code and how many seconds are left. Touch ID is needed for every code, and the prompt names the agent, the code and the directory. An approval is never reused.
 
 - **The agent sees the code.** It becomes part of the conversation and goes to the agent's provider. A code works for about a minute, and some sites accept it more than once in that time.
-- The setup key never leaves the service, and access to a code gives no access to the password of the same login. Access to the password gives no code either.
+- The agent never receives the setup key, and access to a code gives no access to the password of the same login. Access to the password gives no code either.
 - A code is not tied to a site. Before you approve, check that you asked for this sign-in and that the agent is on the right site. A web page or file the agent read could have told it to ask.
 - Without `--otp`, a grant for a code only shows the agent its name.
 

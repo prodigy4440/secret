@@ -161,9 +161,9 @@ extension AccessRule {
       + " Reuse: \(minutes) min"
   }
 
-  /// Text for the approval prompt before each code.
+  /// Text for the approval prompt before each code. The folder can be long, so it comes last.
   var codePrompt: String {
-    "Give \(agent.rawValue) the current code for \(name) in \(workspace.path). The agent will see the code"
+    "Give \(agent.rawValue) the current code for \(name), which it will see, in \(workspace.path)"
   }
 
   /// Everything the user should read before allowing a change.

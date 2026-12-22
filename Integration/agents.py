@@ -624,7 +624,7 @@ def codes():
         assert reply["code"] in (code_at(before), code_at(time.time())), text
         assert len(agent.prompts()) == count, "every code needs its own approval"
     prompt = agent.prompts()[0]
-    assert prompt.startswith("Give codex the current code for site/otp in ") and "will see" in prompt, prompt
+    assert prompt.startswith("Give codex the current code for site/otp, which it will see, in "), prompt
     for tool, name in (("secret_otp", "app/token"), ("secret_otp", "app/plain"), ("secret_otp", "other/otp"),
                        ("secret_otp", "none"), ("secret_check", "site/otp"), ("secret_fetch", "site/otp")):
         assert agent.call(tool, name=name) == (True, "access_denied"), (tool, name)
@@ -656,11 +656,15 @@ def codes():
     else:
         assert agent.names() == ["app/token", "other/otp", "site/otp"]
     agent.close()
+    # The closed prompt counts towards the pause that three refusals start.
+    if INSTALLED:
+        kill_service()
     # Never from the login Keychain, whatever other grants or forged grant files are there.
     reset()
     login(stray=(f"otpauth://totp/secret?secret={SEED}&algorithm=SHA1&digits=6&period=30", "otp"),
           web=(TOKEN, URL))
-    assert "not an isolated" in allow("stray", "--otp", ok=False)
+    for name in ("stray", "missing"):
+        assert f"secret otp add {name}" in allow(name, "--otp", ok=False)
     real = allow("web", "--broker")
     forged = json.loads((grants / f"{real}.json").read_text())
     forged["grant"].update(id="00000000-0000-4000-8000-000000000001", name="stray", kind="otp")

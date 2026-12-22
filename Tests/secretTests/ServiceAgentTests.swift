@@ -691,7 +691,7 @@ final class ServiceAgentTests: ServiceTestCase {
     let asked = try challenge(use)
     XCTAssertEqual(
       asked.text,
-      "Give codex the current code for site/otp in /tmp/project. The agent will see the code")
+      "Give codex the current code for site/otp, which it will see, in /tmp/project")
     date += 45
     let proof = try proof(asked, use)
     XCTAssertEqual(try send(.proof(proof)), try current())
@@ -740,7 +740,14 @@ final class ServiceAgentTests: ServiceTestCase {
       let edit = ServiceRequest.describe(name: "site/otp", text: "changed")
       XCTAssertEqual(try send(.proof(proof(challenge(edit, from: other), edit)), from: other), .done)
     }
-    XCTAssertEqual(try approve(codeUse(rule)), try current())
+    // A new setup key needs a new approval, and then gives its own codes.
+    let other32 = Self.stored.replacingOccurrences(of: "secret=GEZD", with: "secret=MFRG")
+    try refused {
+      let rotate = ServiceRequest.rotate(name: "site/otp", value: other32)
+      XCTAssertEqual(try send(.proof(proof(challenge(rotate, from: other), rotate)), from: other), .done)
+    }
+    let fresh = try OTP(stored: other32).code(at: date)
+    XCTAssertEqual(try approve(codeUse(rule)), .code(digits: fresh.digits, seconds: fresh.seconds))
     try approve(.rename(name: "site/otp", to: "site/new"))
     XCTAssertEqual(try grants(), [])
   }
