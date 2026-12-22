@@ -94,7 +94,8 @@ Optional follow-up: decode a user-selected local QR image for services that prov
 - [x] Implement macOS CI and tagged release packaging for Apple Silicon and Intel
 - [ ] Verify hosted release runs and Intel execution, add build attestations once the repository is public. Developer ID signing and notarization are optional
 - [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials
-- [ ] Document troubleshooting, recovery and security boundaries. Choose a license before distribution.
+- [x] Choose a license (MIT)
+- [ ] Document troubleshooting, recovery and security boundaries
 
 ## Current security boundary
 

@@ -289,3 +289,7 @@ A grant binds an exact credential name, project directory device and inode, veri
 The client signature check uses the installed vendor identities for Codex, Claude Code and OMP. The server walks up to eight same-user parent processes to find one of those signed clients, so a client wrapper can sit between the agent and this server. The server's own working directory is still bound into each grant. Orca-hosted agents do not have a supported local MCP identity; they can use the shared CLI skill for local commands instead. Run `secret agents verify` to check the client executables on disk.
 
 Add `secret mcp` as a stdio server in the client. For Codex use `codex mcp add secret -- secret mcp`. For Claude Code use `claude mcp add secret -- secret mcp`. Other clients can launch the same command from their project-scoped MCP settings. MCP grants do not grant access to `secret get` or shell commands. Restrict MCP setup to trusted project directories.
+
+## License
+
+MIT. You may use, change and share `secret` freely. See [LICENSE](LICENSE).
