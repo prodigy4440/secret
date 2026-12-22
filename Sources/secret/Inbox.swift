@@ -37,6 +37,20 @@ final class Cancellation: @unchecked Sendable {
   }
 }
 
+/// Shows a prompt that closes when the client gives up, or when `allowed` turns false.
+func whileAllowed<T>(
+  _ call: Cancellation, _ allowed: @escaping () -> Bool, _ prompt: (Cancellation) throws -> T
+) throws -> T {
+  let open = Cancellation()
+  call.onCancel { open.cancel() }
+  let timer = DispatchSource.makeTimerSource(queue: .global())
+  timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+  timer.setEventHandler { if !allowed() { open.cancel() } }
+  timer.resume()
+  defer { timer.cancel() }
+  return try prompt(open)
+}
+
 /// Keeps reading while a request is being handled, so the server notices a client giving up.
 /// Requests are still handled one at a time, in order.
 final class Inbox: @unchecked Sendable {

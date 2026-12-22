@@ -26,13 +26,60 @@ enum ServiceRequest: Codable, Equatable {
   case verify(name: String, value: String, key: Data)
   /// Whether an entry holds this value. Never says what it holds.
   case compare(name: String, value: String)
+  /// History as text, starting after this many bytes.
+  case history(skip: Int)
+  /// One page, starting after this grant ID. Empty for the first page.
+  case grants(after: String)
+  case allow(AccessRule)
+  /// Needs no approval, because it only removes access.
+  case revoke(GrantFilter)
+  /// The service sends the request to the registered address and returns only the reply.
+  case broker(name: String)
+  case use(GrantUse)
+  /// The agent now knows how this change ended, so repeating it needs no warning.
+  case settle(UUID)
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
+}
+
+/// What an agent asks for. The verified client says which agent and workspace it is serving.
+struct GrantUse: Codable, Equatable {
+  enum How: Codable, Equatable {
+    case check, fetch
+    case act(choices: [String: Action.Value])
+  }
+  let grant: UUID
+  let agent: Client
+  let workspace: Workspace
+  let how: How
+}
+
+enum GrantFilter: Codable, Equatable {
+  case all
+  case one(UUID)
+  case agent(Client)
+  case workspace(Workspace)
+
+  func matches(_ rule: AccessRule) -> Bool {
+    switch self {
+    case .all: return true
+    case .one(let id): return rule.id == id
+    case .agent(let agent): return rule.agent == agent
+    // The folder may since have been moved, or replaced by another one.
+    case .workspace(let folder):
+      return rule.workspace.path == folder.path
+        || (folder.inode != 0 && rule.workspace.label == folder.label)
+    }
+  }
 }
 
 enum ClientMessage: Codable, Equatable {
   case request(ServiceRequest)
   case proof(Proof)
+  /// The answer to `unlock`.
+  case unlocked(id: UUID, key: Data)
+  /// Whether this connection's approval can still succeed. Lets the client close its prompt.
+  case waiting
   case cancel
   case status
 }
@@ -40,7 +87,15 @@ enum ClientMessage: Codable, Equatable {
 enum ServiceMessage: Codable, Equatable {
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
+  /// An earlier approval still covers this request, so only the entry's key is needed.
+  case unlock(id: UUID, lock: Data, unlockingHandle: Data)
   case values([String])
+  case history(Data, more: Bool)
+  case grants([AccessRule], damaged: [String], more: Bool)
+  /// Damaged grants that were kept, and changes that were already on their way.
+  case revoked(Int, damaged: Int = 0, sending: Int = 0)
+  /// A reply from a website, already reduced to what may be shown, and how history records it.
+  case result(text: String, audit: String, receipt: UUID?)
   case lock(Data, unlockingHandle: Data)
   case status(version: String, enrolled: Bool, entries: Int)
   case done
@@ -85,6 +140,10 @@ struct Proof: Codable, Equatable {
 /// way again is refused, which covers unknown fields, repeated fields and newer versions.
 enum Wire {
   static let limit = 1_048_576
+  /// A website's reply can have 1 MiB before it is wrapped in a message.
+  private static func limit<Body>(_ type: Body.Type) -> Int {
+    type == ServiceMessage.self ? 4 * limit : limit
+  }
   private struct Envelope<Body: Codable>: Codable {
     let version: Int
     let body: Body
@@ -94,12 +153,12 @@ enum Wire {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let data = try encoder.encode(Envelope(version: 1, body: body))
-    guard data.count <= limit else { throw Failure("Message is too large") }
+    guard data.count <= limit(Body.self) else { throw Failure("Message is too large") }
     return data
   }
 
   static func decode<Body: Codable>(_ type: Body.Type, from data: Data) throws -> Body {
-    guard data.count <= limit,
+    guard data.count <= limit(type),
       let envelope = try? JSONDecoder().decode(Envelope<Body>.self, from: data),
       envelope.version == 1, let again = try? encode(envelope.body), again == data
     else { throw Failure("Unsupported message") }

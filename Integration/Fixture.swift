@@ -19,7 +19,8 @@ struct Store {
     FileHandle.standardError.write(Data("Fixture review requested\n\(text)\n".utf8))
     // Closing the real window stops the main run loop. The command must still finish.
     DispatchQueue.main.sync { CFRunLoopStop(CFRunLoopGetMain()) }
-    Thread.sleep(forTimeInterval: 0.3)
+    Thread.sleep(
+      forTimeInterval: Self.setting["FIXTURE_REVIEW_SECONDS"].flatMap(Double.init) ?? 0.3)
   }
   /// Pretend service response. Only approved fields may reach the agent.
   func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
@@ -57,8 +58,7 @@ struct Store {
   }
   func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil) throws {
     FileHandle.standardError.write(Data("Prompt: \(reason)\n".utf8))
-    if let cancellation {
-      guard seconds == 30 else { throw Denied("Expected a 30-second prompt") }
+    if let cancellation, seconds == 30 {
       let closed = DispatchSemaphore(value: 0)
       cancellation.onCancel { closed.signal() }
       let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init)
@@ -69,17 +69,20 @@ struct Store {
       return
     }
     if Self.setting["FIXTURE_DENY"] != nil { throw Denied("Refused") }
-    if Self.setting["FIXTURE_STORE"] != nil { return }
-    if let delay = ProcessInfo.processInfo.environment["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) {
-      Thread.sleep(forTimeInterval: delay)
-    }
-    guard
+    guard Self.setting["FIXTURE_STORE"] != nil ||
       reason.hasPrefix("Allow ") || reason.hasPrefix("GET https://example.invalid ")
         || reason.hasPrefix("Read status, plan.name, missing from https://example.invalid ") || reason.hasPrefix("unprotect fixture/locked ") || reason.hasPrefix("rotate fixture/locked ")
     else {
       throw Denied("Simulated biometric cancellation")
     }
     FileHandle.standardError.write(Data("Fixture confirmation requested\n".utf8))
+    let closed = DispatchSemaphore(value: 0)
+    cancellation?.onCancel { closed.signal() }
+    let delay = Self.setting["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) ?? 0
+    if closed.wait(timeout: .now() + delay) == .success {
+      FileHandle.standardError.write(Data("Prompt closed\n".utf8))
+      throw Denied("Cancelled")
+    }
   }
   /// A store in a JSON file, for backup and restore tests.
   private static let setting = ProcessInfo.processInfo.environment

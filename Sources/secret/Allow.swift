@@ -10,6 +10,57 @@ struct AllowRequest: Equatable {
   let lifetime: TimeInterval
 }
 
+extension AllowRequest {
+  /// The grant to save, for an entry with this rule.
+  func rule(workspace: Workspace, policy: String) throws -> AccessRule {
+    if let action { try checkHost(of: action.url, matches: policy) }
+    let url = try kind == .metadata ? nil : action?.url ?? endpoint(policy).absoluteString
+    // Whole seconds keep the stored, displayed and enforced times the same.
+    let created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    let rule = AccessRule(
+      id: UUID(), agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
+      kind: kind, fields: fields, action: action, created: created,
+      expires: created.addingTimeInterval(lifetime))
+    try rule.validateRule()
+    return rule
+  }
+}
+
+extension GrantFilter {
+  /// The words after `secret access revoke`.
+  init?(_ args: [String]) {
+    switch (args.first, args.count) {
+    case ("--all", 1): self = .all
+    case ("--agent", 2):
+      guard let agent = Client(rawValue: args[1]) else { return nil }
+      self = .agent(agent)
+    case ("--workspace", 2):
+      let path = Self.realPath(args[1])
+      var info = stat()
+      let found = stat(path, &info) == 0
+      self = .workspace(
+        Workspace(
+          path: path, device: found ? Int64(info.st_dev) : 0, inode: found ? info.st_ino : 0))
+    case (let id?, 1):
+      guard let id = UUID(uuidString: id) else { return nil }
+      self = .one(id)
+    default: return nil
+    }
+  }
+
+  /// Follows links as grants do. The last folders may no longer exist.
+  private static func realPath(_ path: String) -> String {
+    if let found = realpath(path, nil) {
+      defer { free(found) }
+      return String(cString: found)
+    }
+    let url = URL(fileURLWithPath: path).standardizedFileURL
+    guard url.path != "/" else { return "/" }
+    return URL(fileURLWithPath: realPath(url.deletingLastPathComponent().path))
+      .appendingPathComponent(url.lastPathComponent).path
+  }
+}
+
 func parseAllow(
   _ args: [String], read: (String) throws -> Data = readActionFile
 ) throws -> AllowRequest {
@@ -149,4 +200,6 @@ struct GrantSummary: Encodable {
   let definition: String?
   let expires: String?
   let expired: Bool
+  /// Present only for a grant that the isolated service holds.
+  var isolated: Bool?
 }

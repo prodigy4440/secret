@@ -7,6 +7,7 @@ action_test="$PWD/Integration/actions.py"
 completion_test="$PWD/Integration/completion.py"
 backup_test="$PWD/Integration/backup.py"
 isolated_test="$PWD/Integration/isolated.py"
+agents_test="$PWD/Integration/agents.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
@@ -93,6 +94,7 @@ grep -q 'rotate fixture/locked success$' history
 if grep -Eq 'fixture-value|private-argument|replacement|example.invalid|--env|demo' history; then exit 1; fi
 python3 "$backup_test"
 python3 "$isolated_test"
+python3 "$agents_test"
 python3 "$completion_test"
 python3 "$mcp_test"
 python3 "$action_test"

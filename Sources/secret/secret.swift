@@ -4,6 +4,7 @@ import Security
 let usage = """
   secret mcp                            Run the local stdio server
   secret access list | revoke UUID      Manage MCP workspace rules
+  secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE]
                       [--minutes 0..15] [--expires 1h..90d]
   secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)
@@ -171,11 +172,14 @@ struct CLI {
           return try Places(source, seconds: 2).allNames(warn: false)
         },
         profiles: { try readProfiles(".secret.toml") },
-        grants: { try AccessFile().rules().map(\.id.uuidString) })
+        grants: {
+          let isolated = (try? Places(source, seconds: 2).grants().rules) ?? []
+          return (((try? AccessFile().rules()) ?? []) + isolated).map(\.id.uuidString)
+        })
       for candidate in completion.candidates(for: words) { print(candidate) }
     case ("history",3) where name == "--agent":
       guard let agent = Client(rawValue:args[2]) else { throw Failure(usage) }
-      let lines = String(decoding:try Audit.history(),as:UTF8.self).split(separator:"\n")
+      let lines = String(decoding:try places.history(),as:UTF8.self).split(separator:"\n")
       for line in lines {
         let fields = line.split(separator:" ")
         guard fields.count >= 3 else { continue }
@@ -183,7 +187,7 @@ struct CLI {
         if components.count >= 2 && ["mcp","allow","revoke"].contains(components[0]) && components[1] == agent.rawValue { print(line) }
       }
     case ("history", 1):
-      FileHandle.standardOutput.write(try Audit.history())
+      FileHandle.standardOutput.write(try places.history())
     case ("info", 2):
       try validate(name)
       let attrs = try store.attributes(name)

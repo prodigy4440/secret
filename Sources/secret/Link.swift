@@ -17,7 +17,7 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     let service: Service
     init(peer: Peer, service: Service) { (self.peer, self.service) = (peer, service) }
     func handle(_ message: Data, reply: @escaping (Data) -> Void) {
-      reply(service.handle(message, from: peer))
+      service.handle(message, from: peer, reply: reply)
     }
   }
 
@@ -64,8 +64,14 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
   }
 }
 
+/// The service may or may not have acted on the message.
+struct Unanswered: Error, CustomStringConvertible {
+  let description = "The secret service did not answer. Run secret service status"
+}
+
 final class ServiceClient {
   typealias Prove = (Challenge, Data) throws -> Proof
+  typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data
   private let connection: NSXPCConnection
   /// Tab completion must not make the user wait.
   var seconds: TimeInterval = 30
@@ -103,12 +109,17 @@ final class ServiceClient {
     }
     guard link != nil, done.wait(timeout: .now() + seconds) == .success,
       let reply = lock.withLock({ answer })
-    else { throw Failure("The secret service did not answer. Run secret service status") }
-    return try Wire.decode(ServiceMessage.self, from: reply)
+    else { throw Unanswered() }
+    guard let message = try? Wire.decode(ServiceMessage.self, from: reply) else {
+      throw Unanswered()
+    }
+    return message
   }
 
   /// Sends a request and, if the service asks, the user's approval of it.
-  func perform(_ request: ServiceRequest, prove: Prove) throws -> ServiceMessage {
+  func perform(
+    _ request: ServiceRequest, prove: Prove, unlock: Unlock = { try EnclaveKeys.unlock($0, handle: $1) }
+  ) throws -> ServiceMessage {
     let message = ClientMessage.request(request)
     var reply = try send(message)
     if case .challenge(let challenge) = reply {
@@ -118,6 +129,13 @@ final class ServiceClient {
         throw error
       }
       reply = try send(.proof(proof))
+    } else if case .unlock(let id, let lock, let handle) = reply {
+      let key: Data
+      do { key = try unlock(lock, handle) } catch {
+        _ = try? send(.cancel)
+        throw error
+      }
+      reply = try send(.unlocked(id: id, key: key))
     }
     if case .failed(let text, let denied) = reply {
       if denied { throw Denied(text) }

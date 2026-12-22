@@ -178,6 +178,15 @@ struct Move {
     for name in names where try places.entry(name) != entries[name] {
       throw Failure("Nothing was moved. \(name) has changed, so run the command again")
     }
+    try places.endingAccess(to: names) {
+      try finish(names, entries: entries, values: values, login: login)
+    }
+  }
+
+  private func finish(
+    _ names: [String], entries: [String: IsolatedEntry], values: [String: String],
+    login: Set<String>
+  ) throws {
     try each(names) { name in
       let entry = entries[name]!, value = values[name]!
       if !login.contains(name) {

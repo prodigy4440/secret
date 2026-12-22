@@ -25,7 +25,8 @@ struct SoftwareKeys {
   }
 }
 
-final class ServiceTests: XCTestCase {
+/// A service with two users and helpers to talk to it.
+class ServiceTestCase: XCTestCase {
   let alice = Peer(uid: 501, connection: UUID())
   let bob = Peer(uid: 502, connection: UUID())
   let keys = SoftwareKeys(), bobKeys = SoftwareKeys()
@@ -93,6 +94,9 @@ final class ServiceTests: XCTestCase {
   }
   func entryFile(_ name: String) -> URL { vault.file(name, uid: alice.uid) }
 
+}
+
+final class ServiceTests: ServiceTestCase {
   // MARK: Messages
 
   func testOnlyExactMessagesAreAccepted() throws {
@@ -748,7 +752,7 @@ final class ServiceTests: XCTestCase {
       let asked = try challenge(request)
       XCTAssertLessThanOrEqual(asked.text.utf8.count, 200)
       if case .failed(let message, _) = try send(.proof(proof(asked, request))) {
-        XCTFail("\(request.action): \(message)")
+        XCTFail("\(request.action()): \(message)")
       }
     }
     // A hostile request is refused quickly, and leaves no history.

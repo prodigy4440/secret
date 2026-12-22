@@ -47,6 +47,12 @@ final class MCPServer {
   private var unresolved = Set<String>()
   /// The change whose clear result is about to be sent to the client.
   private var settled: String?
+  /// The connection that holds short approvals for isolated entries. Closing it ends them.
+  private var isolated: Places?
+  /// Tells the service that the client knows the result of an isolated change.
+  private var settleIsolated: (() -> Void)?
+  /// Set for a short time after the service took too long to answer.
+  private var stuck: (places: Places, until: TimeInterval)?
   init(store:Store) throws {
     self.store = store
     workspace = try Workspace.current()
@@ -82,6 +88,12 @@ final class MCPServer {
     let text:String
     var failed = false
     var audit = "success"
+
+    init(text: String) { self.text = text }
+    init(_ report: (text: String, audit: String)) {
+      (text, audit) = report
+      failed = audit != "success"
+    }
   }
 
   private func tool(_ tool:String,args:JSON,call:Cancellation) async throws -> Output {
@@ -94,14 +106,22 @@ final class MCPServer {
     }
     let label = "mcp/\(agent.rawValue)/\(workspace.label)"
     try store.audit.begin("\(label)/\(tool)","request",native:false)
-    if tool == "secret_lock" { approvals.clear(); return Output(text:"Locked") }
-    let rules = try files.matching(agent,workspace)
+    if tool == "secret_lock" { lock(); return Output(text:"Locked") }
+    let places = currentPlaces()
+    if let name = args["name"] as? String, try places.isIsolated(name) {
+      return try useIsolated(tool,name,args,places,agent:agent,call:call)
+    }
     if tool == "secret_list" {
-      let existing = Set(try store.names())
-      let entries = rules.filter { existing.contains($0.name) }
+      let other = places.agentRules(agent,workspace)
+      let local = Result { try files.matching(agent,workspace) }
+      // Grant files in this account cannot affect isolated entries, even when damaged.
+      let rules = try other.rules.isEmpty ? local.get() : (try? local.get()) ?? []
+      let existing = Set(try store.names()).subtracting(other.isolated)
+      let entries = (rules.filter { existing.contains($0.name) } + other.rules)
         .map { Listing(name:$0.name,scope:$0.kind,fields:$0.fields,action:$0.action?.name,choices:$0.action?.choices,expires:$0.summary(at:Date()).expires) }
       return Output(text:String(decoding:try JSONEncoder().encode(entries),as:UTF8.self))
     }
+    let rules = try files.matching(agent,workspace)
     if tool == "secret_act" { return try await act(args,rules:rules,agent:agent,label:label,call:call) }
     let fetching = tool == "secret_fetch"
     guard let name = args["name"] as? String,
@@ -115,7 +135,9 @@ final class MCPServer {
     guard try store.policy(name) == url else { throw Denied("Policy changed") }
     guard !call.isCancelled else { throw Denied("Cancelled") }
     let reused = try approvals.confirm(rule,modified:modified) {
-      try store.confirm(rule.usePrompt)
+      try whileAllowed(call,{ self.isAllowed(rule) }) {
+        try store.confirm(rule.usePrompt,cancellation:$0)
+      }
     }
     // The human prompt may have remained open while the caller or grant changed or expired.
     guard try caller() == agent, try files.matching(agent,workspace).contains(rule),
@@ -131,11 +153,7 @@ final class MCPServer {
     guard let json = reply.json else { throw Failure("Missing response") }
     let selected = fields.select(from:json)
     let output:JSON = ["status":reply.status,"fields":selected.fields,"unavailable":selected.unavailable]
-    return Output(text:try Self.text(output))
-  }
-
-  private static func text(_ json:JSON) throws -> String {
-    String(decoding:try JSONSerialization.data(withJSONObject:json,options:[.sortedKeys]),as:UTF8.self)
+    return Output(text:try jsonText(output))
   }
 
   private func act(
@@ -156,7 +174,10 @@ final class MCPServer {
     guard !call.isCancelled else { throw Denied("Cancelled") }
     let attempt = "\(rule.id) \(request.summary)"
     let warning = unresolved.contains(attempt) ? "REPEAT: earlier result unknown. " : ""
-    try store.confirm(warning + rule.actPrompt(request.summary), seconds: 30, cancellation: call)
+    try whileAllowed(call, { self.isAllowed(rule) }) {
+      try store.confirm(
+        warning + rule.actPrompt(request.summary), seconds: 30, cancellation: $0)
+    }
 
     // The prompt may have stayed open while the caller, grant or credential changed.
     guard try caller() == agent, try files.matching(agent, workspace).contains(rule),
@@ -178,35 +199,72 @@ final class MCPServer {
     case .rejected, .notSent: if warning.isEmpty { settled = attempt }
     case .unknown: break
     }
-    return try describe(outcome, fields: action.fields)
+    return try Output(outcome.report(fields: action.fields))
   }
 
-  private func describe(_ outcome: Outcome, fields: FieldList?) throws -> Output {
-    var json: JSON
-    var audit = "success"
-    switch outcome {
-    case .succeeded(let status, let reply):
-      json = ["outcome": "succeeded", "status": status]
-      switch reply {
-      case .empty: json["response"] = "empty"
-      case .withheld: json["response"] = "withheld"
-      case .json(let body):
-        guard let selected = fields?.select(from: body) else { break }
-        json["fields"] = selected.fields
-        json["unavailable"] = selected.unavailable
-      }
-    case .rejected(let status):
-      json = ["outcome": "rejected", "status": status]
-      audit = "rejected"
-    case .unknown(let status):
-      json = ["outcome": "unknown"]
-      json["status"] = status
-      audit = "unknown"
-    case .notSent:
-      json = ["outcome": "not_sent"]
-      audit = "failed"
+  /// Ends every temporary approval.
+  private func lock() {
+    approvals.clear()
+    isolated = nil
+  }
+
+  /// Waiting for a stuck service on every call would also slow down login entries.
+  private func currentPlaces() -> Places {
+    if let isolated {
+      isolated.forget()
+      return isolated
     }
-    return Output(text: try Self.text(json), failed: audit != "success", audit: audit)
+    let began = Service.clock()
+    if let stuck, began < stuck.until { return stuck.places }
+    let places = Places(store)
+    let unavailable = places.isUnavailable, now = Service.clock()
+    stuck = unavailable && now - began > 1 ? (places, now + 30) : nil
+    return places
+  }
+
+  private func isAllowed(_ rule: AccessRule) -> Bool {
+    (try? files.matching(rule.agent, workspace).contains(rule)) == true
+  }
+
+  /// The service checks the grant, asks for the approval and makes the web request itself.
+  private func useIsolated(
+    _ tool: String, _ name: String, _ args: JSON, _ places: Places, agent: Client, call: Cancellation
+  ) throws -> Output {
+    let changing = tool == "secret_act"
+    guard
+      let rule = try places.grants().rules.first(where: {
+        $0.agent == agent && $0.workspace == workspace && $0.name == name && $0.active(at: Date())
+          && (changing
+            ? $0.action != nil && $0.action?.name == args["action"] as? String
+            : $0.url != nil && $0.action == nil)
+      })
+    else { throw Denied("No matching permission") }
+    var how = tool == "secret_fetch" ? GrantUse.How.fetch : .check
+    if changing, let action = rule.action {
+      let choices = args["choices"] as? JSON ?? [:]
+      _ = try action.choose(choices)
+      how = .act(choices: choices.compactMapValues(Action.Value.init))
+    }
+    guard !call.isCancelled else { throw Denied("Cancelled") }
+    let use = GrantUse(grant: rule.id, agent: agent, workspace: workspace, how: how)
+    var sent = false
+    let reply: ServiceMessage
+    do {
+      reply = try places.request(.use(use), call: call) {
+        // The prompt may have stayed open while the caller changed.
+        guard try self.caller() == agent else { throw Denied("Access changed") }
+        guard changing ? call.beginSending() : !call.isCancelled else { throw Denied("Cancelled") }
+        sent = true
+      }
+    } catch is Unanswered where changing && sent {
+      return try Output(Outcome.unknown(status: nil).report(fields: nil))
+    }
+    guard case .result(let text, let audit, let receipt) = reply else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    if let receipt { settleIsolated = { _ = try? places.request(.settle(receipt)) } }
+    if rule.minutes > 0 { isolated = places }
+    return Output((text, audit))
   }
 
   private static func validArguments(_ tool: String, _ args: JSON) -> Bool {
@@ -233,7 +291,7 @@ final class MCPServer {
       store.audit.finish(output.audit)
       return result(output.text,output.failed)
     } catch {
-      approvals.clear()
+      lock()
       let denied = error is Denied
       store.audit.finish(denied ? "denied":"failed")
       return result(denied ? "access_denied":"operation_failed",true)
@@ -279,10 +337,13 @@ final class MCPServer {
     while let item = inbox.next() {
       // A client that cancelled a request does not expect a reply to it.
       settled = nil
+      settleIsolated = nil
       if let response = await respond(item.line,item.call), !item.call.isCancelled || inbox.isClosed {
-        // The client learns the result now. If it never does, the next prompt warns the user.
-        if let settled { unresolved.remove(settled) }
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:response) + Data([10]))
+        // A client that has gone may never have read the result, so the next prompt warns the user.
+        guard !item.call.isCancelled else { continue }
+        if let settled { unresolved.remove(settled) }
+        settleIsolated?()
       }
     }
   }

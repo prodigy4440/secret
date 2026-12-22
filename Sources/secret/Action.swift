@@ -119,7 +119,7 @@ struct Action: Hashable {
     return json
   }
 
-  private static func describe(_ chosen: [String: Value]) -> String {
+  static func describe(_ chosen: [String: Value]) -> String {
     chosen.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.shown)" }
       .joined(separator: ", ")
   }
@@ -194,7 +194,15 @@ struct Action: Hashable {
   }
 }
 
-extension Action.Value: Encodable {
+extension Action.Value: Codable {
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if let number = try? container.decode(Int.self) {
+      self = .number(number)
+    } else {
+      self = .text(try container.decode(String.self))
+    }
+  }
   func encode(to encoder: Encoder) throws {
     var container = encoder.singleValueContainer()
     switch self {

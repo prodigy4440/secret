@@ -58,13 +58,13 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 
 - [x] Confirm the platform assumptions with permanent automated and live checks
 - [ ] Hold credentials under a separate macOS account and accept only the approved `secret` program
-- [ ] Verify a fresh Touch ID approval in the service for every use, except short MCP approvals
+- [x] Verify a fresh Touch ID approval in the service for every use, except short MCP approvals
 - [x] Install, update and uninstall safely, restoring the previous version if an update fails
 - [x] Move credentials between the login Keychain and the service without losing one
-- [ ] Verify revoked and expired grants, changed workspaces and invalid client identities are denied
-- [ ] Verify temporary approvals clear on service restart or crash and no stale session access is reused
-- [ ] Add emergency grant revocation for all grants or a selected agent/workspace, clearing broker-side temporary approvals
-- [ ] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
+- [x] Verify revoked and expired grants, changed workspaces and invalid client identities are denied
+- [x] Verify temporary approvals clear on service restart or crash and no stale session access is reused
+- [x] Add emergency grant revocation for all grants or a selected agent/workspace, clearing broker-side temporary approvals
+- [x] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
 - [ ] Back up and restore isolated entries, and pass the attack checks and a security review
 
 ## v0.7.0 — CLI authenticator support
@@ -88,6 +88,19 @@ Optional follow-up: decode a user-selected local QR image for services that prov
 
 - [ ] Support SSH private keys and client certificates through `ssh-agent` or file descriptors without writing plaintext credential files to disk
 - [ ] Verify authorization, revocation and cleanup for file-backed credential use
+
+## v0.10.0 — Local browser integration
+
+- [ ] Update the isolated-service design and protocol for a browser extension bridge while keeping the extension UI narrow and local
+- [ ] Define a login bundle with an account label, username, password and optional linked TOTP; keep password and OTP authorization separate
+- [ ] Authenticate the native messaging host, supported browser and installed extension; do not trust a caller-supplied origin or extension ID by itself
+- [ ] Fill only a user-approved active tab on an exact HTTPS scheme, host and port match; require explicit aliases for other login or SSO origins
+- [ ] Recheck the active tab and origin immediately before filling, including after redirects or multi-step login navigation
+- [ ] Use user-triggered, least-privilege tab access; refuse cross-origin frames and avoid auto-submit by default
+- [ ] Return fill status to agents without returning password or OTP values, and document limits when an agent can inspect the browser through debugging tools
+- [ ] Fail closed on cancellation, origin changes, native-host or service restarts, and browser protocol version mismatches
+- [ ] Support Chromium and Firefox packaging, then package Safari through a containing macOS app
+- [ ] Test multiple accounts, subdomain and port mismatches, redirects, SSO origins, dynamic fields, iframes, private browsing, OTP time-step rollover and install/update/removal
 
 ## v1.0.0 — Distribution
 

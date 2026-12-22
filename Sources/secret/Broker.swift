@@ -1,5 +1,17 @@
 import Foundation
 
+/// The web requests of the service. Tests replace them.
+struct Web {
+  /// The address, the credential, and whether only the status matters.
+  var fetch: (URL, String, Bool) async throws -> Broker.Reply = {
+    try await Broker().fetch($0, token: $1, statusOnly: $2)
+  }
+  /// The address, method, body and credential.
+  var send: (URL, String, Data?, String) async throws -> Outcome = {
+    try await Sender().send($0, method: $1, body: $2, token: $3)
+  }
+}
+
 func endpoint(_ text: String) throws -> URL {
   guard let url = URL(string: text), url.scheme == "https", url.host?.isEmpty == false,
     url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,

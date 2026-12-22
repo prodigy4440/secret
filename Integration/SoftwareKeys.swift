@@ -10,6 +10,46 @@ enum Platform {
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
 
+  /// A pretend website, controlled by files that the test and the service can both reach.
+  static let web: Web = {
+    let folder = setting["FIXTURE_SERVICE"].map {
+      URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("web")
+    } ?? URL(fileURLWithPath: "/private/tmp/\(marker)-web")
+    func file(_ name: String) -> String? {
+      try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+    }
+    func log(_ line: String) async throws {
+      let fd = open(folder.appendingPathComponent("sent").path, O_WRONLY | O_APPEND | O_CREAT, 0o666)
+      guard fd >= 0 else { throw Failure("No pretend website") }
+      _ = (line + "\n").withCString { write(fd, $0, strlen($0)) }
+      close(fd)
+      if let seconds = file("seconds").flatMap(Double.init) {
+        try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+      }
+    }
+    let json: [String: Any] = ["status": "ok", "plan": ["name": "pro"], "email": "private-field"]
+    var web = Web()
+    web.fetch = { url, token, _ in
+      try await log("GET \(url) \(token)")
+      if file("outcome") == "rejected" { throw Failure("Request rejected") }
+      return Broker.Reply(status: 200, json: json)
+    }
+    web.send = { url, method, body, token in
+      // CI uses one real address, to check that the service's account can reach the internet.
+      if url.host == "api.github.com" {
+        return try await Sender().send(url, method: method, body: body, token: token)
+      }
+      try await log("\(method) \(url) \(token) \(String(decoding: body ?? Data(), as: UTF8.self))")
+      switch file("outcome") {
+      case "rejected": return .rejected(status: 409)
+      case "not_sent": return .notSent
+      case "unknown": return .unknown(status: nil)
+      default: return .succeeded(status: 200, reply: .json(json))
+      }
+    }
+    return web
+  }()
+
   /// isolated.py runs the service inside this program. Otherwise uses the installed one.
   static func connect(seconds: TimeInterval) throws -> ServiceClient? {
     guard let path = setting["FIXTURE_SERVICE"] else {
@@ -53,8 +93,15 @@ enum Platform {
   }
 
   /// Shows what the user would see.
-  fileprivate static func prompt(_ text: String) throws {
+  fileprivate static func prompt(_ text: String, _ cancellation: Cancellation?) throws {
     FileHandle.standardError.write(Data("Service prompt: \(text)\n".utf8))
+    let closed = DispatchSemaphore(value: 0)
+    cancellation?.onCancel { closed.signal() }
+    let delay = setting["FIXTURE_PROMPT_SECONDS"].flatMap(Double.init) ?? 0
+    if closed.wait(timeout: .now() + delay) == .success {
+      FileHandle.standardError.write(Data("Prompt closed\n".utf8))
+      throw Denied("Authentication failed")
+    }
     if setting["FIXTURE_SERVICE_DENY"] != nil { throw Denied("Authentication failed") }
     if setting["FIXTURE_SERVICE_DIES"] != nil { hosts.forEach { $0.stop() } }
   }
@@ -80,11 +127,14 @@ enum EnclaveKeys {
     let key = P256.Signing.PrivateKey()
     return (key.publicKey.x963Representation, key.rawRepresentation)
   }
-  static func prove(_ challenge: Challenge, request: Data, uid: uid_t) throws -> Proof {
+  static func prove(
+    _ challenge: Challenge, request: Data, uid: uid_t, seconds: TimeInterval = 60,
+    cancellation: Cancellation? = nil
+  ) throws -> Proof {
     guard access("/private/tmp/\(Platform.marker)-cancel", F_OK) != 0 else {
       throw Denied("Authentication failed")
     }
-    try Platform.prompt(challenge.text)
+    try Platform.prompt(challenge.text, cancellation)
     let signing = try P256.Signing.PrivateKey(rawRepresentation: challenge.signingHandle)
     let statement = try Approval.statement(challenge, request: request, uid: uid)
     return Proof(

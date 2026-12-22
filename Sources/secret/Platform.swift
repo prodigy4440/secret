@@ -18,6 +18,8 @@ enum Platform {
     else { throw Failure("Touch ID is not available") }
   }
 
+  static let web = Web()
+
   /// Nil if there is no service on this Mac.
   static func connect(seconds: TimeInterval) throws -> ServiceClient? {
     guard Installer.exists(Installer.record) else { return nil }

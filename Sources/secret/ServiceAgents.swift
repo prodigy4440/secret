@@ -1,0 +1,308 @@
+import Foundation
+
+/// Grants and web requests. Every function here runs while the service holds its lock, except
+/// the work returned by `start`.
+extension Service {
+  /// A change that was sent. `finished` lists the records to remove once the agent knows the result.
+  struct Change {
+    var finished: [String] = []
+  }
+  private static let maximumGrants = 500
+  private static let maximumRunning = 16
+  private static let pageSize = 262_144
+  private static let historyPart = 2_097_152
+
+  // MARK: Grants
+
+  func grantPage(after: String, uid: uid_t) throws -> ServiceMessage {
+    let all = try vault.grants(uid: uid)
+    let rest = all.rules.filter { $0.id.uuidString > after }
+    var page: [AccessRule] = [], size = 0
+    for rule in rest {
+      size += try JSONEncoder().encode(rule).count
+      if size > Self.pageSize && !page.isEmpty { break }
+      page.append(rule)
+    }
+    return .grants(page, damaged: after.isEmpty ? all.damaged : [], more: page.count < rest.count)
+  }
+
+  /// Everything a new grant promises must still be true for this entry.
+  func checkGrant(_ rule: AccessRule, entry: StoredEntry.Details, uid: uid_t) throws {
+    try rule.validateRule()
+    guard let created = rule.created, abs(created.timeIntervalSince(date())) < 120 else {
+      throw Failure("New grants must start now and expire")
+    }
+    if let action = rule.action {
+      try checkHost(of: action.url, matches: entry.rule)
+    } else if let url = rule.url {
+      guard try endpoint(entry.rule).absoluteString == url else {
+        throw Failure("Use the address registered with secret protect")
+      }
+    }
+    let rules = try vault.grants(uid: uid, complete: true).rules
+    guard !rules.contains(where: { $0.conflicts(with: rule) && $0.active(at: date()) }) else {
+      throw Failure("Revoke the existing rule first")
+    }
+    guard rules.count < Self.maximumGrants else { throw Failure("Revoke unused grants first") }
+  }
+
+  /// Replaces an expired grant for the same thing.
+  func save(grant rule: AccessRule, uid: uid_t) throws {
+    let entry = try vault.entry(rule.name, uid: uid)
+    try checkGrant(rule, entry: entry.details, uid: uid)
+    let expired = try vault.grants(uid: uid).rules.filter { $0.conflicts(with: rule) }
+    try vault.save(rule, uid: uid)
+    for old in expired { try vault.deleteGrant(old.id.uuidString, uid: uid) }
+  }
+
+  /// Takes effect at once: also ends short approvals, and prompts that are still open.
+  func revoke(_ filter: GrantFilter, uid: uid_t) throws -> ServiceMessage {
+    for (peer, waiting) in pending where peer.uid == uid {
+      var rule = waiting.grant
+      if case .allow(let new) = waiting.request { rule = new }
+      guard let rule, filter.matches(rule) else { continue }
+      pending[peer] = nil
+      try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
+    }
+    let all = try vault.grants(uid: uid)
+    var count = 0, kept = all.damaged.count
+    var problem: Error?
+    func remove(_ id: String, _ action: String, _ name: String) {
+      if let id = UUID(uuidString: id) { leases.end(grant: id) }
+      do {
+        try vault.deleteGrant(id, uid: uid)
+        count += 1
+        try? vault.record(action, [name], "success", uid: uid)
+      } catch { problem = error }
+    }
+    for rule in all.rules where filter.matches(rule) {
+      remove(
+        rule.id.uuidString, "revoke/\(rule.agent.rawValue)/\(rule.workspace.label)", rule.name)
+    }
+    for id in all.damaged where filter == .all || filter == UUID(uuidString: id).map(GrantFilter.one) {
+      remove(id, "revoke", "damaged-grant")
+      kept -= 1
+    }
+    if let problem { throw problem }
+    if case .one = filter { kept = 0 }
+    let sent = sending.values.filter { $0.uid == uid && filter.matches($0.grant) }.count
+    return .revoked(count, damaged: kept, sending: sent)
+  }
+
+  /// Removes an entry. A later entry with the same name must not inherit its grants.
+  func remove(id: String, uid: uid_t) throws {
+    for rule in try vault.grants(uid: uid, complete: true).rules where Vault.id(rule.name) == id {
+      _ = try revoke(.one(rule.id), uid: uid)
+    }
+    try vault.delete(id: id, uid: uid)
+  }
+
+  // MARK: Checks
+
+  func grant(for use: GrantUse, uid: uid_t) throws -> AccessRule {
+    guard let rule = try vault.grants(uid: uid).rules.first(where: { $0.id == use.grant }),
+      rule.agent == use.agent, rule.workspace == use.workspace, rule.active(at: date())
+    else { throw Denied("No matching permission") }
+    return rule
+  }
+
+  func checkUse(_ use: GrantUse, grant: AccessRule, rule: String) throws {
+    switch use.how {
+    case .check, .fetch:
+      guard grant.url != nil, grant.action == nil, use.how == .check || grant.fields != nil else {
+        throw Denied("No matching permission")
+      }
+      guard rule == grant.url else { throw Denied("Policy changed") }
+    case .act(let choices):
+      guard let action = grant.action else { throw Denied("No matching permission") }
+      _ = try action.choose(choices.mapValues(\.json))
+      try checkHost(of: action.url, matches: rule)
+    }
+  }
+
+  /// The grant may have been revoked or expired since the user was asked.
+  func isAllowed(_ waiting: Pending, uid: uid_t) -> Bool {
+    guard let grant = waiting.grant else { return true }
+    return grant.active(at: date())
+      && (try? vault.grants(uid: uid).rules.contains(grant)) == true
+  }
+
+  /// What a short approval depends on. A new Touch ID key ends it too.
+  private func limits(_ grant: AccessRule, uid: uid_t) throws -> Data {
+    try Wire.encode(grant) + vault.keys(uid: uid).signing
+  }
+
+  /// Whether an earlier approval on this connection still covers a request.
+  func covers(_ grant: AccessRule, entry: Vault.Entry, request: ServiceRequest, from peer: Peer)
+    -> Bool
+  {
+    guard let limits = try? limits(grant, uid: peer.uid), grant.action == nil else { return false }
+    return leases.isActive(
+      grant: grant.id, limits: limits, revision: entry.details.revision,
+      connection: peer.connection, now: uptime())
+  }
+
+  // MARK: Web requests
+
+  /// Prepares a request, then returns the work that sends it.
+  func start(_ waiting: Pending, key: Data, from peer: Peer) throws
+    -> () async -> ServiceMessage
+  {
+    let entry = waiting.entries[0], uid = peer.uid
+    let token = try entry.open(with: key)
+    try validateBearer(token)
+    guard running[uid, default: 0] < Self.maximumRunning else {
+      throw Failure("Too many requests are under way")
+    }
+    let work: () async -> ServiceMessage
+    if case .use(let use) = waiting.request, let grant = waiting.grant {
+      let label = "mcp/\(grant.agent.rawValue)/\(grant.workspace.label)"
+      if case .act(let choices) = use.how, let action = grant.action {
+        try vault.record("\(label)/approved", [grant.name], "success", uid: uid)
+        work = try change(action, choices: choices, token: token, waiting, from: peer)
+      } else {
+        try vault.record(
+          "\(label)/\(waiting.leased ? "reused" : "approved")", [grant.name], "success", uid: uid)
+        if !waiting.leased {
+          leases.allow(
+            name: grant.name, grant: grant.id, limits: try limits(grant, uid: uid),
+            revision: entry.details.revision, connection: peer.connection, uid: uid,
+            minutes: grant.minutes, changes: false, now: uptime())
+        }
+        work = try read(
+          grant.url ?? "", token: token, fields: use.how == .fetch ? grant.fields : nil,
+          statusOnly: use.how == .check, waiting, from: peer)
+      }
+    } else {
+      work = try read(
+        entry.details.rule, token: token, fields: nil, statusOnly: false, waiting, from: peer)
+    }
+    running[uid, default: 0] += 1
+    return work
+  }
+
+  private func finished(_ waiting: Pending, _ audit: String, uid: uid_t) {
+    running[uid] = running[uid].flatMap { $0 > 1 ? $0 - 1 : nil }
+    try? record(waiting.request, grant: waiting.grant, audit, uid: uid)
+  }
+
+  private func read(
+    _ url: String, token: String, fields: FieldList?, statusOnly: Bool, _ waiting: Pending,
+    from peer: Peer
+  ) throws -> () async -> ServiceMessage {
+    let target = try endpoint(url)
+    return { [self] in
+      var text: String?
+      if let reply = try? await web.fetch(target, token, statusOnly) {
+        if statusOnly {
+          text = "HTTP 2xx"
+        } else if let json = reply.json {
+          let selected = fields?.select(from: json)
+          text = try? jsonText(
+            selected.map {
+              ["status": reply.status, "fields": $0.fields, "unavailable": $0.unavailable]
+            } ?? json)
+        }
+      }
+      return lock.withLock {
+        guard let text else {
+          leases.end(connection: peer.connection)
+          finished(waiting, "failed", uid: peer.uid)
+          return .failed("The request failed or its response was rejected", denied: false)
+        }
+        guard isAllowed(waiting, uid: peer.uid) else {
+          finished(waiting, "denied", uid: peer.uid)
+          return .failed("Access changed", denied: true)
+        }
+        finished(waiting, "success", uid: peer.uid)
+        return .result(text: text, audit: "success", receipt: nil)
+      }
+    }
+  }
+
+  // MARK: Changes
+
+  /// The same for every grant that would send exactly this change with this entry. The entry comes
+  /// last, so its warnings can follow it to a new name.
+  private func id(of action: Action, choices: [String: Action.Value], name: String) throws -> String {
+    let body = try action.choose(choices.mapValues(\.json)).body ?? Data()
+    let url = try endpoint(action.url)
+    let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+    // One address can be written in several ways.
+    let address = "\(url.host?.lowercased() ?? ""):\(url.port ?? 443)\(path.isEmpty ? "/" : path)"
+    let change = [action.method, address, String(decoding: body, as: UTF8.self)]
+    return "\(Vault.id(change.joined(separator: "\n")))-\(Vault.id(name))"
+  }
+
+  private func unresolved(_ id: String, uid: uid_t) throws -> [String] {
+    try vault.unresolved(uid: uid).filter { $0.hasPrefix(id) }
+  }
+
+  func isUnresolved(_ use: GrantUse, grant: AccessRule, uid: uid_t) throws -> Bool {
+    guard case .act(let choices) = use.how, let action = grant.action else { return false }
+    return try !unresolved(id(of: action, choices: choices, name: grant.name), uid: uid).isEmpty
+  }
+
+  private func change(
+    _ action: Action, choices: [String: Action.Value], token: String, _ waiting: Pending,
+    from peer: Peer
+  ) throws -> () async -> ServiceMessage {
+    let id = try id(of: action, choices: choices, name: waiting.entries[0].details.name)
+    let earlier = try unresolved(id, uid: peer.uid)
+    // An identical change may have been sent while this prompt was open.
+    guard waiting.warned || earlier.isEmpty else { throw Denied("The same change was just sent") }
+    // One that is still under way has its own result, which may be unclear.
+    let known = earlier.filter { sending[$0] == nil }
+    let target = try endpoint(action.url)
+    let body = try action.choose(choices.mapValues(\.json)).body
+    let receipt = UUID(), attempt = "\(id)-\(receipt.uuidString)"
+    // Until the agent learns a clear result, treat the change as possibly made.
+    try vault.remember(attempt, uid: peer.uid)
+    changes[peer, default: [:]][receipt] = Change()
+    if let grant = waiting.grant { sending[attempt] = (peer.uid, grant) }
+    return { [self] in
+      let outcome = (try? await web.send(target, action.method, body, token)) ?? .unknown(status: nil)
+      return lock.withLock {
+        sending[attempt] = nil
+        // Without a result to show, the agent must not think that nothing happened.
+        let report =
+          (try? outcome.report(fields: action.fields)) ?? (text: #"{"outcome":"unknown"}"#, audit: "unknown")
+        switch outcome {
+        case .succeeded: changes[peer]?[receipt]?.finished = known + [attempt]
+        // These settle only this attempt. An earlier unclear one may still have happened.
+        case .rejected, .notSent: changes[peer]?[receipt]?.finished = [attempt]
+        case .unknown: changes[peer]?[receipt] = nil
+        }
+        finished(waiting, report.audit, uid: peer.uid)
+        return .result(text: report.text, audit: report.audit, receipt: receipt)
+      }
+    }
+  }
+
+  func settle(_ receipt: UUID, from peer: Peer) throws {
+    guard let change = changes[peer]?.removeValue(forKey: receipt) else { return }
+    try vault.forget(change.finished, uid: peer.uid)
+  }
+
+  // MARK: History
+
+  func history(skip: Int, uid: uid_t) throws -> ServiceMessage {
+    guard skip >= 0 else { throw Failure("Unsupported message") }
+    let rest = try vault.history(uid: uid).dropFirst(skip)
+    return .history(Data(rest.prefix(Self.historyPart)), more: rest.count > Self.historyPart)
+  }
+}
+
+/// Combines two histories, each already in time order.
+func mergeHistory(_ one: Data, _ two: Data) -> Data {
+  var left = one.split(separator: 10)[...], right = two.split(separator: 10)[...]
+  var merged = Data()
+  func time(_ line: Data.SubSequence) -> String {
+    String(decoding: line.prefix { $0 != 32 }, as: UTF8.self)
+  }
+  while !left.isEmpty || !right.isEmpty {
+    let useLeft = right.isEmpty || (!left.isEmpty && time(left.first!) <= time(right.first!))
+    merged += (useLeft ? left.removeFirst() : right.removeFirst()) + [10]
+  }
+  return merged
+}

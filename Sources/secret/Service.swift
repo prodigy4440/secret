@@ -8,7 +8,7 @@ struct Peer: Hashable {
 
 /// Decides every request for isolated entries. Knows nothing about how messages arrive.
 final class Service: @unchecked Sendable {
-  private struct Pending {
+  struct Pending {
     let request: ServiceRequest
     let challenge: Challenge
     let statement: Data
@@ -16,6 +16,17 @@ final class Service: @unchecked Sendable {
     /// The entries as the user approved them, in request order. Empty for a damaged entry.
     let entries: [Vault.Entry]
     let fingerprints: [Data]
+    /// For an agent's request.
+    let grant: AccessRule?
+    /// Covered by an earlier approval, so it needs no fingerprint.
+    let leased: Bool
+    /// The user was told that an earlier identical change may have happened.
+    let warned: Bool
+  }
+  enum Reply {
+    case now(ServiceMessage)
+    /// Runs without the lock, so a slow website cannot hold up other requests.
+    case later(() async -> ServiceMessage)
   }
 
   /// Every prompt about one entry fits with names up to this length, so none can get stuck.
@@ -25,11 +36,21 @@ final class Service: @unchecked Sendable {
   private static let maximumRead = 131_072
   private static let moveSeconds: TimeInterval = 120
 
-  private let vault: Vault
-  private let uptime: () -> TimeInterval
+  let vault: Vault
+  let web: Web
+  let uptime: () -> TimeInterval
+  /// The calendar date, which grants use because they last for days.
+  let date: () -> Date
   private let maximumEntries: Int
-  private let lock = NSLock()
-  private var pending: [Peer: Pending] = [:]
+  let lock = NSLock()
+  var leases = Leases()
+  /// Web requests under way for each user.
+  var running: [uid_t: Int] = [:]
+  /// Changes that are on their way to a website, by attempt.
+  var sending: [String: (uid: uid_t, grant: AccessRule)] = [:]
+  /// Changes sent on a connection that is still open.
+  var changes: [Peer: [UUID: Change]] = [:]
+  var pending: [Peer: Pending] = [:]
   private var refusals = Refusals()
   /// Entries added on a connection that is still open, as they were saved.
   private var added: [Peer: [String: Data]] = [:]
@@ -39,9 +60,12 @@ final class Service: @unchecked Sendable {
   private var rejected: [uid_t: (minute: Int, count: Int)] = [:]
 
   init(
-    vault: Vault, uptime: @escaping () -> TimeInterval = Service.clock, maximumEntries: Int = 2000
+    vault: Vault, web: Web = Platform.web, uptime: @escaping () -> TimeInterval = Service.clock,
+    date: @escaping () -> Date = Date.init, maximumEntries: Int = 2000
   ) {
     self.vault = vault
+    self.web = web
+    self.date = date
     self.uptime = uptime
     self.maximumEntries = maximumEntries
   }
@@ -51,21 +75,41 @@ final class Service: @unchecked Sendable {
     TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
   }
 
-  func handle(_ data: Data, from peer: Peer) -> Data {
-    lock.lock()
-    defer { lock.unlock() }
-    dropExpired()
-    let reply: ServiceMessage
-    do { reply = try respond(to: data, from: peer) } catch let error as Denied {
-      reply = .failed(error.description, denied: true)
-    } catch let error as Failure {
-      reply = .failed(error.description, denied: false)
-    } catch {
-      // Unexpected errors can carry paths or other details, so do not pass them on.
-      reply = .failed("The service could not finish this request", denied: false)
+  func handle(_ data: Data, from peer: Peer, reply: @escaping (Data) -> Void) {
+    let next = lock.withLock { () -> Reply in
+      dropExpired()
+      do { return try respond(to: data, from: peer) } catch { return .now(Self.failure(error)) }
     }
+    switch next {
+    case .now(let message): reply(Self.encode(message))
+    case .later(let work): Task { reply(Self.encode(await work())) }
+    }
+  }
+
+  /// Waits for the answer.
+  func handle(_ data: Data, from peer: Peer) -> Data {
+    let done = DispatchSemaphore(value: 0)
+    var answer = Data()
+    handle(data, from: peer) {
+      answer = $0
+      done.signal()
+    }
+    done.wait()
+    return answer
+  }
+
+  static func failure(_ error: Error) -> ServiceMessage {
+    switch error {
+    case let error as Denied: return .failed(error.description, denied: true)
+    case let error as Failure: return .failed(error.description, denied: false)
+    // Unexpected errors can carry paths or other details, so do not pass them on.
+    default: return .failed("The service could not finish this request", denied: false)
+    }
+  }
+
+  private static func encode(_ message: ServiceMessage) -> Data {
     let tooLarge = ServiceMessage.failed("The reply is too large", denied: false)
-    return (try? Wire.encode(reply)) ?? (try? Wire.encode(tooLarge)) ?? Data()
+    return (try? Wire.encode(message)) ?? (try? Wire.encode(tooLarge)) ?? Data()
   }
 
   func disconnected(_ peer: Peer) {
@@ -75,70 +119,104 @@ final class Service: @unchecked Sendable {
     refuse(peer)
     added[peer] = nil
     moving[peer] = nil
+    changes[peer] = nil
+    leases.end(connection: peer.connection)
   }
 
   // MARK: Requests
 
-  private func respond(to data: Data, from peer: Peer) throws -> ServiceMessage {
+  private func respond(to data: Data, from peer: Peer) throws -> Reply {
     switch try Wire.decode(ClientMessage.self, from: data) {
     case .cancel:
       refuse(peer)
-      return .done
-    case .proof(let proof): return try finish(proof, from: peer)
-    case .status:
-      // Root cannot have credentials. It asks during an update, about all users.
-      if peer.uid == 0 {
-        return .status(version: version, enrolled: false, entries: try vault.readable())
+      return .now(.done)
+    case .proof(let proof): return try finish(from: peer) { try check(proof, for: $0, from: peer) }
+    case .unlocked(let id, let key):
+      return try finish(from: peer) { waiting in
+        guard waiting.leased, waiting.challenge.id == id else {
+          throw Denied("This needs an approval first")
+        }
+        return [key]
       }
-      guard vault.isEnrolled(uid: peer.uid) else {
-        return .status(version: version, enrolled: false, entries: 0)
+    case .waiting:
+      guard let waiting = pending[peer], isAllowed(waiting, uid: peer.uid) else {
+        throw Denied("No approval is waiting, or it expired")
       }
-      return .status(version: version, enrolled: true, entries: try vault.ids(uid: peer.uid).count)
+      return .now(.done)
+    case .status: return .now(try status(peer))
     case .request(let request):
       _ = try vault.keys(uid: peer.uid)
-      if case .list(let after) = request { return try page(after: after, uid: peer.uid) }
-      try checkNames(request)
-      if case .add(let name, let value, let description, let rule) = request {
-        do {
-          try check(name, value: value, description: description, rule: rule)
-          try checkSpace(for: name, uid: peer.uid)
-        } catch {
-          logRejected(request, "failed", uid: peer.uid)
-          throw error
-        }
-        return try logged(request, uid: peer.uid) {
-          try add(name, value: value, description: description, rule: rule, uid: peer.uid)
-          added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
-          return .done
-        }
+      if let reply = try answer(request, from: peer) { return .now(reply) }
+      return .now(try ask(request, from: peer))
+    }
+  }
+
+  private func status(_ peer: Peer) throws -> ServiceMessage {
+    // Root cannot have credentials. It asks during an update, about all users.
+    if peer.uid == 0 {
+      return .status(version: version, enrolled: false, entries: try vault.readable())
+    }
+    guard vault.isEnrolled(uid: peer.uid) else {
+      return .status(version: version, enrolled: false, entries: 0)
+    }
+    return .status(version: version, enrolled: true, entries: try vault.ids(uid: peer.uid).count)
+  }
+
+  /// Handles requests that need no approval. Returns nil for the others.
+  private func answer(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage? {
+    switch request {
+    case .list(let after): return try page(after: after, uid: peer.uid)
+    case .history(let skip): return try history(skip: skip, uid: peer.uid)
+    case .grants(let after): return try grantPage(after: after, uid: peer.uid)
+    case .revoke(let filter): return try revoke(filter, uid: peer.uid)
+    case .settle(let receipt):
+      try settle(receipt, from: peer)
+      return .done
+    default: break
+    }
+    try checkNames(request)
+    switch request {
+    case .add(let name, let value, let description, let rule):
+      do {
+        try check(name, value: value, description: description, rule: rule)
+        try checkSpace(for: name, uid: peer.uid)
+      } catch {
+        logRejected(request, "failed", uid: peer.uid)
+        throw error
       }
-      switch request {
-      case .reopen(let name):
-        let entry = try unchanged(name, in: added[peer], uid: peer.uid)
-        return .lock(
-          entry.stored.lock, unlockingHandle: try vault.keys(uid: peer.uid).unlockingHandle)
-      case .verify(let name, let value, let key):
-        guard try unchanged(name, in: added[peer], uid: peer.uid).open(with: key).hasSameBytes(as: value) else {
-          throw Failure("\(name) was not saved correctly")
-        }
+      return try logged(request, uid: peer.uid) {
+        try add(name, value: value, description: description, rule: rule, uid: peer.uid)
+        added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
-      case .finishMove(let name):
-        let entries = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
-        return try logged(request, uid: peer.uid) {
-          _ = try unchanged(name, in: entries, uid: peer.uid)
-          moving[peer]?.entries[name] = nil
-          try vault.delete(id: Vault.id(name), uid: peer.uid)
-          return .done
-        }
-      default: break
       }
-      return .challenge(try ask(request, from: peer))
+    case .reopen(let name):
+      let entry = try unchanged(name, in: added[peer], uid: peer.uid)
+      return .lock(
+        entry.stored.lock, unlockingHandle: try vault.keys(uid: peer.uid).unlockingHandle)
+    case .verify(let name, let value, let key):
+      let entry = try unchanged(name, in: added[peer], uid: peer.uid)
+      guard try entry.open(with: key).hasSameBytes(as: value) else {
+        throw Failure("\(name) was not saved correctly")
+      }
+      return .done
+    case .finishMove(let name):
+      let entries = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
+      return try logged(request, uid: peer.uid) {
+        _ = try unchanged(name, in: entries, uid: peer.uid)
+        moving[peer]?.entries[name] = nil
+        try remove(id: Vault.id(name), uid: peer.uid)
+        return .done
+      }
+    default: return nil
     }
   }
 
   /// Checked before anything is stored, shown or logged.
   private func checkNames(_ request: ServiceRequest) throws {
-    if case .check = request { return }
+    switch request {
+    case .check, .use: return
+    default: break
+    }
     if case .deleteDamaged(let id) = request {
       guard id.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else { throw Failure("Unknown entry") }
       return
@@ -216,14 +294,15 @@ final class Service: @unchecked Sendable {
   }
 
   /// Checks a request and prepares its prompt. Changes no entry.
-  private func ask(_ request: ServiceRequest, from peer: Peer) throws -> Challenge {
+  private func ask(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage {
     let now = uptime()
     guard !refusals.isPaused(uid: peer.uid, now: now) else {
       throw Denied("Too many refused approvals. Try again in a minute")
     }
     guard pending[peer] == nil, pending.keys.filter({ $0.uid == peer.uid }).count < Self.maximumWaiting
     else { throw Failure("Another approval is still waiting") }
-    var entries: [Vault.Entry] = [], damaged = false
+    var entries: [Vault.Entry] = [], damaged = false, warned = false
+    var grant: AccessRule?
     let fingerprints: [Data]
     do {
       if let id = request.deletedID {
@@ -233,16 +312,24 @@ final class Service: @unchecked Sendable {
         if case .deleteDamaged = request, !damaged { throw Failure("That entry is not damaged") }
         fingerprints = [found.hash]
       } else {
-        entries = try request.names(existing: true).map { try vault.entry($0, uid: peer.uid) }
+        if case .use(let use) = request { grant = try self.grant(for: use, uid: peer.uid) }
+        let names = grant.map { [$0.name] } ?? request.names(existing: true)
+        entries = try names.map { try vault.entry($0, uid: peer.uid) }
         fingerprints = entries.map(\.fingerprint)
       }
       try checkRules(request, entries: entries, uid: peer.uid)
+      if case .use(let use) = request, let grant {
+        try checkUse(use, grant: grant, rule: entries[0].details.rule)
+        warned = try isUnresolved(use, grant: grant, uid: peer.uid)
+      }
     } catch {
-      logRejected(request, error is Denied ? "denied" : "failed", uid: peer.uid)
+      logRejected(request, grant: grant, error is Denied ? "denied" : "failed", uid: peer.uid)
       throw error
     }
-    let text = request.prompt(damaged: damaged)
-    guard !hasHiddenText(text), text.utf8.count <= 200 else {
+    let leased = grant.map { covers($0, entry: entries[0], request: request, from: peer) } ?? false
+    let text = (warned ? "REPEAT: earlier result unknown. " : "")
+      + request.prompt(damaged: damaged, grant: grant, entry: entries.first?.details)
+    guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
     let keys = try vault.keys(uid: peer.uid)
@@ -250,16 +337,19 @@ final class Service: @unchecked Sendable {
     let challenge = Challenge(
       id: UUID(), text: text,
       nonce: Data((0..<32).map { _ in UInt8.random(in: 0...255, using: &generator) }),
-      expires: now + Approval.seconds, signingHandle: keys.signingHandle,
+      expires: now + request.seconds, signingHandle: keys.signingHandle,
       unlockingHandle: keys.unlockingHandle, locks: entries.map(\.stored.lock))
     let waiting = Pending(
       request: request, challenge: challenge,
       statement: try Approval.statement(
         challenge, request: Wire.encode(ClientMessage.request(request)), uid: peer.uid),
-      keys: keys, entries: entries, fingerprints: fingerprints)
-    try record(request, "attempt", uid: peer.uid)
+      keys: keys, entries: entries, fingerprints: fingerprints, grant: grant, leased: leased,
+      warned: warned)
+    try record(request, grant: grant, "attempt", uid: peer.uid)
     pending[peer] = waiting
-    return challenge
+    guard leased else { return .challenge(challenge) }
+    return .unlock(
+      id: challenge.id, lock: challenge.locks[0], unlockingHandle: challenge.unlockingHandle)
   }
 
   private func checkRules(_ request: ServiceRequest, entries: [Vault.Entry], uid: uid_t) throws {
@@ -282,37 +372,59 @@ final class Service: @unchecked Sendable {
     case .describe(let name, let text):
       try check(name, value: "unchanged", description: text, rule: "touch")
     case .protect(_, let rule) where rule != "touch": _ = try endpoint(rule)
+    case .broker: _ = try endpoint(entries[0].details.rule)
+    case .allow(let rule): try checkGrant(rule, entry: entries[0].details, uid: uid)
     default: break
     }
   }
 
   // MARK: Approvals
 
-  private func finish(_ proof: Proof, from peer: Peer) throws -> ServiceMessage {
+  /// Returns the entry keys if the user approved exactly this request.
+  private func check(_ proof: Proof, for waiting: Pending, from peer: Peer) throws -> [Data] {
+    guard !waiting.leased, proof.id == waiting.challenge.id,
+      proof.keys.count == waiting.challenge.locks.count,
+      Approval.isSigned(proof, statement: waiting.statement, by: waiting.keys.signing)
+    else {
+      countRefusal(uid: peer.uid)
+      throw Denied("Approval could not be verified")
+    }
+    return proof.keys
+  }
+
+  private func finish(from peer: Peer, _ approve: (Pending) throws -> [Data]) throws -> Reply {
     // Removed first, so an approval can never be tried twice.
     guard let waiting = pending.removeValue(forKey: peer) else {
       throw Denied("No approval is waiting, or it expired")
     }
-    return try logged(waiting.request, uid: peer.uid, attempt: false) {
-      guard proof.id == waiting.challenge.id, proof.keys.count == waiting.challenge.locks.count,
-        Approval.isSigned(proof, statement: waiting.statement, by: waiting.keys.signing)
-      else {
-        countRefusal(uid: peer.uid)
-        throw Denied("Approval could not be verified")
-      }
+    let request = waiting.request, grant = waiting.grant
+    do {
+      let keys = try approve(waiting)
       // The prompt may have been open for a while.
       guard try vault.keys(uid: peer.uid) == waiting.keys,
         try fingerprints(waiting, uid: peer.uid) == waiting.fingerprints
       else { throw Denied("The entry changed while the approval was open") }
-      let reply = try perform(waiting, keys: proof.keys, uid: peer.uid)
+      guard isAllowed(waiting, uid: peer.uid) else { throw Denied("Access changed") }
+      if waiting.leased {
+        guard covers(grant!, entry: waiting.entries[0], request: request, from: peer) else {
+          throw Denied("The earlier approval ended")
+        }
+      }
+      if request.usesWeb { return .later(try start(waiting, key: keys[0], from: peer)) }
+      let reply = try perform(waiting, keys: keys, uid: peer.uid)
       _ = try Wire.encode(reply)
-      if case .read(let names, .move) = waiting.request {
+      if case .read(let names, .move) = request {
         moving[peer] = (
           Dictionary(uniqueKeysWithValues: zip(names, waiting.fingerprints)),
           uptime() + Self.moveSeconds
         )
       }
-      return reply
+      try? record(request, grant: grant, "success", uid: peer.uid)
+      return .now(reply)
+    } catch {
+      if request.usesWeb { leases.end(connection: peer.connection) }
+      try? record(request, grant: grant, error is Denied ? "denied" : "failed", uid: peer.uid)
+      throw error
     }
   }
 
@@ -342,27 +454,35 @@ final class Service: @unchecked Sendable {
         uid: uid, replacing: replacing)
     }
     switch waiting.request {
-    case .list, .add, .finishMove, .reopen, .verify: throw Failure("Unexpected approval")
+    case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
+      .use:
+      throw Failure("Unexpected approval")
+    case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Move.differ(name) }
     case .read: return .values(values)
     case .check: break
-    case .delete, .deleteDamaged: try vault.delete(id: waiting.request.deletedID!, uid: uid)
+    case .delete, .deleteDamaged: try remove(id: waiting.request.deletedID!, uid: uid)
     // Opening the old value first proves that nobody changed the entry's rule on disk.
     case .rotate(_, let value): try save(value)
     case .describe(_, let text): try save(values[0]) { $0.description = text }
     case .protect(_, let rule): try save(values[0]) { $0.rule = rule }
     case .rename(let name, let to):
       // Save the new name before removing the old one. A crash can leave both, never neither.
+      let warnings = try vault.carryUnresolved(from: name, to: to, uid: uid)
       try save(values[0], replacing: false) { $0.name = to }
-      try vault.delete(id: Vault.id(name), uid: uid)
+      try remove(id: Vault.id(name), uid: uid)
+      try? vault.forget(warnings, uid: uid)
     }
     return .done
   }
 
   private func refuse(_ peer: Peer) {
     guard let waiting = pending.removeValue(forKey: peer) else { return }
-    try? record(waiting.request, "denied", uid: peer.uid)
+    if waiting.request.usesWeb { leases.end(connection: peer.connection) }
+    try? record(waiting.request, grant: waiting.grant, "denied", uid: peer.uid)
+    // Nobody was asked, so nobody refused.
+    guard !waiting.leased else { return }
     countRefusal(uid: peer.uid)
   }
 
@@ -371,7 +491,7 @@ final class Service: @unchecked Sendable {
     guard refusals.add(uid: uid, now: uptime()) else { return }
     for (peer, waiting) in pending where peer.uid == uid {
       pending[peer] = nil
-      try? record(waiting.request, "denied", uid: uid)
+      try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
     }
   }
 
@@ -383,9 +503,9 @@ final class Service: @unchecked Sendable {
   // MARK: History
 
   private func logged(
-    _ request: ServiceRequest, uid: uid_t, attempt: Bool = true, _ work: () throws -> ServiceMessage
+    _ request: ServiceRequest, uid: uid_t, _ work: () throws -> ServiceMessage
   ) throws -> ServiceMessage {
-    if attempt { try record(request, "attempt", uid: uid) }
+    try record(request, "attempt", uid: uid)
     do {
       let reply = try work()
       try? record(request, "success", uid: uid)
@@ -396,16 +516,21 @@ final class Service: @unchecked Sendable {
     }
   }
 
-  private func logRejected(_ request: ServiceRequest, _ result: String, uid: uid_t) {
+  private func logRejected(
+    _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
+  ) {
     let minute = Int(uptime() / 60)
     let count = rejected[uid]?.minute == minute ? rejected[uid]!.count : 0
     rejected[uid] = (minute, count + 1)
-    if count < 60 { try? record(request, result, uid: uid) }
+    if count < 60 { try? record(request, grant: grant, result, uid: uid) }
   }
 
-  private func record(_ request: ServiceRequest, _ result: String, uid: uid_t) throws {
-    let names = request.names.isEmpty ? ["service"] : request.names
-    try vault.record(request.action, names, result, uid: uid)
+  func record(
+    _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
+  ) throws {
+    let names = grant.map { [$0.name] } ?? request.names
+    try vault.record(
+      request.action(grant), names.isEmpty ? ["service"] : names, result, uid: uid)
   }
 }
 
@@ -415,15 +540,36 @@ extension ServiceRequest {
 
   func names(existing: Bool) -> [String] {
     switch self {
-    case .list, .check: return []
+    case .list, .check, .history, .grants, .revoke, .settle, .use: return []
+    case .allow(let rule): return [rule.name]
     case .read(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
     case .deleteDamaged(let id): return ["damaged/\(id)"]
     case .add(let name, _, _, _), .delete(let name), .describe(let name, _), .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
-      .compare(let name, _):
+      .compare(let name, _), .broker(let name):
       return [name]
     }
+  }
+
+  var usesWeb: Bool {
+    switch self {
+    case .broker, .use: return true
+    default: return false
+    }
+  }
+
+  /// Addresses and folders can be long. Those prompts put the most important part first.
+  var maximumPrompt: Int {
+    switch self {
+    case .allow, .broker, .use: return 4096
+    default: return 200
+    }
+  }
+
+  var seconds: TimeInterval {
+    if case .use(let use) = self, case .act = use.how { return 30 }
+    return Approval.seconds
   }
 
   var deletedID: String? {
@@ -434,8 +580,20 @@ extension ServiceRequest {
     }
   }
 
-  var action: String {
+  func action(_ grant: AccessRule? = nil) -> String {
     switch self {
+    case .history: return "history"
+    case .grants, .settle: return "access"
+    case .allow(let rule): return "allow/\(rule.agent.rawValue)/\(rule.workspace.label)"
+    case .revoke: return "revoke"
+    case .broker: return "broker"
+    case .use(let use):
+      let label = "mcp/\(use.agent.rawValue)/\(use.workspace.label)"
+      switch use.how {
+      case .check: return "\(label)/check"
+      case .fetch: return "\(label)/fetch"
+      case .act: return "\(label)/act" + (grant?.action.map { "/\($0.name)" } ?? "")
+      }
     case .list: return "list"
     case .check: return "check"
     case .finishMove: return "moved"
@@ -455,10 +613,16 @@ extension ServiceRequest {
   }
 
   /// Completes the sentence "secret is trying to …".
-  func prompt(damaged: Bool) -> String {
+  func prompt(damaged: Bool, grant: AccessRule?, entry: StoredEntry.Details?) -> String {
     let list = names(existing: true).joined(separator: ", ")
     switch self {
-    case .list, .add, .finishMove, .reopen, .verify: return action
+    case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle:
+      return action()
+    case .allow(let rule): return rule.approval
+    case .broker: return "GET \(entry?.rule ?? "") using \(list) and print the reply"
+    case .use(let use):
+      guard case .act(let choices) = use.how else { return grant?.usePrompt ?? "" }
+      return grant?.actPrompt(Action.describe(choices)) ?? ""
     case .read(_, .move): return "move \(list) to the login Keychain"
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"

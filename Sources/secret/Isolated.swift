@@ -46,14 +46,52 @@ final class Places {
     }
   }
 
-  func request(_ request: ServiceRequest) throws -> ServiceMessage {
+  /// True if there is a service, but it did not answer correctly.
+  var isUnavailable: Bool {
+    if case .failed = service { return true }
+    return false
+  }
+
+  /// Later lookups ask the service again.
+  func forget() { saved = nil }
+
+  /// `ready` runs last, after the user approved and just before the service acts.
+  func request(
+    _ request: ServiceRequest, call: Cancellation = Cancellation(), ready: () throws -> Void = {}
+  ) throws -> ServiceMessage {
     guard let client = try client() else {
       throw Failure("The service is not installed. Run secret service install")
     }
-    if case .list = request {} else { saved = nil }
-    return try client.perform(request) {
-      try EnclaveKeys.prove($0, request: $1, uid: getuid())
+    switch request {
+    case .list, .grants, .history: break
+    default: saved = nil
     }
+    // A website may take up to 30 seconds.
+    let usual = client.seconds
+    if request.usesWeb { client.seconds = max(usual, 45) }
+    defer { client.seconds = usual }
+    return try client.perform(
+      request,
+      prove: { challenge, message in
+        let proof = try whileAllowed(call, { Self.isWaiting(client) }) {
+          try EnclaveKeys.prove(
+            challenge, request: message, uid: getuid(),
+            seconds: max(1, challenge.expires - Service.clock()), cancellation: $0)
+        }
+        try ready()
+        return proof
+      },
+      unlock: { lock, handle in
+        let key = try EnclaveKeys.unlock(lock, handle: handle)
+        try ready()
+        return key
+      })
+  }
+
+  /// False once the service has dropped the approval, for example after a revocation.
+  private static func isWaiting(_ client: ServiceClient) -> Bool {
+    if case .failed? = try? client.send(.waiting) { return false }
+    return true
   }
 
   // MARK: Finding entries
@@ -148,6 +186,158 @@ final class Places {
     FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
   }
 
+  // MARK: Agents and history
+
+  func grants() throws -> (rules: [AccessRule], damaged: [String]) {
+    guard try client() != nil else { return ([], []) }
+    var rules: [AccessRule] = [], damaged: [String] = [], more = true
+    while more {
+      guard
+        case .grants(let page, let bad, let next) = try request(
+          .grants(after: rules.last?.id.uuidString ?? "")), !next || !page.isEmpty
+      else { throw Failure("Unexpected answer from the secret service") }
+      rules += page
+      damaged += bad
+      more = next
+    }
+    return (rules, damaged)
+  }
+
+  /// Active grants for `secret_list`, and every name that is isolated. Login entries stay
+  /// available when the service does not answer.
+  func agentRules(_ agent: Client, _ workspace: Workspace) -> (
+    rules: [AccessRule], isolated: Set<String>
+  ) {
+    guard let login = try? Set(store.names()), let entries = try? entries(),
+      let rules = try? grants().rules
+    else { return ([], []) }
+    let isolated = Set(entries.map(\.name))
+    // An entry in both places is not used until its move is finished.
+    let usable = isolated.subtracting(login)
+    return (
+      rules.filter {
+        $0.agent == agent && $0.workspace == workspace && usable.contains($0.name)
+          && $0.active(at: Date())
+      }, isolated
+    )
+  }
+
+  /// Both histories, in time order.
+  func history() throws -> Data {
+    let local = try Audit.history()
+    do {
+      guard try client() != nil else { return local }
+      var other = Data(), more = true
+      while more {
+        guard case .history(let part, let next) = try request(.history(skip: other.count)),
+          !next || !part.isEmpty
+        else { throw Failure("Unexpected answer from the secret service") }
+        other += part
+        more = next
+      }
+      return mergeHistory(local, other)
+    } catch {
+      note("Isolated history is not shown. \(error)")
+      return local
+    }
+  }
+
+  /// Runs `secret access` if it is about isolated grants. Returns false to continue as usual.
+  private func access(_ args: [String]) throws -> Bool {
+    switch args.first {
+    case "list" where args.count == 1:
+      guard try serviceIsUsable() else { return false }
+      let (rules, damaged) = try grants()
+      let local = Result { try AccessFile().rules() }
+      let now = Date()
+      try emitJSON(
+        ((try? local.get()) ?? []).map { $0.summary(at: now) }
+          + rules.map {
+            var summary = $0.summary(at: now)
+            summary.isolated = true
+            return summary
+          })
+      if !damaged.isEmpty {
+        note(
+          "\(damaged.count) damaged isolated grants cannot be used. "
+            + "Remove them with secret access revoke \(damaged[0])")
+      }
+      _ = try local.get()
+      return true
+    case "allow" where args.count >= 3:
+      guard try isIsolated(args[2]), let entry = try entry(args[2]) else { return false }
+      let request = try parseAllow(Array(args.dropFirst())), workspace = try Workspace.current()
+      var rule = try request.rule(workspace: workspace, policy: entry.rule)
+      if rule.action != nil {
+        try store.review(rule.reviewText)
+        // Reading takes time, and the service only accepts grants that start now.
+        rule = try request.rule(workspace: workspace, policy: entry.rule)
+      }
+      try change(.allow(rule))
+      print("Allowed \(rule.id)")
+      return true
+    default: return false
+    }
+  }
+
+  /// False without a service, or with a note if it cannot be used.
+  private func serviceIsUsable() throws -> Bool {
+    do { return try client() != nil } catch {
+      note("Isolated grants are not shown. \(error)")
+      return false
+    }
+  }
+
+  /// Removes access in both places. A problem in one never stops the other.
+  private func revoke(_ args: [String]) throws {
+    guard let filter = GrantFilter(args) else { throw Failure(usage) }
+    var count = 0, problems: [String] = []
+    do {
+      if try client() != nil {
+        guard case .revoked(let removed, let damaged, let sending) = try request(.revoke(filter)) else {
+          throw Failure("Unexpected answer from the secret service")
+        }
+        count += removed
+        if damaged > 0 {
+          note(
+            "\(damaged) damaged isolated grant\(damaged == 1 ? "" : "s") cannot be used, but may "
+              + "match. Remove everything with secret access revoke --all")
+        }
+        if sending > 0 {
+          note(
+            "\(sending) approved change\(sending == 1 ? " was" : "s were") already being sent and "
+              + "cannot be recalled")
+        }
+      }
+    } catch { problems.append("Isolated grants may still be active. \(error)") }
+    do {
+      let local = try AccessFile().revoke(filter, audit: store.audit)
+      count += local.count
+      if filter != .all, !local.damaged.isEmpty, args.count == 2 {
+        note("Damaged grants cannot be used, but were not removed: "
+          + local.damaged.joined(separator: ", "))
+      }
+    } catch { problems.append("\(error)") }
+    if args.count == 1, filter != .all {
+      if count > 0 { print("Revoked \(args[0])") } else if problems.isEmpty { throw Failure("Unknown rule") }
+    } else {
+      print("Revoked \(count) grant\(count == 1 ? "" : "s")")
+    }
+    guard problems.isEmpty else { throw Failure(problems.joined(separator: "\n")) }
+  }
+
+  /// Says which agent access ended because its entry was deleted, renamed or moved.
+  func endingAccess<T>(to names: [String], _ work: () throws -> T) throws -> T {
+    let ending = try grants().rules.filter { names.contains($0.name) }
+    let result = try work()
+    // The work is done, so a problem here must not look like a failure.
+    guard !ending.isEmpty, let left = try? Set(grants().rules.map(\.id)) else { return result }
+    for rule in ending where !left.contains(rule.id) {
+      print("Removed agent access \(rule.id) (\(rule.agent.rawValue)) to \(rule.name)")
+    }
+    return result
+  }
+
   // MARK: Using entries
 
   /// One approval for all of them.
@@ -239,6 +429,11 @@ final class Places {
     var args = input
     let login = args.last == "--login" && ["add", "set", "generate", "import"].contains(command)
     if login { args.removeLast() }
+    // Removing access must work even while another command is waiting for the user.
+    if args.prefix(2) == ["access", "revoke"] {
+      try revoke(Array(args.dropFirst(2)))
+      return (nil, false)
+    }
     if case .none = service {} else { try lockChanges(args) }
     if command == "move" {
       try Move(places: self).run(Array(args.dropFirst()))
@@ -250,7 +445,7 @@ final class Places {
         _ = try store.authorize(args[1], "delete")
         try removeAccess(args[1])
         try store.delete(args[1])
-      case "service": try change(.delete(name: args[1]))
+      case "service": try endingAccess(to: [args[1]]) { try change(.delete(name: args[1])) }
       default: throw Failure(usage)
       }
       Unfinished.remove(args[1])
@@ -344,7 +539,7 @@ final class Places {
       guard try !store.names().contains(args[2]) else {
         throw Failure("\(args[2]) already exists in the login Keychain")
       }
-      try change(.rename(name: name, to: args[2]))
+      try endingAccess(to: [name]) { try change(.rename(name: name, to: args[2])) }
       return (true, args)
     case ("delete", 3) where args[2] == "--yes":
       if name.hasPrefix("damaged:") {
@@ -352,7 +547,7 @@ final class Places {
         return (true, args)
       }
       guard try isIsolated(name) else { break }
-      try change(.delete(name: name))
+      try endingAccess(to: [name]) { try change(.delete(name: name)) }
       return (true, args)
     case ("protect", 2...3):
       guard try isIsolated(name) else { break }
@@ -362,11 +557,14 @@ final class Places {
     case ("unprotect", 3) where args[2] == "--yes":
       guard try isIsolated(name) else { break }
       throw Denied("Isolated credentials always need approval. See secret move \(name) --to login")
-    case ("broker", 2), ("access", 4...):
-      guard command == "broker" || name == "allow" else { break }
-      let entry = command == "broker" ? name : args[3]
-      guard try isIsolated(entry) else { break }
-      throw Failure("secret \(command) is not available yet for isolated credentials")
+    case ("broker", 2):
+      guard try isIsolated(name) else { break }
+      guard case .result(let text, _, _) = try request(.broker(name: name)) else {
+        throw Failure("Unexpected answer from the secret service")
+      }
+      print(text)
+      return (true, args)
+    case ("access", 2...): return (try access(Array(args.dropFirst())), args)
     case ("backup", 2):
       do {
         let count = try entries().count
