@@ -339,7 +339,7 @@ def exact_bytes():
             data["x"]["rule"] = "touch"
             store.write_text(json.dumps(data))
             out = run("move", "x", "--to", target, steps=YES if target == "service" else (), ok=False)
-            assert "differ" in out and "--from login" in out
+            assert "differ" in out and "--from keychain" in out
             assert login()["x"][field] == split
 
 
@@ -451,7 +451,7 @@ def partial_backups_are_refused():
     def refused(message, steps=(), **env):
         out = run("backup", "all.backup", steps=steps, ok=False, **env)
         assert message in out and not (work / "all.backup").exists(), out
-    refused("--login", service="broken")
+    refused("--keychain", service="broken")
     refused("Authentication failed", twice, FIXTURE_SERVICE_DENY="1")
     refused("did not answer", twice, FIXTURE_SERVICE_DIES="1")
     refused("changed during", twice, FIXTURE_ROTATES="app/log")
@@ -705,7 +705,7 @@ def refused_setup_keys():
     assert "secret service install" in out and KEY not in out
     assert "secret service install" in run("otp", "a", service=None, ok=False)
     out = run("otp", "add", "b", service="broken", ok=False)
-    assert "Simulated service problem" in out and "--login" not in out and KEY not in out
+    assert "Simulated service problem" in out and "--keychain" not in out and KEY not in out
     assert set(login()) == {"taken"}
 
 
@@ -721,12 +721,182 @@ def backup_names_codes_it_cannot_hold():
     file.unlink()
 
 
+USER = "Username (optional, visible without Touch ID): "
+PASSWORD = "Password: "
+OPTIONAL = "Setup key for codes (optional, Return to skip): "
+
+
+def add_login(name="site", user="me@example.com", password="pass-w", key=SEED, **more):
+    return run("login", "add", name, steps=[(USER, user + "\n"), (PASSWORD, password + "\n"),
+                                            (OPTIONAL, key + "\n")], **more)
+
+
+def logins():
+    reset()
+    before = time.time()
+    out = add_login()
+    assert any(code_at(moment) in out for moment in (before, time.time())) and "recovery codes" in out, out
+    assert "pass-w" not in out and SEED[:8] not in out and "Service prompt" not in out and login() == {}
+    out = add_login("plain", user="", key="")
+    assert "Current code" not in out and "Saved the login plain" in out
+    run("generate", "loose")
+    out = run("login", "list")
+    assert [line.strip() for line in out.splitlines()] == ["plain", "site  me@example.com  (code)"], out
+    out = run("login", "site")
+    assert "me@example.com" in out and "site/otp" in out and "Service prompt" not in out and "pass-w" not in out
+    assert "secret otp add plain/otp" in run("login", "plain")
+    assert "Username me@example.com" in run("info", "site/password")
+    assert value("site/password") == "pass-w"
+    assert json.loads(run("list", "site", "--json")) == ["site/otp", "site/password"]
+    # Each part has its own approval, and only goes to the clipboard.
+    for option, what in (("--password", "copy site/password to the clipboard"),
+                         ("--otp", "copy the current code for site/otp to the clipboard")):
+        out = run("login", "site", option, steps=[("Copied for", "\n")])
+        assert out.count("Service prompt") == 1 and what in out, out
+        assert "pass-w" not in out and code_at(time.time()) not in out
+        out = run("login", "site", option, ok=False, FIXTURE_SERVICE_DENY="1")
+        assert "Copied" not in out
+    for args in (["--password", "--otp"], ["--show"], ["--otp", "x"]):
+        assert "Service prompt" not in run("login", "site", *args, ok=False)
+    assert "secret otp add plain/otp" in run("login", "plain", "--otp", ok=False)
+    run("login", "edit", "plain", "--username", "you")
+    assert "plain  you" in run("login", "list")
+    run("login", "edit", "plain", "--username", "")
+    assert "you" not in run("login", "list")
+    out = run("login", "rename", "site", "work/site")
+    assert out.count("Service prompt") == 1 and "rename the login site to work/site" in out
+    assert "work/site  me@example.com  (code)" in run("login", "list")
+    out = run("login", "delete", "work/site", "--yes")
+    assert out.count("Service prompt") == 1 and "locked out" in out
+    assert "locked out" not in run("login", "delete", "plain", "--yes")
+    assert run("list").split()[0] == "loose" and "No logins" in run("login", "list")
+    log = run("history")
+    assert "me@example.com" not in log and "pass-w" not in log
+
+
+def adding_logins_carefully():
+    reset()
+    put(kept__password=("v", "", ""), other__otp=("v", "", ""))
+    out = run("login", "add", "new", "--generate",
+              steps=[(USER, "me\n"), (OPTIONAL, "\n"), ("Copied for", "\n")])
+    assert PASSWORD not in out and len(value("new/password")) == 32 and value("new/password") not in out
+    run("otp", "add", "code/otp", steps=[(KEY, SEED + "\n")])
+    # Refused before any question.
+    for name, hint in (("new", "secret otp add new/otp"), ("code", "secret set code/password"),
+                       ("kept", "secret move kept/password --to service"), ("other", "already exists"),
+                       ("list", "is a command"), ("n" * 72, "71"), ("a b", "slash-separated")):
+        out = run("login", "add", name, ok=False)
+        assert hint in out and USER not in out, out
+    # A paste would show the password, and use only its first line.
+    out = run("login", "add", "bad", steps=[(USER, "me\nvisible\n" + SEED + "\n")], ok=False)
+    assert "more than one line" in out and "visible on the screen" in out and PASSWORD not in out, out
+    # Everything is checked before anything is saved.
+    out = add_login("bad", key="not a key", ok=False)
+    assert "not a key" not in out and "bad" not in run("list")
+    for key in ("\x03", "\x1b"):
+        run("login", "add", "bad", steps=[(USER, "me\n"), (PASSWORD, "x" + key)], ok=False)
+        run("login", "add", "bad", steps=[(USER, "me\n"), (PASSWORD, "xy\n"), (OPTIONAL, "A" + key)], ok=False)
+    run("login", "add", "bad", steps=[(USER, "me\n"), (PASSWORD, "\n")], ok=False)
+    out = run("login", "add", "bad", steps=[(USER, "me\n"), (PASSWORD, "one\ntwo\n")], ok=False)
+    assert "more than one line" in out and "two" not in out
+    assert "bad" not in run("list")
+
+
+def logins_that_are_not():
+    reset()
+    put(here__password=("v", "", ""))
+    run("set", "token/password", steps=[(HIDDEN, "tok_1\n")])
+    run("protect", "token/password", URL)
+    run("otp", "add", "code/password", steps=[(KEY, SEED + "\n")])
+    for name in ("token", "code", "missing", "here"):
+        for args in ([name], [name, "--password"], [name, "--otp"], ["edit", name, "--username", "x"],
+                     ["rename", name, "new"], ["delete", name, "--yes"]):
+            out = run("login", *args, ok=False)
+            assert "is not a login" in out and "Service prompt" not in out, out
+    assert "--to service" in run("login", "here", ok=False)
+    assert "No logins" in run("login", "list")
+    add_login()
+    for args in (["rename", "site", "here"], ["rename", "site", "code"], ["rename", "site", "add"],
+                 ["rename", "site", "n" * 72], ["delete", "site"], ["edit", "site"], ["rename", "site"], []):
+        assert "Service prompt" not in run("login", *args, ok=False)
+    # A password called NAME/otp is not the login's code.
+    add_login("odd", key="")
+    run("generate", "odd/otp")
+    for args in (["odd"], ["odd", "--otp"]):
+        out = run("login", *args, ok=args == ["odd"])
+        assert "secret otp add" not in out and "odd/otp is not an authenticator code" in out, out
+    # Without the service, or while it does not answer, nothing is saved elsewhere.
+    before = login()
+    for args in (["add", "x"], ["list"], ["site"], ["site", "--password"], ["delete", "site", "--yes"]):
+        assert "secret service install" in run("login", *args, service=None, ok=False)
+        out = run("login", *args, service="broken", ok=False)
+        assert "Simulated service problem" in out and "--keychain" not in out and USER not in out
+    assert login() == before
+
+
+def usernames_are_not_lost():
+    reset()
+    put(l=("v", "", ""))
+    add_login(key="")
+    out = run("move", "site/password", "--to", "keychain", ok=False)
+    assert "username" in out and "secret login edit site --username" in out and "Service prompt" not in out
+    assert "username" in run("protect", "site/password", URL, ok=False)
+    file = work / "users.backup"
+    out = run("backup", str(file), ok=False)
+    assert "usernames" in out and "passphrase: " not in out and "--keychain" in out and not file.exists()
+    run("rename", "site/password", "loose")
+    assert "ends in /password" in run("move", "loose", "--to", "keychain", ok=False)
+    assert "ends in /password" in run("backup", str(file), ok=False)
+    run("rename", "loose", "site/password")
+    # Only one of two copies has the username, so only one way to finish is right.
+    entries = json.loads(store.read_text())
+    put(l=("v", "", ""), site__password=("pass-w", "", "touch"))
+    for args in (["move", "site/password", "--to", "keychain"], ["login", "site"], ["get", "site/password"]):
+        out = run(*args, ok=False)
+        assert "--to service" in out and "--to keychain" not in out and "login edit" not in out, out
+    run("move", "site/password", "--to", "service", steps=YES)
+    assert "Username me@example.com" in run("info", "site/password")
+    assert set(login()) == set(entries)
+    run("rotate", "site/password", steps=[(HIDDEN, "second\n")])
+    assert "Username me@example.com" in run("info", "site/password")
+    run("login", "edit", "site", "--username", "")
+    run("move", "site/password", "--to", "keychain")
+    assert login()["site/password"][0] == "second"
+
+
+def both_names_for_the_keychain():
+    words = [("passphrase: ", "correct horse battery\n")] * 2
+    for option, place in (("--login", "login"), ("--keychain", "keychain")):
+        reset()
+        (work / "names.env").write_text("K=v\n")
+        run("generate", "a", option)
+        run("set", "b", option, steps=[(HIDDEN, "v\n")])
+        run("import", "names.env", "c", "--apply", option)
+        run("add", "d", option, steps=[("description", "\n"), (HIDDEN, "v\n")])
+        assert set(login()) == {"a", "b", "c/K", "d"} and isolated() == []
+        run("move", "a", "--to", "service", steps=YES)
+        file = work / "names.backup"
+        assert "1 isolated credential is not included" in run("backup", str(file), option, steps=words)
+        run("move", "a", "--to", place)
+        assert "a" in login()
+        run("delete", "a", "--yes", "--from", place)
+        run("delete", "b", "--yes")
+        run("restore", str(file), "--apply", option, steps=words[:1])
+        assert set(login()) == {"b", "c/K", "d"}
+        file.unlink()
+    run("set", "text", "--description", "--keychain", steps=[(HIDDEN, "v\n")])
+    assert "Description --keychain" in run("info", "text") and "isolated service" in run("info", "text")
+    for args in (["generate", "x", "--login", "--keychain"], ["restore", "f", "--login", "--keychain"]):
+        run(*args, ok=False)
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
-              backup_names_codes_it_cannot_hold):
+              backup_names_codes_it_cannot_hold, logins, adding_logins_carefully, logins_that_are_not,
+              usernames_are_not_lost, both_names_for_the_keychain):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:

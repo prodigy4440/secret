@@ -142,16 +142,21 @@ final class Places {
       return false
     }
     try checkDamage(name)
-    guard try entry(name) != nil else {
+    guard let entry = try entry(name) else {
       if changing { Unfinished.remove(name) }
       return false
     }
-    guard !inLogin else {
-      throw Failure(
-        "\(name) is in both places after an unfinished move. Compare them with secret info \(name). "
-          + "Then finish with secret move \(name) --to service, or --to login")
-    }
+    guard !inLogin else { throw Self.unfinished(entry) }
     return true
+  }
+
+  static func unfinished(_ entry: IsolatedEntry) -> Failure {
+    let name = entry.name
+    // Only the isolated copy can have a username.
+    return Failure(
+      "\(name) is in both places after an unfinished move. Compare them with secret info \(name). "
+        + "Then finish with secret move \(name) --to service"
+        + (entry.username == nil ? ", or --to keychain" : ""))
   }
 
   func checkDamage(_ name: String) throws {
@@ -392,7 +397,7 @@ final class Places {
     _ = try request(.verify(name: name, value: value, key: EnclaveKeys.unlock(lock, handle: handle)))
   }
 
-  private func change(_ request: ServiceRequest) throws {
+  func change(_ request: ServiceRequest) throws {
     guard case .done = try self.request(request) else {
       throw Failure("Unexpected answer from the secret service")
     }
@@ -411,7 +416,7 @@ final class Places {
     } catch {
       if case .failed = service {
         if login { return false }
-        throw Failure("\(error). Add --login to use the login Keychain instead")
+        throw Failure("\(error). Add --keychain to use the login Keychain instead")
       }
       throw error
     }
@@ -447,7 +452,7 @@ final class Places {
 
   private static let commands: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
-    "info", "move", "otp", "pick", "protect", "rename", "restore", "rotate", "set", "unprotect",
+    "info", "login", "move", "otp", "pick", "protect", "rename", "restore", "rotate", "set", "unprotect",
   ]
   private static let reading: Set = ["backup", "broker", "copy", "get", "info", "pick"]
   /// Whether this command holds the lock.
@@ -456,7 +461,10 @@ final class Places {
   private func lockChanges(_ args: [String]) throws {
     let preview = ["import", "restore"].contains(args[0]) && !args.dropFirst(2).contains("--apply")
     let showsCode = args[0] == "otp" && args.dropFirst().first != "add"
-    guard !Self.reading.contains(args[0]), !preview, !showsCode, args.prefix(2) != ["access", "list"]
+    let showsLogin =
+      args[0] == "login" && !["add", "delete", "edit", "rename"].contains(args.dropFirst().first)
+    guard !Self.reading.contains(args[0]), !preview, !showsCode, !showsLogin,
+      args.prefix(2) != ["access", "list"]
     else { return }
     try ChangeLock.take()
     changing = true
@@ -469,7 +477,7 @@ final class Places {
     guard !store.native, let command = input.first, Self.commands.contains(command) else {
       return (input, false)
     }
-    var args = input
+    var args = Self.oldNames(input)
     let login = args.last == "--login" && ["add", "set", "generate", "import"].contains(command)
     if login { args.removeLast() }
     // Removing access must work even while another command is waiting for the user.
@@ -499,6 +507,22 @@ final class Places {
     return (done.handled ? nil : done.args, login)
   }
 
+  /// `--keychain` and `keychain` replaced `--login` and `login`, which still work.
+  private static func oldNames(_ input: [String]) -> [String] {
+    var args = input
+    switch (args[0], args.last) {
+    case ("add", "--keychain"), ("set", "--keychain"), ("generate", "--keychain"), ("import", "--keychain"):
+      // As a description, it is text.
+      if args[args.count - 2] != "--description" { args[args.count - 1] = "--login" }
+    case ("backup", _), ("restore", _):
+      for index in args.indices.dropFirst(2) where args[index] == "--keychain" { args[index] = "--login" }
+    case ("move", "keychain"), ("delete", "keychain"):
+      if args.count > 3, ["--to", "--from"].contains(args[args.count - 2]) { args[args.count - 1] = "login" }
+    default: break
+    }
+    return args
+  }
+
   private func handle(_ command: String, _ args: [String], login: Bool) throws -> (
     handled: Bool, args: [String]
   ) {
@@ -523,6 +547,7 @@ final class Places {
       print("Updated", Date(timeIntervalSince1970: Double(entry.modified) / 1000))
       print("Stored in the isolated service")
       if entry.kind == .code { print("Kind authenticator code") } else { print("CLI policy", entry.rule) }
+      if let username = entry.username { print("Username", username) }
       guard inLogin else { return (true, args) }
       print("\nAlso in the login Keychain, after an unfinished move:")
     case ("generate", 2...3):
@@ -609,7 +634,7 @@ final class Places {
       guard try !isCode(name) else {
         throw Denied("\(name) is an authenticator code, which always needs approval")
       }
-      throw Denied("Isolated credentials always need approval. See secret move \(name) --to login")
+      throw Denied("Isolated credentials always need approval. See secret move \(name) --to keychain")
     case ("broker", 2):
       guard try isIsolated(name) else { break }
       guard case .result(let text, _, _) = try request(.broker(name: name)) else {
@@ -619,6 +644,9 @@ final class Places {
       return (true, args)
     case ("otp", _):
       try otp(Array(args.dropFirst()))
+      return (true, args)
+    case ("login", _):
+      try self.login(Array(args.dropFirst()))
       return (true, args)
     case ("access", 2...): return (try access(Array(args.dropFirst())), args)
     default: break
@@ -635,7 +663,7 @@ final class Places {
 
   private func setupKey() throws -> OTP { try OTP(input: hiddenValue("Enter setup key: ", oneLine: true)) }
 
-  private func otp(_ args: [String]) throws {
+  func otp(_ args: [String]) throws {
     if args.first == "add" { return try addCode(Array(args.dropFirst())) }
     guard let name = args.first, args.count == 1 || args.dropFirst() == ["--copy"] else {
       throw Failure(usage)
@@ -674,6 +702,10 @@ final class Places {
     let otp = try setupKey()
     try change(.add(name: name, value: otp.stored, description: text, rule: EntryKind.codeRule))
     print("Saved \(name) as an isolated authenticator code")
+    showFirstCode(otp, name: name)
+  }
+
+  func showFirstCode(_ otp: OTP, name: String) {
     let code = otp.code(at: Date())
     print("Current code: \(code.digits) (valid for \(Self.duration(code.seconds)))")
     print(

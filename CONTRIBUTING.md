@@ -45,7 +45,7 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 | `Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
 | `Isolated.swift`, `Move.swift`, `Backup.swift` | Commands that work with both places |
 | `Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
-| `OTP.swift` | Authenticator codes |
+| `OTP.swift`, `Login.swift` | Authenticator codes and logins |
 | `Message.swift`, `Link.swift` | Messages between the command and the service |
 | `Install.swift`, `ServiceCommand.swift` | Install, update and remove the service |
 | `MCP.swift`, `Access.swift`, `Action.swift` | Agent access through MCP |

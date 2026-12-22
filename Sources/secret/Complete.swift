@@ -4,6 +4,7 @@ import Foundation
 struct Completion {
   let names: () throws -> [String]
   var codes: () throws -> [String] = { [] }
+  var logins: () throws -> [String] = { [] }
   let profiles: () throws -> [String]
   let grants: () throws -> [String]
 
@@ -40,14 +41,28 @@ struct Completion {
     case ("history", 0): return ["--agent"]
     case ("history", 1): return agents
     case ("import", 2): return ["--apply"]
-    case ("backup", 1): return ["--login"]
-    case ("restore", 1...2): return ["--apply", "--login"].filter { !args.contains($0) }
+    case ("backup", 1): return ["--keychain"]
+    case ("restore", 1...2):
+      // `--login` is the old name of `--keychain`.
+      return ["--apply", "--keychain"].filter {
+        !args.contains($0) && !($0 == "--keychain" && args.contains("--login"))
+      }
     case ("otp", 0): return ["add"] + ((try? Self.safe(codes())) ?? [])
     case ("otp", 1): return args == ["add"] ? [] : ["--copy"]
     case ("otp", 2): return args[0] == "add" ? ["--description"] : []
+    case ("login", 0):
+      return ["add", "delete", "edit", "list", "rename"] + ((try? Self.safe(logins())) ?? [])
+    case ("login", 1):
+      switch args[0] {
+      case "add", "list": return []
+      case "delete", "edit", "rename": return try Self.safe(logins())
+      default: return ["--otp", "--password"]
+      }
+    case ("login", 2):
+      return ["add": ["--generate"], "delete": ["--yes"], "edit": ["--username"]][args[0]] ?? []
     case ("service", 0): return ["check", "enroll", "install", "status", "uninstall", "update"]
     case ("move", _):
-      if args.last == "--to" { return ["login", "service"] }
+      if args.last == "--to" { return ["keychain", "service"] }
       if args.contains("--to") { return [] }
       return try safeNames().filter { !args.contains($0) } + (args.isEmpty ? [] : ["--to"])
     case ("validate", 0): return try profiles()

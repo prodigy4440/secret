@@ -12,7 +12,7 @@ struct Move {
     let names = Array(args.dropLast(2))
     guard args.count >= 3, args[args.count - 2] == "--to", Set(names).count == names.count,
       names.count <= 64
-    else { throw Failure("secret move NAME... --to service|login") }
+    else { throw Failure("secret move NAME... --to service|keychain") }
     try names.forEach(validate)
     guard try places.client() != nil else {
       throw Failure("The service is not installed. Run secret service install")
@@ -27,7 +27,7 @@ struct Move {
     switch args.last {
     case "service": try toService(names)
     case "login": try toLogin(names)
-    default: throw Failure("secret move NAME... --to service|login")
+    default: throw Failure("secret move NAME... --to service|keychain")
     }
   }
 
@@ -41,7 +41,8 @@ struct Move {
   static func differ(_ name: String) -> Failure {
     Failure(
       "The two copies of \(name) differ, so neither was changed. Look at both with "
-        + "secret info \(name), then delete one: secret delete \(name) --yes --from login, or --from service")
+        + "secret info \(name), then delete one: secret delete \(name) --yes --from keychain, or --from service"
+    )
   }
 
   private func check(_ name: String, equals entry: IsolatedEntry) throws {
@@ -168,7 +169,10 @@ struct Move {
     }
     guard !names.isEmpty else { return }
     let entries = Dictionary(uniqueKeysWithValues: try places.entries().map { ($0.name, $0) })
-    for name in names where login.contains(name) { try check(name, equals: entries[name]!) }
+    for name in names where login.contains(name) {
+      guard entries[name]!.username == nil else { throw Places.unfinished(entries[name]!) }
+      try check(name, equals: entries[name]!)
+    }
     // One approval releases all of them, and then allows only these entries to be deleted.
     try Platform.reached(.starting)
     let values = try approve(names) { try places.read(names, .move) }

@@ -31,6 +31,8 @@ struct StoredEntry: Codable, Equatable {
     var name: String
     var description: String
     var rule: String
+    /// Only for a password. Left out of the file if there is none, as in v0.6.0.
+    var username: String?
     /// Whole milliseconds since 1970.
     let created: Int
     var modified: Int

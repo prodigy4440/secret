@@ -8,7 +8,7 @@ final class CompleteTests: XCTestCase {
   func complete(_ line: String) -> [String] {
     Completion(
       names: { ["app/dev/key", "app/prod/key", "bad;name", "$(touch x)", "github/token"] },
-      codes: { ["github/otp", "bad;otp"] },
+      codes: { ["github/otp", "bad;otp"] }, logins: { ["github", "bad;login"] },
       profiles: { parseProfiles("[dev]\nA = \"app/dev/key\"\n[ci-1]\n[bad;x]\n# [note]\n") },
       grants: { [self.id] }
     ).candidates(for: line.split(separator: " ", omittingEmptySubsequences: false).map(String.init))
@@ -41,6 +41,20 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("otp github/otp "), ["--copy"])
     XCTAssertEqual(complete("otp add "), [])
     XCTAssertEqual(complete("otp add new "), ["--description"])
+  }
+
+  func testLogins() {
+    XCTAssertEqual(complete("login "), ["add", "delete", "edit", "github", "list", "rename"])
+    XCTAssertEqual(complete("login github "), ["--otp", "--password"])
+    XCTAssertEqual(complete("login github --otp "), [])
+    XCTAssertEqual(complete("login list "), [])
+    XCTAssertEqual(complete("login add "), [])
+    XCTAssertEqual(complete("login add new "), ["--generate"])
+    XCTAssertEqual(complete("login edit "), ["github"])
+    XCTAssertEqual(complete("login edit github "), ["--username"])
+    XCTAssertEqual(complete("login rename g"), ["github"])
+    XCTAssertEqual(complete("login rename github "), [])
+    XCTAssertEqual(complete("login delete github "), ["--yes"])
   }
 
   func testRunArguments() {
@@ -87,18 +101,19 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("import "), [])
     XCTAssertEqual(complete("ba"), ["backup"])
     XCTAssertEqual(complete("backup "), [])
-    XCTAssertEqual(complete("backup f "), ["--login"])
+    XCTAssertEqual(complete("backup f "), ["--keychain"])
     XCTAssertEqual(complete("backup f --login "), [])
     XCTAssertEqual(complete("restore "), [])
-    XCTAssertEqual(complete("restore f "), ["--apply", "--login"])
+    XCTAssertEqual(complete("restore f "), ["--apply", "--keychain"])
     XCTAssertEqual(complete("restore f --login "), ["--apply"])
+    XCTAssertEqual(complete("restore f --keychain "), ["--apply"])
     XCTAssertEqual(
       complete("service "), ["check", "enroll", "install", "status", "uninstall", "update"])
     XCTAssertEqual(complete("service install "), [])
     XCTAssertEqual(complete("mo"), ["move"])
     XCTAssertEqual(complete("move "), complete("get "))
     XCTAssertTrue(complete("move app/dev/key ").contains("--to"))
-    XCTAssertEqual(complete("move app/dev/key --to "), ["login", "service"])
+    XCTAssertEqual(complete("move app/dev/key --to "), ["keychain", "service"])
     XCTAssertEqual(complete("move app/dev/key --to login "), [])
   }
 

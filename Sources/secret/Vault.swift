@@ -4,7 +4,7 @@ import Foundation
 /// The service's own files. Each user has a separate folder, chosen only by verified user ID.
 struct Vault {
   /// Points where a crash must not lose an entry. Tests stop at each one.
-  enum Step: CaseIterable { case written, placed }
+  enum Step: CaseIterable { case written, placed, deleting, deleted }
   var reached: (Step) throws -> Void = { _ in }
   private let root: URL
   /// Two files of this size keep recent history without filling the disk.
@@ -128,7 +128,9 @@ struct Vault {
   }
 
   func delete(id: String, uid: uid_t) throws {
+    try reached(.deleting)
     guard unlink(file(id: id, uid: uid).path) == 0 else { throw Failure("Cannot delete the entry") }
+    try reached(.deleted)
     try Self.flush(entries(uid))
   }
 

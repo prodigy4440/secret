@@ -17,8 +17,8 @@ Never run secret backup, secret restore, secret move or any secret service comma
 They affect every credential or how it is protected, so only the user may start them.
 If one is needed, tell the user which command to run and why.
 Entries marked (isolated) work the same way, but ask for Touch ID every time.
-Never run secret otp. Entries marked (isolated, code) give sign-in codes, which only the
-user may request.
+Never run secret otp or secret login. They are for signing in to sites, and entries marked (isolated, code) give sign-in codes.
+Only the user may run them.
 Let the user handle biometric prompts. If access fails, stop and report the failure.
 Orca terminals can use ~/.local/bin/secret if the inherited PATH lacks it.
 

@@ -218,7 +218,7 @@ check "still opens" isolated run --env V=moving/one -- /bin/sh -c 'test ${#V} = 
 check "delete" isolated delete moving/one --yes
 refuse "deleted" isolated exists moving/one
 code_checks() (cd "$work/commands" && FIXTURE_STORE="$work/commands/store.json" python3 "$OLDPWD/Integration/otp.py" "$link")
-if code_checks; then ok "authenticator codes"; else bad "authenticator codes"; fi
+if code_checks; then ok "logins and codes"; else bad "logins and codes"; fi
 
 echo "Checking agents with the installed service"
 mkdir -p "$work/agents-run"

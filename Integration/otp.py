@@ -1,4 +1,4 @@
-"""Checks authenticator codes with the service that PROGRAM uses, using a made-up setup key:
+"""Checks logins and authenticator codes with the service that PROGRAM uses, using a made-up setup key:
 otp.py PROGRAM. Needs a test build, which approves by itself."""
 import base64
 import hashlib
@@ -36,4 +36,15 @@ assert any(code_at(moment) in out for moment in (before, time.time())), out
 assert "is an authenticator code" in run("get", "check/otp", ok=False)
 assert "cannot leave the service" in run("move", "check/otp", "--to", "login", ok=False)
 run("delete", "check/otp", "--yes")
-print("Authenticator code checks passed")
+
+run("login", "add", "check", steps=[("Touch ID): ", "made-up\n"), ("Password: ", "made-up-value\n"),
+                                    ("skip): ", SEED + "\n")])
+assert "check  made-up  (code)" in run("login", "list")
+for option in ("--password", "--otp"):
+    assert "made-up-value" not in run("login", "check", option, steps=[("Copied for", "\n")])
+assert "username" in run("move", "check/password", "--to", "keychain", ok=False)
+run("login", "rename", "check", "checked")
+assert "made-up-value" in run("get", "checked/password")
+run("login", "delete", "checked", "--yes")
+assert "check" not in run("list")
+print("Login and authenticator code checks passed")

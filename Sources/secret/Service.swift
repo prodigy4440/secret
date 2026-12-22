@@ -193,16 +193,17 @@ final class Service: @unchecked Sendable {
     }
     try checkNames(request)
     switch request {
-    case .add(let name, let value, let description, let rule):
+    case .add(let name, let value, let description, let rule, let username):
       do {
-        try check(name, value: value, description: description, rule: rule)
+        try check(name, value: value, description: description, rule: rule, username: username)
         try checkSpace(for: name, uid: peer.uid)
       } catch {
         logRejected(request, "failed", uid: peer.uid)
         throw error
       }
       return try logged(request, uid: peer.uid) {
-        try add(name, value: value, description: description, rule: rule, uid: peer.uid)
+        try add(
+          name, value: value, description: description, rule: rule, username: username, uid: peer.uid)
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
@@ -294,9 +295,10 @@ final class Service: @unchecked Sendable {
     for details in rest {
       let entry = IsolatedEntry(
         name: details.name, description: details.description, rule: details.rule,
-        modified: details.modified)
+        modified: details.modified, username: details.username)
       // Quotes and backslashes take twice the space.
-      size += 2 * (details.name.utf8.count + details.description.utf8.count + details.rule.utf8.count) + 128
+      let texts = [details.name, details.description, details.rule, details.username ?? ""]
+      size += 2 * texts.reduce(0) { $0 + $1.utf8.count } + 160
       if size > Self.pageSize && !page.isEmpty { break }
       page.append(entry)
     }
@@ -312,20 +314,28 @@ final class Service: @unchecked Sendable {
   }
 
   private func add(
-    _ name: String, value: String, description: String, rule: String, uid: uid_t
+    _ name: String, value: String, description: String, rule: String, username: String?, uid: uid_t
   ) throws {
     let now = StoredEntry.Details.now()
     let details = StoredEntry.Details(
-      uid: uid, name: name, description: description, rule: rule, created: now, modified: now,
-      revision: UUID())
+      uid: uid, name: name, description: description, rule: rule,
+      username: username.flatMap { $0.isEmpty ? nil : $0 }, created: now, modified: now, revision: UUID())
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
       name: name, uid: uid, replacing: false)
   }
 
-  private func check(_ name: String, value: String, description: String, rule: String) throws {
+  private func check(
+    _ name: String, value: String, description: String, rule: String, username: String?
+  ) throws {
     guard !rule.isEmpty else { throw Failure("Isolated entries always need approval") }
     try Self.check(description: description)
+    if let username, !username.isEmpty {
+      try Self.check(username: username)
+      guard EntryKind(rule: rule) == .password else {
+        throw Denied("Only a password can have a username")
+      }
+    }
     if EntryKind(rule: rule) == .code {
       try validate(name)
       _ = try OTP(stored: value)
@@ -337,6 +347,12 @@ final class Service: @unchecked Sendable {
   static func check(description: String) throws {
     guard description.utf8.count <= 1024, !hasHiddenText(description) else {
       throw Failure("Use one line of up to 1,024 bytes for the description")
+    }
+  }
+
+  static func check(username: String) throws {
+    guard username.utf8.count <= 1024, !hasHiddenText(username) else {
+      throw Failure("Use one line of up to 1,024 bytes for the username")
     }
   }
 
@@ -417,6 +433,7 @@ final class Service: @unchecked Sendable {
       throw Failure("These values are too large to send together. Use fewer entries")
     }
     let code = entries.first { EntryKind(rule: $0.details.rule) == .code }?.details.name
+    let named = entries.first { $0.details.username != nil }?.details.name
     func refuseCodes() throws {
       if let code { throw Denied("\(code) is an authenticator code. Use secret otp \(code)") }
     }
@@ -429,22 +446,35 @@ final class Service: @unchecked Sendable {
     switch request {
     case .read(_, .move):
       if let code { throw Denied("\(code) is an authenticator code, which cannot leave the service") }
+      // The login Keychain has no place for it.
+      if let named { throw Denied(Login.leaving(named)) }
     case .read(_, .show), .read(_, .copy), .read(_, .output), .read(_, .run): try allowOnlyPasswords()
     case .code(let name, _):
       guard code == name else { throw Denied("\(name) is not an authenticator code") }
     case .compare: try refuseCodes()
     case .export:
       if let code { throw Failure("Backups cannot include authenticator codes yet, such as \(code)") }
+      if let named { throw Failure("Backups cannot include usernames yet, such as the one of \(named)") }
     case .rename(_, let to):
       guard !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
     case .rotate(let name, let value):
       let details = entries[0].details
-      try check(name, value: value, description: details.description, rule: details.rule)
+      try check(
+        name, value: value, description: details.description, rule: details.rule,
+        username: details.username)
     case .describe(let name, let text):
-      try check(name, value: "unchanged", description: text, rule: "touch")
+      try check(name, value: "unchanged", description: text, rule: "touch", username: nil)
+    case .setUsername(_, let username):
+      try allowOnlyPasswords()
+      try Self.check(username: username)
+    case .renameLogin, .deleteLogin:
+      try checkLogin(request, entries: entries, uid: uid)
     case .protect(_, let rule):
       try allowOnlyPasswords()
-      if rule != "touch" { _ = try endpoint(rule) }
+      if rule != "touch" {
+        _ = try endpoint(rule)
+        if let named { throw Denied("Remove the username of \(named) first. " + Login.removing(named)) }
+      }
     case .broker:
       try refuseCodes()
       _ = try endpoint(entries[0].details.rule)
@@ -457,6 +487,31 @@ final class Service: @unchecked Sendable {
     case .delete, .deleteDamaged, .check: break
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle:
       throw Failure("Unexpected approval")
+    }
+  }
+
+  /// Checked again after the approval, because another connection may have added something.
+  private func checkLogin(_ request: ServiceRequest, entries: [Vault.Entry], uid: uid_t) throws {
+    let login: Login
+    let expected: Bool
+    switch request {
+    case .renameLogin(let from, let to, let code):
+      (login, expected) = (Login(name: from), code)
+      // A code already under the new name would silently become part of this login.
+      for name in [Login(name: to).password, Login(name: to).code] {
+        guard !vault.contains(name, uid: uid) else { throw Failure("\(name) already exists") }
+      }
+    case .deleteLogin(let name, let code): (login, expected) = (Login(name: name), code)
+    default: return
+    }
+    guard entries.first.map({ EntryKind(rule: $0.details.rule) }) == .password else {
+      throw Failure("\(login.name) is not a login")
+    }
+    let hasCode =
+      try vault.contains(login.code, uid: uid)
+      && EntryKind(rule: vault.entry(login.code, uid: uid).details.rule) == .code
+    guard hasCode == expected else {
+      throw Failure("The code of \(login.name) was added or removed. Run the command again")
     }
   }
 
@@ -530,15 +585,16 @@ final class Service: @unchecked Sendable {
   private func perform(_ waiting: Pending, keys: [Data], uid: uid_t) throws -> ServiceMessage {
     let values = try zip(waiting.entries, keys).map { try $0.open(with: $1) }
     func save(
-      _ value: String, replacing: Bool = true,
+      _ value: String, of index: Int = 0, replacing: Bool = true,
       _ change: (inout StoredEntry.Details) -> Void = { _ in }
     ) throws {
-      var details = waiting.entries[0].details
+      var details = waiting.entries[index].details
       change(&details)
       details.modified = StoredEntry.Details.now()
       details.revision = UUID()
       try check(
-        details.name, value: value, description: details.description, rule: details.rule)
+        details.name, value: value, description: details.description, rule: details.rule,
+        username: details.username)
       try vault.write(
         StoredEntry(value, details: details, for: waiting.keys.unlocking), name: details.name,
         uid: uid, replacing: replacing)
@@ -561,6 +617,43 @@ final class Service: @unchecked Sendable {
     case .rotate(_, let value): try save(value)
     case .describe(_, let text): try save(values[0]) { $0.description = text }
     case .protect(_, let rule): try save(values[0]) { $0.rule = rule }
+    case .setUsername(_, let username):
+      try save(values[0]) { $0.username = username.isEmpty ? nil : username }
+    case .deleteLogin:
+      try checkLogin(waiting.request, entries: waiting.entries, uid: uid)
+      // The code goes first. If this stops halfway, a login is left that can be deleted again.
+      do {
+        for entry in waiting.entries.reversed() { try remove(id: Vault.id(entry.details.name), uid: uid) }
+      } catch {
+        throw Failure("The login may be only partly deleted. Run the command again")
+      }
+    case .renameLogin(let from, let to, _):
+      try checkLogin(waiting.request, entries: waiting.entries, uid: uid)
+      let old = waiting.entries.map(\.details.name)
+      let new = [Login(name: to).password, Login(name: to).code]
+      let warnings = try zip(old, new).map { try vault.carryUnresolved(from: $0, to: $1, uid: uid) }
+      // Everything is saved under the new name before anything is removed.
+      do {
+        for (index, value) in values.enumerated() {
+          try save(value, of: index, replacing: false) { $0.name = new[index] }
+        }
+      } catch {
+        // `checkLogin` found neither name, so whatever is there now was saved a moment ago.
+        for name in new where vault.contains(name, uid: uid) {
+          do { try vault.delete(id: Vault.id(name), uid: uid) } catch {
+            throw Failure("Nothing was renamed, but a copy called \(name) was left. Delete it")
+          }
+        }
+        throw error
+      }
+      do {
+        for name in old.reversed() { try remove(id: Vault.id(name), uid: uid) }
+      } catch {
+        throw Failure(
+          "The login was copied to \(to), but the old one was not completely removed. "
+            + "Run secret login delete \(from) --yes")
+      }
+      for warning in warnings { try? vault.forget(warning, uid: uid) }
     case .rename(let name, let to):
       // Save the new name before removing the old one. A crash can leave both, never neither.
       let warnings = try vault.carryUnresolved(from: name, to: to, uid: uid)
@@ -655,8 +748,12 @@ extension ServiceRequest {
     case .allow(let rule): return [rule.name]
     case .read(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
+    case .renameLogin(let from, let to, let code):
+      return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
+    case .deleteLogin(let name, let code): return Login(name: name).parts(code: code)
     case .deleteDamaged(let id): return ["damaged/\(id)"]
-    case .add(let name, _, _, _), .delete(let name), .describe(let name, _), .rotate(let name, _),
+    case .add(let name, _, _, _, _), .setUsername(let name, _), .delete(let name), .describe(let name, _),
+      .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _):
       return [name]
@@ -723,8 +820,9 @@ extension ServiceRequest {
     case .read(_, .run(let program)): return "run/\(program)"
     case .code(_, .copy): return "otp-copy"
     case .code: return "otp"
-    case .delete, .deleteDamaged: return "delete"
-    case .rename: return "rename"
+    case .setUsername: return "username"
+    case .delete, .deleteDamaged, .deleteLogin: return "delete"
+    case .rename, .renameLogin: return "rename"
     case .describe: return "describe"
     case .rotate: return "rotate"
     case .protect: return "protect"
@@ -761,6 +859,11 @@ extension ServiceRequest {
     case .deleteDamaged(let id): return "delete the damaged entry \(id.prefix(12))"
     case .rename(_, let to): return "rename \(list) to \(to)"
     case .describe(_, let text): return "describe \(list) as \"\(Self.short(text))\""
+    case .setUsername(_, ""): return "remove the username of \(list)"
+    case .setUsername(_, let text): return "change the username of \(list) to \"\(Self.short(text))\""
+    case .renameLogin(let from, let to, _): return "rename the login \(from) to \(to)"
+    case .deleteLogin(let name, let code):
+      return "delete the login \(name)" + (code ? ", its password and its code" : " and its password")
     case .rotate: return "replace the value of \(list)"
     case .protect(_, "touch"): return "let \(list) be used with approval"
     case .protect(_, let rule): return "let \(list) be used only for \(rule)"
