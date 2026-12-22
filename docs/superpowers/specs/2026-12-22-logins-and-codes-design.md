@@ -1,6 +1,6 @@
 # Logins and authenticator codes (v0.7.0)
 
-Status: waiting for the user's approval. Baseline: v0.6.0 plus `3ba3ee4`.
+Status: approved by the user on 2026-12-22. Baseline: v0.6.0 plus `3ba3ee4`.
 
 ## Intent
 

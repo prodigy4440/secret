@@ -48,7 +48,7 @@ struct ProfileCheck: Encodable {
     missing = required.subtracting(names).sorted()
     brokerOnly = try required.intersection(names).filter {
       let rule = try login.contains($0) ? store.policy($0) : rules[$0]!
-      return !rule.isEmpty && rule != "touch"
+      return EntryKind(rule: rule) != .password
     }.sorted()
   }
 }

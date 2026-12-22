@@ -328,7 +328,12 @@ final class Service: @unchecked Sendable {
     guard description.utf8.count <= 1024, !hasHiddenText(description) else {
       throw Failure("Use one line of up to 1,024 bytes for the description")
     }
-    try BackupEntry(name: name, value: value, description: description, rule: rule).check()
+    if EntryKind(rule: rule) == .code {
+      try validate(name)
+      _ = try OTP(stored: value)
+    } else {
+      try BackupEntry(name: name, value: value, description: description, rule: rule).check()
+    }
   }
 
   /// Checks a request and prepares its prompt. Changes no entry.
@@ -401,19 +406,31 @@ final class Service: @unchecked Sendable {
       id: challenge.id, lock: challenge.locks[0], unlockingHandle: challenge.unlockingHandle)
   }
 
+  /// Lists every request, so that a new one cannot be used before someone decides about it here.
   private func checkRules(_ request: ServiceRequest, entries: [Vault.Entry], uid: uid_t) throws {
-    let brokerOnly = entries.contains { $0.details.rule != "touch" }
-    switch request {
-    case .read(_, .move): break
-    case .read, .protect:
-      guard !brokerOnly else { throw Denied("Broker-only entry") }
-    default: break
-    }
     guard request.isExport || entries.reduce(0, { $0 + $1.stored.box.count }) <= Self.maximumRead
     else {
       throw Failure("These values are too large to send together. Use fewer entries")
     }
+    let code = entries.first { EntryKind(rule: $0.details.rule) == .code }?.details.name
+    func refuseCodes() throws {
+      if let code { throw Denied("\(code) is an authenticator code. Use secret otp \(code)") }
+    }
+    func allowOnlyPasswords() throws {
+      try refuseCodes()
+      guard entries.allSatisfy({ EntryKind(rule: $0.details.rule) == .password }) else {
+        throw Denied("Broker-only entry")
+      }
+    }
     switch request {
+    case .read(_, .move):
+      if let code { throw Denied("\(code) is an authenticator code, which cannot leave the service") }
+    case .read(_, .show), .read(_, .copy), .read(_, .output), .read(_, .run): try allowOnlyPasswords()
+    case .code(let name, _):
+      guard code == name else { throw Denied("\(name) is not an authenticator code") }
+    case .compare: try refuseCodes()
+    case .export:
+      if let code { throw Failure("Backups cannot include authenticator codes yet, such as \(code)") }
     case .rename(_, let to):
       guard !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
     case .rotate(let name, let value):
@@ -421,10 +438,21 @@ final class Service: @unchecked Sendable {
       try check(name, value: value, description: details.description, rule: details.rule)
     case .describe(let name, let text):
       try check(name, value: "unchanged", description: text, rule: "touch")
-    case .protect(_, let rule) where rule != "touch": _ = try endpoint(rule)
-    case .broker: _ = try endpoint(entries[0].details.rule)
-    case .allow(let rule): try checkGrant(rule, entry: entries[0].details, uid: uid)
-    default: break
+    case .protect(_, let rule):
+      try allowOnlyPasswords()
+      if rule != "touch" { _ = try endpoint(rule) }
+    case .broker:
+      try refuseCodes()
+      _ = try endpoint(entries[0].details.rule)
+    case .allow(let rule):
+      if rule.kind != .metadata { try refuseCodes() }
+      try checkGrant(rule, entry: entries[0].details, uid: uid)
+    // `checkUse` compares the grant with the entry.
+    case .use: break
+    // These release nothing, whatever the entry holds.
+    case .delete, .deleteDamaged, .check: break
+    case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle:
+      throw Failure("Unexpected approval")
     }
   }
 
@@ -519,6 +547,10 @@ final class Service: @unchecked Sendable {
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Move.differ(name) }
     case .read: return .values(values)
+    case .code:
+      // Worked out now, because the prompt may have been open for a while.
+      let code = try OTP(stored: values[0]).code(at: date())
+      return .code(digits: code.digits, seconds: code.seconds)
     case .check, .export: break
     case .delete, .deleteDamaged: try remove(id: waiting.request.deletedID!, uid: uid)
     // Opening the old value first proves that nobody changed the entry's rule on disk.
@@ -622,7 +654,7 @@ extension ServiceRequest {
     case .deleteDamaged(let id): return ["damaged/\(id)"]
     case .add(let name, _, _, _), .delete(let name), .describe(let name, _), .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
-      .compare(let name, _), .broker(let name), .exportValue(let name, _):
+      .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _):
       return [name]
     }
   }
@@ -685,6 +717,8 @@ extension ServiceRequest {
     case .read(_, .copy): return "copy"
     case .read(_, .move): return "move"
     case .read(_, .run(let program)): return "run/\(program)"
+    case .code(_, .copy): return "otp-copy"
+    case .code: return "otp"
     case .delete, .deleteDamaged: return "delete"
     case .rename: return "rename"
     case .describe: return "describe"
@@ -716,6 +750,9 @@ extension ServiceRequest {
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"
     case .read(_, .run(let program)): return "give \(list) to the program \"\(program)\""
+    case .code(_, .show): return "show the current code for \(list) in the terminal"
+    case .code(_, .copy): return "copy the current code for \(list) to the clipboard"
+    case .code(_, .output): return "give the current code for \(list) to another program or file"
     case .delete: return "delete \(list)" + (damaged ? ", which is damaged" : "")
     case .deleteDamaged(let id): return "delete the damaged entry \(id.prefix(12))"
     case .rename(_, let to): return "rename \(list) to \(to)"

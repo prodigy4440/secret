@@ -178,9 +178,9 @@ final class Places {
 
   /// Marks entries for people. Scripts keep getting plain names.
   func label(_ name: String) -> String {
-    guard isatty(STDOUT_FILENO) == 1, (try? entry(name)) != nil else { return name }
-    let both = (try? store.names().contains(name)) == true
-    return name + (both ? " (in both places)" : " (isolated)")
+    guard isatty(STDOUT_FILENO) == 1, let entry = try? entry(name) else { return name }
+    if (try? store.names().contains(name)) == true { return name + " (in both places)" }
+    return name + (entry.kind == .code ? " (isolated, code)" : " (isolated)")
   }
 
   func reportDamaged() {
@@ -280,6 +280,9 @@ final class Places {
       guard try isIsolated(args[2]), let entry = try entry(args[2]) else { return false }
       let request = try parseAllow(Array(args.dropFirst()))
       let workspace = try Workspace.current()
+      guard entry.kind != .code || request.kind == .metadata else {
+        throw Denied("\(request.name) is an authenticator code. Agents can only see its name")
+      }
       var rule = try request.rule(workspace: workspace, policy: entry.rule)
       if rule.action != nil {
         try store.review(rule.reviewText)
@@ -444,7 +447,7 @@ final class Places {
 
   private static let commands: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
-    "info", "move", "pick", "protect", "rename", "restore", "rotate", "set", "unprotect",
+    "info", "move", "otp", "pick", "protect", "rename", "restore", "rotate", "set", "unprotect",
   ]
   private static let reading: Set = ["backup", "broker", "copy", "get", "info", "pick"]
   /// Whether this command holds the lock.
@@ -452,9 +455,9 @@ final class Places {
 
   private func lockChanges(_ args: [String]) throws {
     let preview = ["import", "restore"].contains(args[0]) && !args.dropFirst(2).contains("--apply")
-    guard !Self.reading.contains(args[0]), !preview, args.prefix(2) != ["access", "list"] else {
-      return
-    }
+    let showsCode = args[0] == "otp" && args.dropFirst().first != "add"
+    guard !Self.reading.contains(args[0]), !preview, !showsCode, args.prefix(2) != ["access", "list"]
+    else { return }
     try ChangeLock.take()
     changing = true
   }
@@ -519,7 +522,7 @@ final class Places {
       print("Description", entry.description)
       print("Updated", Date(timeIntervalSince1970: Double(entry.modified) / 1000))
       print("Stored in the isolated service")
-      print("CLI policy", entry.rule)
+      if entry.kind == .code { print("Kind authenticator code") } else { print("CLI policy", entry.rule) }
       guard inLogin else { return (true, args) }
       print("\nAlso in the login Keychain, after an unfinished move:")
     case ("generate", 2...3):
@@ -535,6 +538,12 @@ final class Places {
       } else if try isIsolated(name) {
         guard args.count == 2 else {
           throw Failure("Use secret rotate and secret edit to change an isolated credential")
+        }
+        // Otherwise the new value would be typed before the service refuses it.
+        guard try !isCode(name) else {
+          throw Failure(
+            "\(name) is an authenticator code. Use secret otp \(name), or secret rotate \(name) for a new setup key"
+          )
         }
         try change(.rotate(name: name, value: hiddenValue()))
         print("Updated \(name)")
@@ -565,7 +574,7 @@ final class Places {
       return (true, args)
     case ("rotate", 2):
       guard try isIsolated(name) else { break }
-      try change(.rotate(name: name, value: hiddenValue()))
+      try change(.rotate(name: name, value: isCode(name) ? setupKey().stored : hiddenValue()))
       print("Updated \(name)")
       return (true, args)
     case ("rename", 3):
@@ -596,6 +605,9 @@ final class Places {
       return (true, args)
     case ("unprotect", 3) where args[2] == "--yes":
       guard try isIsolated(name) else { break }
+      guard try !isCode(name) else {
+        throw Denied("\(name) is an authenticator code, which always needs approval")
+      }
       throw Denied("Isolated credentials always need approval. See secret move \(name) --to login")
     case ("broker", 2):
       guard try isIsolated(name) else { break }
@@ -604,10 +616,74 @@ final class Places {
       }
       print(text)
       return (true, args)
+    case ("otp", _):
+      try otp(Array(args.dropFirst()))
+      return (true, args)
     case ("access", 2...): return (try access(Array(args.dropFirst())), args)
     default: break
     }
     return (false, args)
+  }
+
+  // MARK: Authenticator codes
+
+  static let otpNeedsService = Failure(
+    "Authenticator codes need the isolated service. Run secret service install first")
+
+  private func isCode(_ name: String) throws -> Bool { try entry(name)?.kind == .code }
+
+  private func setupKey() throws -> OTP { try OTP(input: hiddenValue("Enter setup key: ")) }
+
+  private func otp(_ args: [String]) throws {
+    if args.first == "add" { return try addCode(Array(args.dropFirst())) }
+    guard let name = args.first, args.count == 1 || args.dropFirst() == ["--copy"] else {
+      throw Failure(usage)
+    }
+    try validate(name)
+    let copying = args.count == 2
+    guard try isIsolated(name) else {
+      guard try store.names().contains(name) else { throw Failure("Unknown entry \(name)") }
+      throw Failure("\(name) is not an authenticator code")
+    }
+    let purpose: ServiceRequest.CodePurpose =
+      copying ? .copy : isatty(STDOUT_FILENO) == 1 ? .show : .output
+    guard case .code(let digits, let seconds) = try request(.code(name: name, purpose: purpose)) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    if !copying { print(digits) }
+    fflush(stdout)
+    FileHandle.standardError.write(Data("Valid for \(Self.duration(seconds))\n".utf8))
+    if copying { try copyValue(digits) }
+  }
+
+  private func addCode(_ args: [String]) throws {
+    guard let name = args.first, args.count == 1 || (args.count == 3 && args[1] == "--description") else {
+      throw Failure(usage)
+    }
+    try validate(name)
+    guard name != "add" else { throw Failure("Choose another name, because secret otp add is a command") }
+    try Self.checkLength(name)
+    // Checked before asking, so nobody types a setup key for nothing.
+    let taken = try isDamaged(name)
+    guard try entry(name) == nil, !taken, try !store.names().contains(name) else {
+      throw Failure("\(name) already exists")
+    }
+    let otp = try setupKey()
+    let text = args.count == 3 ? args[2] : ""
+    try change(.add(name: name, value: otp.stored, description: text, rule: EntryKind.codeRule))
+    print("Saved \(name) as an isolated authenticator code")
+    let code = otp.code(at: Date())
+    print("Current code: \(code.digits) (valid for \(Self.duration(code.seconds)))")
+    print(
+      """
+      If the site asks for a code to finish the setup, use this one, or run secret otp \(name).
+      If it refuses the code, check that this Mac's clock is right.
+      Keep the site's recovery codes somewhere other than this Mac.
+      """)
+  }
+
+  private static func duration(_ seconds: Int) -> String {
+    "\(seconds) second\(seconds == 1 ? "" : "s")"
   }
 
   static func checkLength(_ name: String) throws {

@@ -18,8 +18,11 @@ struct BackupEntry: Equatable {
       throw Failure("Expected 1–8192 bytes of text")
     }
     guard !isolated || !rule.isEmpty else { throw Failure("Isolated entries always need approval") }
-    guard !rule.isEmpty, rule != "touch" else { return }
-    _ = try endpoint(rule)
+    switch EntryKind(rule: rule) {
+    case .password: return
+    case .code: throw Failure("This version cannot back up or restore authenticator codes")
+    case .brokerOnly: _ = try endpoint(rule)
+    }
     guard (try? validateBearer(value)) != nil else {
       throw Failure("Its value is not a token, which its URL rule needs. Rotate or delete it")
     }
@@ -27,8 +30,10 @@ struct BackupEntry: Equatable {
 
   /// `toLogin` when an isolated entry goes to the login Keychain instead.
   func protection(toLogin: Bool = false) -> String {
-    if isolated && !toLogin { return rule == "touch" ? " (isolated)" : " (isolated, broker only)" }
-    if !rule.isEmpty && rule != "touch" { return " (broker only)" }
+    if isolated && !toLogin {
+      return EntryKind(rule: rule) == .password ? " (isolated)" : " (isolated, broker only)"
+    }
+    if EntryKind(rule: rule) != .password { return " (broker only)" }
     return rule == "touch" || production(name) ? " (Touch ID)" : ""
   }
 }
@@ -231,6 +236,11 @@ extension Places {
     let target = try Backup.target(path)
     let names = try store.names()
     let isolated = try loginOnly ? [] : entriesToBackUp(besides: names)
+    if let code = isolated.first(where: { $0.kind == .code }) {
+      throw Failure(
+        "Nothing was saved. This version cannot back up authenticator codes, such as \(code.name). "
+          + "Add --login to back up only the login Keychain")
+    }
     guard !names.isEmpty || !isolated.isEmpty else { throw Failure("No credentials to back up") }
     for name in names where (try? validate(name)) == nil {
       throw Failure("Rename or delete this entry in Keychain Access first: \(name.debugDescription)")

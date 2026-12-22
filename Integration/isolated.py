@@ -1,6 +1,8 @@
 """Every command with isolated credentials, using a service inside the test program and a pretend
 login Keychain. Never uses the real Keychain or an installed service."""
+import base64
 import hashlib
+import hmac
 import json
 import os
 import pathlib
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import struct
 import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -592,11 +595,122 @@ def copying():
         assert "\nran" not in run(*args, ok=False, FIXTURE_FAIL_READ="l")
 
 
+SEED = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+KEY = "Enter setup key: "
+
+
+def code_at(seconds, seed=SEED, period=30):
+    digest = hmac.new(base64.b32decode(seed), struct.pack(">Q", int(seconds) // period), hashlib.sha1).digest()
+    start = digest[-1] & 15
+    return str((struct.unpack(">I", digest[start:start + 4])[0] & 0x7FFFFFFF) % 10**6).zfill(6)
+
+
+def adding_and_showing_codes():
+    reset()
+    before = time.time()
+    out = run("otp", "add", "site/otp", "--description", "my site",
+              steps=[(KEY, SEED[:16].lower() + " " + SEED[16:] + "\n")])
+    valid = {code_at(before), code_at(time.time())}
+    assert any(code in out for code in valid) and "recovery codes" in out and SEED[:8] not in out.upper(), out
+    assert "Service prompt" not in out and login() == {}
+    # Only the digits go to standard output.
+    before = time.time()
+    shown = subprocess.run([program, "otp", "site/otp"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)})
+    assert shown.stdout.strip() in {code_at(before), code_at(time.time())} and len(shown.stdout) == 7, shown
+    assert "Valid for " in shown.stderr and "to another program or file" in shown.stderr, shown
+    assert "Service prompt: show the current code for site/otp in the terminal" in run("otp", "site/otp")
+    out = run("otp", "site/otp", "--copy", steps=[("Copied for", "\n")])
+    assert "Service prompt: copy the current code for site/otp" in out and code_at(time.time()) not in out
+    for problem in ("FIXTURE_SERVICE_DENY", "FIXTURE_SERVICE_DIES"):
+        before = time.time()
+        out = run("otp", "site/otp", ok=False, **{problem: "1"})
+        assert code_at(before) not in out and code_at(time.time()) not in out
+    out = run("list")
+    assert "site/otp (isolated, code)" in out
+    out = run("info", "site/otp")
+    assert "authenticator code" in out and "my site" in out and "Service prompt" not in out
+    assert "site/otp" in run("__complete", "otp", "") and "add" in run("__complete", "otp", "")
+    # A new setup key replaces the old one.
+    other = "JBSWY3DPEHPK3PXP"
+    run("rotate", "site/otp", steps=[(KEY, f"otpauth://totp/Site:me?secret={other}&issuer=Site\n")])
+    before = time.time()
+    out = run("otp", "site/otp")
+    assert any(code_at(t, other) in out for t in (before, time.time()))
+    run("rename", "site/otp", "site/new")
+    run("edit", "site/new", "--description", "x")
+    run("delete", "site/new", "--yes")
+    assert "site" not in run("list")
+    log = run("history")
+    assert " otp site/otp success" in log and " otp-copy site/otp success" in log
+    assert SEED not in log and other not in log
+
+
+def codes_are_not_passwords():
+    reset()
+    run("otp", "add", "site/otp", steps=[(KEY, SEED + "\n")])
+    run("set", "site/password", steps=[(HIDDEN, "value-p\n")])
+    (work / ".secret.toml").write_text('[dev]\nA = "site/password"\nB = "site/otp"\n')
+    for args in (["get", "site/otp"], ["copy", "site/otp"], ["protect", "site/otp"], ["protect", "site/otp", URL],
+                 ["unprotect", "site/otp", "--yes"], ["broker", "site/otp"], ["set", "site/otp"],
+                 ["access", "allow", "codex", "site/otp", "--broker"], ["move", "site/otp", "--to", "login"],
+                 ["move", "site/password", "site/otp", "--to", "login"],
+                 ["run", "--env", "A=site/password", "--env", "B=site/otp", "--", "/bin/echo", "ran"],
+                 ["run", "dev", "--", "/bin/echo", "ran"]):
+        out = run(*args, ok=False)
+        assert "Service prompt" not in out and "\nran" not in out and SEED not in out and "value-p" not in out, out
+        assert "code" in out, out
+        if args[0] in ("get", "copy", "run", "set"):
+            assert "secret otp site/otp" in out, out
+    out = run("pick", "site/otp", steps=[("> site/otp", "\n")], ok=False)
+    assert "secret otp site/otp" in out
+    run("validate", "dev", ok=False)
+    out = run("otp", "site/password", ok=False)
+    assert "not an authenticator code" in out and "value-p" not in out
+    assert login() == {}
+    run("get", "site/password")
+    for args in (["otp"], ["otp", "add"], ["otp", "site/otp", "--show"], ["otp", "add", "add"], ["otp", "none"]):
+        run(*args, ok=False)
+
+
+def refused_setup_keys():
+    reset()
+    put(taken=("v", "", ""))
+    for text in ("hunter2 hunter2", "GEZDGNBV", "otpauth://hotp/a?secret=" + SEED + "&counter=1"):
+        out = run("otp", "add", "a", steps=[(KEY, text + "\n")], ok=False)
+        assert text not in out and "hunter" not in out and SEED not in out, out
+    run("otp", "add", "a", steps=[(KEY, SEED + "\n")])
+    for name in ("a", "taken"):
+        out = run("otp", "add", name, ok=False)
+        assert "already exists" in out and KEY not in out
+    assert "too long" in run("otp", "add", "n" * 81, ok=False)
+    # Never saved in the login Keychain instead.
+    out = run("otp", "add", "b", service=None, ok=False)
+    assert "secret service install" in out and KEY not in out
+    assert "secret service install" in run("otp", "a", service=None, ok=False)
+    out = run("otp", "add", "b", service="broken", ok=False)
+    assert "Simulated service problem" in out and "--login" not in out and KEY not in out
+    assert set(login()) == {"taken"}
+
+
+def backup_names_codes_it_cannot_hold():
+    reset()
+    put(l=("v", "", ""))
+    run("otp", "add", "a", steps=[(KEY, SEED + "\n")])
+    file = work / "codes.backup"
+    out = run("backup", str(file), ok=False)
+    assert "authenticator codes" in out and "passphrase: " not in out and not file.exists(), out
+    words = [("passphrase: ", "correct horse battery\n")] * 2
+    assert "1 isolated credential is not included" in run("backup", str(file), "--login", steps=words)
+    file.unlink()
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
-              refused_before_moving, copying):
+              refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
+              backup_names_codes_it_cannot_hold):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:
