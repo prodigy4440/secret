@@ -243,16 +243,27 @@ final class LinkTests: XCTestCase {
     XCTAssertTrue(history.contains("delete a denied"), history)
   }
 
-  func testConnectionsPerUserAreLimited() throws {
-    var clients = (0..<ServiceHost.maximumConnections).map { _ in client() }
-    for client in clients { XCTAssertNoThrow(try client.send(.status)) }
-    XCTAssertThrowsError(try self.client().send(.status))
-    clients.removeLast()
-    let deadline = Date().addingTimeInterval(5)
-    while (try? self.client().send(.status)) == nil {
-      guard Date() < deadline else { return XCTFail("A closed connection was not released") }
-      Thread.sleep(forTimeInterval: 0.02)
+  func testIdleConnectionsCannotKeepOthersOut() throws {
+    let limit = ServiceHost.maximumConnections
+    let clients = (0..<limit).map { _ in client() }
+    let add = ServiceRequest.add(name: "a", value: "v", description: "", rule: "touch")
+    _ = try clients[0].perform(add, prove: prove)
+    // The oldest one is waiting for the user, so it must stay.
+    guard case .challenge = try clients[0].send(.request(.delete(name: "a"))) else {
+      return XCTFail("No challenge")
     }
+    for client in clients.dropFirst() { XCTAssertNoThrow(try client.send(.status)) }
+    // Only a connection that was never closed may reopen what it added.
+    _ = try clients[limit - 1].perform(
+      .add(name: "b", value: "v", description: "", rule: "touch"), prove: prove)
+    XCTAssertEqual(host.connections(uid: getuid()), limit)
+    // Emergency revocation must get through, even if a program holds every connection.
+    for _ in 0..<3 {
+      XCTAssertEqual(try client().perform(.revoke(.all), prove: prove), .revoked(0))
+      XCTAssertLessThanOrEqual(host.connections(uid: getuid()), limit)
+    }
+    XCTAssertEqual(try clients[0].send(.waiting), .done)
+    XCTAssertNoThrow(try clients[limit - 1].perform(.reopen(name: "b"), prove: prove))
   }
 
   func testStoppedServiceIsReported() throws {

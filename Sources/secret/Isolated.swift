@@ -52,6 +52,12 @@ final class Places {
     return false
   }
 
+  /// False on a Mac without the service, or if it is not set up for this user.
+  var isInstalled: Bool {
+    if case .none = service { return false }
+    return true
+  }
+
   /// Later lookups ask the service again.
   func forget() { saved = nil }
 
@@ -114,6 +120,7 @@ final class Places {
   }
 
   func entries() throws -> [IsolatedEntry] { try load().entries }
+  func damagedEntries() throws -> [DamagedEntry] { try load().damaged }
   func entry(_ name: String) throws -> IsolatedEntry? {
     try entries().first { $0.name == name }
   }
@@ -182,7 +189,7 @@ final class Places {
     }
   }
 
-  private func note(_ text: String) {
+  func note(_ text: String) {
     FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
   }
 
@@ -349,6 +356,14 @@ final class Places {
     return Dictionary(uniqueKeysWithValues: zip(names, values))
   }
 
+  /// Proves that an entry this connection has just added can be opened on this Mac.
+  func verify(_ name: String, _ value: String) throws {
+    guard case .lock(let lock, let handle) = try request(.reopen(name: name)) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    _ = try request(.verify(name: name, value: value, key: EnclaveKeys.unlock(lock, handle: handle)))
+  }
+
   private func change(_ request: ServiceRequest) throws {
     guard case .done = try self.request(request) else {
       throw Failure("Unexpected answer from the secret service")
@@ -411,7 +426,7 @@ final class Places {
   private var changing = false
 
   private func lockChanges(_ args: [String]) throws {
-    let preview = ["import", "restore"].contains(args[0]) && args.last != "--apply"
+    let preview = ["import", "restore"].contains(args[0]) && !args.dropFirst(2).contains("--apply")
     guard !Self.reading.contains(args[0]), !preview, args.prefix(2) != ["access", "list"] else {
       return
     }
@@ -565,13 +580,6 @@ final class Places {
       print(text)
       return (true, args)
     case ("access", 2...): return (try access(Array(args.dropFirst())), args)
-    case ("backup", 2):
-      do {
-        let count = try entries().count
-        guard count > 0 else { break }
-        note(
-          "\(count) isolated credential\(count == 1 ? " is" : "s are") not included in this backup")
-      } catch { note("Isolated credentials are not included in this backup. \(error)") }
     default: break
     }
     return (false, args)

@@ -57,7 +57,7 @@ The goal is to let local agents discover credential names and perform authorized
 Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works without an Apple Developer ID.
 
 - [x] Confirm the platform assumptions with permanent automated and live checks
-- [ ] Hold credentials under a separate macOS account and accept only the approved `secret` program
+- [x] Hold credentials under a separate macOS account and accept only the approved `secret` program
 - [x] Verify a fresh Touch ID approval in the service for every use, except short MCP approvals
 - [x] Install, update and uninstall safely, restoring the previous version if an update fails
 - [x] Move credentials between the login Keychain and the service without losing one

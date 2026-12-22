@@ -13,7 +13,7 @@ secret run --env API_KEY=app/dev/key -- ./my-app
 secret delete app/dev/key --yes
 ```
 
-Set replaces an existing value. Get prints plaintext, so avoid it in agent sessions. Run passes the selected values into the command and its descendants along with your inherited environment. Only use trusted programs and review repository scripts first. This CLI provides no isolation between agents with the same account privileges.
+Set replaces an existing value. Get prints plaintext, so avoid it in agent sessions. Run passes the selected values into the command and its descendants along with your inherited environment. Only use trusted programs and review repository scripts first. Entries in the login Keychain are not isolated from other programs that run as you. To keep them away from those programs, set up [the isolated service](#isolated-credentials).
 
 ## Set up a project
 
@@ -76,11 +76,15 @@ secret restore ~/Documents/secrets.backup
 secret restore ~/Documents/secrets.backup --apply
 ```
 
-`backup` saves every login Keychain entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It asks for a passphrase of at least 12 characters twice, then for Touch ID. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
+`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
+
+If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--login` to back up only the login Keychain.
 
 macOS may ask for permission once per entry, mainly after you update secret, because each release has a new ad hoc signature.
 
 `restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for Touch ID and adds only the missing entries. It never changes an existing one, so you can run it again after an interruption. On a Mac without working Touch ID the passphrase is enough, but entries that need Touch ID cannot be used there. Restore lists them and asks you to type `yes` first.
+
+Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--login` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials.
 
 - **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
 - The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.
@@ -219,6 +223,71 @@ See [the roadmap](ROADMAP.md) for milestones and outstanding live checks.
 Run `./check.sh`, `./integration.sh` and `./package.sh` on macOS with full Xcode. The last step creates a universal archive and SHA-256 file in dist. The binary has a local ad hoc signature. See [release notes](RELEASE.md) for installation and limitations.
 
 The CI workflow runs unit and terminal fixture tests and builds an artifact on pull requests and branch pushes. The release workflow runs on a VERSION change on main or by manual dispatch on main. Update VERSION, the CLI version and RELEASE.md together. Publication uses the tested archive and creates a matching GitHub tag. Never run the live smoke test against a personal Keychain in CI.
+
+## Isolated credentials
+
+By default, `secret` asks for Touch ID and then reads your login Keychain. Another program running as you could go to the Keychain itself, or change the files that hold agent access. The optional service closes that gap. It runs under its own macOS account, keeps credentials encrypted, and checks every Touch ID approval itself.
+
+It needs Touch ID, System Integrity Protection and an administrator password. It does not need an Apple Developer ID.
+
+```sh
+secret service install
+secret move app/dev/token github/token --to service
+secret backup ~/Documents/secrets.backup
+```
+
+`install` explains what it creates, asks for your password and Touch ID, and turns `~/.local/bin/secret` into a link to a protected copy. `move` copies each entry, checks that it opens, and only then deletes the original. Agent access to moved entries ends, so allow it again.
+
+After that, new entries go to the service. Use `--login` with `add`, `set`, `generate` or `import` to keep one in the login Keychain. The other commands work as before, with two differences: every use asks for Touch ID, except agent requests within the minutes you allowed, and the prompt names the credentials and the program that will receive them. `secret list` marks these entries `(isolated)`.
+
+| Command | Purpose |
+|---|---|
+| `secret service status` | Version, number of credentials and whether the service works |
+| `secret service check` | Test Touch ID without using a credential |
+| `secret service update` | Approve a new version |
+| `secret service enroll` | New Touch ID key, after you change your fingerprints |
+| `secret service uninstall` | Remove the service |
+| `secret move NAME... --to login` | Move entries back |
+
+**Make a backup.** The keys live in this Mac's Secure Enclave and cannot be copied. If the Mac is lost or repaired, only `secret backup` can bring isolated credentials back.
+
+### Update
+
+The service accepts only the exact version you approved. Extract the new release, run `./secret service update` inside its folder, and check the version and code hash it shows. If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
+
+### Move to a new Mac
+
+1. On the old Mac, run `secret backup FILE` and copy the file.
+2. On the new Mac, install `secret` and run `secret service install`.
+3. Run `secret restore FILE`, then the same with `--apply`.
+4. Allow agent access again. It is not part of a backup.
+
+### Remove
+
+Run `secret move NAME... --to login` for the entries to keep, then `secret service uninstall`. It refuses to delete remaining credentials until you type a sentence that says how many will be lost.
+
+### What it protects
+
+| Attack by a program running as you | Login Keychain | Service |
+|---|---|---|
+| Read a credential from storage | Possible after a Keychain approval | Blocked |
+| Change agent access or history | Possible | Blocked |
+| Use a modified copy of `secret` | Possible | Blocked |
+| Fake or reuse an approval | Possible | Blocked |
+| Start the real `secret` and wait for you to approve | Possible | **Still possible.** Read the prompt |
+| Read a value given to a program by `run`, `get` or `copy` | Possible | **Still possible.** Prefer broker-only entries |
+| Replace your shell's `secret` command, or record typing | Possible | **Still possible** |
+| Use your administrator password | Possible | **Still possible** |
+
+- Approve only what you started yourself. The prompt says what will happen, but not which program asked.
+- Names, descriptions and addresses are stored unencrypted, though only the service can read them. Turn on FileVault to protect them if the Mac is stolen.
+- Removing or changing your fingerprints ends all approvals until you run `secret service enroll`. That needs the administrator password, so a program without it cannot replace your key.
+
+Check these claims on your own Mac by running `Integration/attack.sh --live` from a checkout. It tries each blocked attack against the installed service and changes nothing.
+
+### Build your own version
+
+A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/secret/Install.swift`, so that both can be installed.
 
 ## Scoped MCP access
 

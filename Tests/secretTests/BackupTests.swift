@@ -40,6 +40,43 @@ final class BackupTests: XCTestCase {
     }
   }
 
+  func testIsolatedEntriesNeedVersion2() throws {
+    func header(_ file: Data) -> String { String(decoding: file.prefix { $0 != 10 }, as: UTF8.self) }
+    // v0.5.1 can still read a backup without isolated entries.
+    XCTAssertTrue(
+      header(try Backup.seal(Self.entries, passphrase: Self.passphrase)).contains(#""version":1"#))
+    let both = Self.entries + [
+      BackupEntry(name: "iso/a", value: "v", description: "n", rule: "touch", isolated: true),
+      BackupEntry(name: "iso/b", value: "t", description: "", rule: "https://a.example/", isolated: true),
+    ]
+    let file = try Backup.seal(both, passphrase: Self.passphrase)
+    XCTAssertTrue(header(file).contains(#""version":2"#))
+    XCTAssertEqual(try Backup.open(file, passphrase: Self.passphrase), both)
+    // Isolated entries always need approval.
+    XCTAssertThrowsError(
+      try Backup.seal(
+        [BackupEntry(name: "a", value: "v", description: "", rule: "", isolated: true)],
+        passphrase: Self.passphrase))
+  }
+
+  func testPlaceMustMatchTheVersion() throws {
+    let old = ["name": "a", "value": "v", "description": "", "rule": "touch"]
+    func opens(_ row: [String: String], version: Int) throws -> Bool {
+      let file = try Backup.encrypt(
+        JSONSerialization.data(withJSONObject: ["entries": [row]]), passphrase: Self.passphrase,
+        rounds: 600_000, version: version)
+      return (try? Backup.open(file, passphrase: Self.passphrase)) != nil
+    }
+    func placed(_ place: String) -> [String: String] { old.merging(["place": place]) { $1 } }
+    XCTAssertTrue(try opens(old, version: 1))
+    XCTAssertTrue(try opens(placed("service"), version: 2))
+    XCTAssertTrue(try opens(placed("login"), version: 2))
+    XCTAssertFalse(try opens(old, version: 2))
+    XCTAssertFalse(try opens(placed("service"), version: 1))
+    XCTAssertFalse(try opens(placed("other"), version: 2))
+    XCTAssertFalse(try opens(placed("service"), version: 3))
+  }
+
   func testInvisibleFirstCharacterSurvives() throws {
     let entries = [
       BackupEntry(name: "a", value: "\u{FEFF}value", description: "\u{FEFF}note", rule: ""),
@@ -127,7 +164,7 @@ final class BackupTests: XCTestCase {
       "Wrong passphrase or damaged backup")
     for change: (inout [String: Any]) -> Void in [
       { $0["rounds"] = 599_999 }, { $0["rounds"] = 10_000_001 }, { $0["rounds"] = -1 },
-      { $0["rounds"] = 600000.5 }, { $0["rounds"] = true }, { $0["version"] = 2 },
+      { $0["rounds"] = 600000.5 }, { $0["rounds"] = true }, { $0["version"] = 3 },
       { $0["version"] = nil }, { $0["format"] = "other" }, { $0["extra"] = 1 },
       { $0["salt"] = "AAAA" }, { $0["salt"] = 1 },
       { $0["salt"] = String(repeating: "A", count: 1100) },

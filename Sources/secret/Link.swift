@@ -10,14 +10,24 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
   let listener: NSXPCListener
   private let service: Service
   private let lock = NSLock()
-  private var open: [uid_t: [UUID: NSXPCConnection]] = [:]
+  private struct Open {
+    let connection: NSXPCConnection
+    var used = Service.clock()
+    var requests = 0
+  }
+  private var open: [uid_t: [UUID: Open]] = [:]
 
   private final class Caller: NSObject, ServiceLink {
     let peer: Peer
-    let service: Service
-    init(peer: Peer, service: Service) { (self.peer, self.service) = (peer, service) }
+    weak var host: ServiceHost?
+    init(peer: Peer, host: ServiceHost) { (self.peer, self.host) = (peer, host) }
     func handle(_ message: Data, reply: @escaping (Data) -> Void) {
-      service.handle(message, from: peer, reply: reply)
+      guard let host else { return reply(Data()) }
+      host.count(peer, 1)
+      host.service.handle(message, from: peer) { [peer] in
+        host.count(peer, -1)
+        reply($0)
+      }
     }
   }
 
@@ -30,29 +40,51 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     listener.delegate = self
   }
 
+  func connections(uid: uid_t) -> Int { lock.withLock { open[uid]?.count ?? 0 } }
+
   func start() { listener.resume() }
 
   func stop() {
     listener.invalidate()
-    let connections = lock.withLock { open.values.flatMap(\.values) }
+    let connections = lock.withLock { open.values.flatMap(\.values).map(\.connection) }
     connections.forEach { $0.invalidate() }
   }
 
   func listener(_ listener: NSXPCListener, shouldAcceptNewConnection new: NSXPCConnection) -> Bool {
     let peer = Peer(uid: new.effectiveUserIdentifier, connection: UUID())
-    let accepted = lock.withLock {
-      guard open[peer.uid, default: [:]].count < Self.maximumConnections else { return false }
-      open[peer.uid, default: [:]][peer.connection] = new
-      return true
+    let (accepted, closing) = lock.withLock { () -> (Bool, NSXPCConnection?) in
+      let mine = open[peer.uid, default: [:]]
+      var closing: UUID?
+      if mine.count >= Self.maximumConnections {
+        // One program must not keep others out, least of all a revocation. A closed client
+        // connects again by itself, and at worst asks for Touch ID once more. Far fewer
+        // approvals than connections can wait, so there is always an idle one.
+        let idle = mine.filter {
+          $0.value.requests == 0 && !service.isWaiting(Peer(uid: peer.uid, connection: $0.key))
+        }
+        closing = idle.min { $0.value.used < $1.value.used }?.key
+        guard closing != nil else { return (false, nil) }
+      }
+      let old = closing.flatMap { open[peer.uid]?.removeValue(forKey: $0) }
+      open[peer.uid, default: [:]][peer.connection] = Open(connection: new)
+      return (true, old?.connection)
     }
     guard accepted else { return false }
+    closing?.invalidate()
     new.exportedInterface = NSXPCInterface(with: ServiceLink.self)
-    new.exportedObject = Caller(peer: peer, service: service)
+    new.exportedObject = Caller(peer: peer, host: self)
     new.invalidationHandler = { [weak self] in self?.closed(peer) }
     // A client that crashes only interrupts the connection.
     new.interruptionHandler = { [weak new] in new?.invalidate() }
     new.resume()
     return true
+  }
+
+  private func count(_ peer: Peer, _ change: Int) {
+    lock.withLock {
+      open[peer.uid]?[peer.connection]?.requests += change
+      open[peer.uid]?[peer.connection]?.used = Service.clock()
+    }
   }
 
   private func closed(_ peer: Peer) {

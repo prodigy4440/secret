@@ -76,8 +76,19 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("import "), [])
     XCTAssertEqual(complete("ba"), ["backup"])
     XCTAssertEqual(complete("backup "), [])
+    XCTAssertEqual(complete("backup f "), ["--login"])
+    XCTAssertEqual(complete("backup f --login "), [])
     XCTAssertEqual(complete("restore "), [])
-    XCTAssertEqual(complete("restore f "), ["--apply"])
+    XCTAssertEqual(complete("restore f "), ["--apply", "--login"])
+    XCTAssertEqual(complete("restore f --login "), ["--apply"])
+    XCTAssertEqual(
+      complete("service "), ["check", "enroll", "install", "status", "uninstall", "update"])
+    XCTAssertEqual(complete("service install "), [])
+    XCTAssertEqual(complete("mo"), ["move"])
+    XCTAssertEqual(complete("move "), complete("get "))
+    XCTAssertTrue(complete("move app/dev/key ").contains("--to"))
+    XCTAssertEqual(complete("move app/dev/key --to "), ["login", "service"])
+    XCTAssertEqual(complete("move app/dev/key --to login "), [])
   }
 
   func testErrorsGiveNothing() {

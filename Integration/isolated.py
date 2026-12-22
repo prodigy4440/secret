@@ -184,7 +184,7 @@ assert "Cancelled" in run("move", *moved, "--to", "service", steps=[("Type yes",
 run("move", *moved, "--to", "service", steps=YES, ok=False, FIXTURE_DENY="1")
 assert isolated() == [] and len(login()) == 4 and len(list(grants.glob("*.json"))) == 2
 out = run("move", *moved, "--to", "service", steps=YES)
-assert out.count("Prompt: ") == 1 and "does not include" in out and "Removed agent access" in out
+assert out.count("Prompt: ") == 1 and "run secret backup FILE" in out and "Removed agent access" in out
 assert "v1" not in out and "tok_1" not in out
 assert isolated() == moved and set(login()) == {"stays"}
 assert json.loads(next(iter(grants.glob("*.json"))).read_text())["grant"]["name"] == "stays"
@@ -274,19 +274,9 @@ assert "secret rename" in run("move", "ok", long, "--to", "service", ok=False)
 assert "Unknown" in run("move", "ok", "missing", "--to", "service", ok=False)
 assert isolated() == [] and len(login()) == 2
 
-# Backups do not include isolated entries yet, and restore respects them.
-reset()
-run("generate", "app/iso")
-put(app__log=("v", "", ""))
 PASS = "correct horse battery"
 first = [("Backup passphrase: ", PASS + "\n")]
-assert "1 isolated credential" in run("backup", "one.backup", steps=first + [("Repeat", PASS + "\n")])
-put()
-run("move", "app/iso", "--to", "login")
-run("backup", "two.backup", steps=first + [("Repeat", PASS + "\n")])
-run("move", "app/iso", "--to", "service", steps=YES)
-assert "exists  app/iso" in run("restore", "two.backup", "--apply", steps=first)
-assert login() == {} and isolated() == ["app/iso"]
+twice = first + [("Repeat", PASS + "\n")]
 
 
 def start(*args, text="yes\n", service=str(vault), **env):
@@ -392,11 +382,124 @@ def both_places():
     assert "value-y" in run("get", "x", service="broken")
 
 
+def version(path):
+    return json.loads((work / path).read_bytes().split(b"\n")[0])["version"]
+
+
+def both_places():
+    reset()
+    (work / "all.backup").unlink(missing_ok=True)
+    put(app__log=("value-log", "", ""))
+    run("set", "app/iso", "--description", "iso note", steps=[(HIDDEN, "value-iso\n")])
+    run("set", "app/tok", steps=[(HIDDEN, "value-tok\n")])
+    run("protect", "app/tok", URL)
+
+
+def backups_cover_both_places():
+    both_places()
+    out = run("backup", "all.backup", steps=twice)
+    assert f"Service prompt: Export all 3 credentials (2 isolated) to {work}/all.backup" in out, out
+    assert out.count("rompt: ") == 1 and "Backed up 3 credentials (2 isolated)" in out, out
+    assert "value-" not in out and version("all.backup") == 2
+    raw = (work / "all.backup").read_bytes()
+    assert not any(text in raw for text in (b"value-", b"app/iso", b"iso note"))
+    assert "exists  app/iso" in run("restore", "all.backup", steps=first)
+    assert " backup app/iso success" in run("history")
+    # Another Mac: the old Secure Enclave keys are gone.
+    reset()
+    out = run("restore", "all.backup", steps=first)
+    for line in ("new     app/iso (isolated)", "new     app/tok (isolated, broker only)", "new     app/log\n"):
+        assert line in out, out
+    assert isolated() == [] and login() == {}
+    out = run("restore", "all.backup", "--apply", steps=first)
+    assert "Restored 3 of 3" in out and "value-" not in out, out
+    assert isolated() == ["app/iso", "app/tok"] and login() == {"app/log": ("value-log", "", "")}
+    assert value("app/iso") == "value-iso"
+    assert "iso note" in run("info", "app/iso") and URL in run("info", "app/tok")
+    assert "Nothing to restore" in run("restore", "all.backup", "--apply", steps=first)
+    history = run("history")
+    for line in (" restore app/iso success", " restore app/log success"):
+        assert line in history, line
+    # The broker-only value survived too.
+    run("move", "app/tok", "--to", "login")
+    assert login()["app/tok"] == ("value-tok", "", URL)
+
+
+def restoring_without_the_service():
+    both_places()
+    run("backup", "all.backup", steps=twice)
+    put()
+    out = run("restore", "all.backup", "--apply", steps=first, service=None)
+    assert "skipped app/iso (isolated)" in out and "secret service install" in out, out
+    assert "Restored 1 of 1" in out and set(login()) == {"app/log"}
+    out = run("restore", "all.backup", "--apply", steps=first, service=None)
+    assert "Nothing to restore" in out and "secret service install" in out, out
+    out = run("restore", "all.backup", "--apply", "--login", steps=first, service=None)
+    assert "Restore 2 credentials to the login Keychain from " in out, out
+    assert login()["app/iso"] == ("value-iso", "iso note", "touch") and login()["app/tok"][2] == URL
+    # The user's choice also counts when there is a service.
+    reset()
+    run("restore", "all.backup", "--login", "--apply", steps=first)
+    assert isolated() == [] and set(login()) == {"app/iso", "app/log", "app/tok"}
+
+
+def partial_backups_are_refused():
+    both_places()
+    def refused(message, steps=(), **env):
+        out = run("backup", "all.backup", steps=steps, ok=False, **env)
+        assert message in out and not (work / "all.backup").exists(), out
+    refused("--login", service="broken")
+    refused("Authentication failed", twice, FIXTURE_SERVICE_DENY="1")
+    refused("did not answer", twice, FIXTURE_SERVICE_DIES="1")
+    refused("changed during", twice, FIXTURE_ROTATES="app/log")
+    refused("damaged", twice, FIXTURE_WRONG_KEY="1")
+
+    def add():
+        run("generate", "app/later")
+        return ""
+    refused("changed during", twice + [("Service prompt: Export", add)], FIXTURE_PROMPT_SECONDS="2")
+    run("delete", "app/later", "--yes")
+    # Only when the user asks for it.
+    out = run("backup", "all.backup", "--login", steps=twice)
+    assert "2 isolated credentials are not included" in out and "Prompt: Export all 1 credentials to" in out, out
+    assert version("all.backup") == 1
+    (work / "all.backup").unlink()
+    run("backup", "all.backup", "--login", steps=twice, service="broken")
+    (work / "all.backup").unlink()
+    run("backup", "all.backup", "--other", ok=False)
+    bad = next(vault.glob("users/*/entries")) / (hashlib.sha256(b"app/iso").hexdigest() + ".json")
+    bad.write_text("junk")
+    refused("damaged:")
+    # Two copies after an unfinished move.
+    both_places()
+    put(x=("v", "", ""))
+    run("move", "x", "--to", "service", steps=YES, ok=False, FIXTURE_STOP_MOVE="saved")
+    refused("both places")
+
+
+def restoring_beside_problems():
+    both_places()
+    run("backup", "all.backup", steps=twice)
+    reset()
+    out = run("restore", "all.backup", "--apply", steps=first, ok=False, FIXTURE_FAIL_CREATE="app/log")
+    assert "Restored 1 of 3" in out and isolated() == ["app/iso"], out
+    assert "Restored 2 of 2" in run("restore", "all.backup", "--apply", steps=first)
+    bad = next(vault.glob("users/*/entries")) / (hashlib.sha256(b"app/iso").hexdigest() + ".json")
+    bad.write_text("junk")
+    out = run("restore", "all.backup", "--apply", steps=first)
+    assert f"secret delete damaged:{bad.stem} --yes" in out and "Nothing to restore" in out, out
+    reset()
+    # Saved, but this Mac cannot open it.
+    out = run("restore", "all.backup", "--apply", steps=first, ok=False, FIXTURE_WRONG_KEY="1")
+    assert "secret delete app/iso --yes" in out, out
+
+
 def backup_without_service():
     reset()
     put(x=("v", "", ""))
-    out = run("backup", "down.backup", steps=first + [("Repeat", PASS + "\n")], service="broken")
-    assert "not included" in out and "Backed up 1" in out
+    (work / "down.backup").unlink(missing_ok=True)
+    out = run("backup", "down.backup", steps=twice)
+    assert "Prompt: Export all 1 credentials to" in out and version("down.backup") == 1
     assert "exists  x" in run("restore", "down.backup", steps=first, service="broken")
     out = run("restore", "down.backup", "--apply", steps=first, ok=False, service="broken")
     assert "Simulated service problem" in out
@@ -477,7 +580,8 @@ def copying():
 
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
-              backup_without_service, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
+              backup_without_service, backups_cover_both_places, restoring_without_the_service,
+              partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying):
     try:
         check()

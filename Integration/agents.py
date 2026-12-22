@@ -566,6 +566,20 @@ def service_killed():
     agent.close()
 
 
+def many_connections():
+    """More sessions than the service has connections. Nobody is kept out."""
+    reset("app/token")
+    allow("app/token", "--broker")
+    agents = [Agent() for _ in range(40)]
+    for agent in agents:
+        assert agent.names() == ["app/token"]
+    assert "Revoked 1 " in run("access", "revoke", "--all")
+    # Its connection was given to a newer session, so it connects again.
+    assert agents[0].names() == []
+    for agent in agents:
+        agent.close()
+
+
 def real_website():
     """The service's own account can reach the internet. GitHub refuses the made-up token."""
     reset()
@@ -582,7 +596,7 @@ def real_website():
 checks = [checking_and_fetching, broker_command, changes, giving_up, access_ends_during_a_prompt,
           agent_dies_during_a_change, folder_moves_during_a_prompt, revoking_while_access_is_being_given,
           slow_review, cleaning_up_grants, emergency_revocation, local_files_have_no_effect, grants_end_with_the_entry]
-checks += [service_killed, real_website] if INSTALLED else [without_the_service, stuck_service, service_stops_after_approval]
+checks += [service_killed, many_connections, real_website] if INSTALLED else [without_the_service, stuck_service, service_stops_after_approval]
 web.mkdir(exist_ok=True)
 web.chmod(0o777)
 failed = 0

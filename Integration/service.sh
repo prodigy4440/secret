@@ -58,6 +58,19 @@ variant broken ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
 variant blind Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Claims to be approved, so only the service itself can refuse it.
+# Lets in every program, treats every user as this one and trusts any program with its name.
+weak() {
+  variant weak Link.swift "s/uid: new.effectiveUserIdentifier,/uid: new.effectiveUserIdentifier == 0 ? 0 : $(id -u),/
+    s/if let requirement { listener.*//
+    s/if let requirement { connection.*//
+    s/options: .privileged/options: []/" &&
+    variant_check
+}
+variant_check() { # every change above was made
+  local file="$work/weak.src/Sources/secret/Link.swift"
+  grep -q "== 0 ? 0" "$file" && grep -q "options: \[\]" "$file" && ! grep -q "if let requirement" "$file"
+}
+weak & jobs+=($!)
 variant liar Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 secret="$work/secret"
@@ -210,6 +223,41 @@ mkdir -p "$work/agents-run"
 if (cd "$work/agents-run" && PATH="$(dirname "$link"):$PATH" python3 "$OLDPWD/Integration/agents.py" installed); then
   ok "agent checks"
 else bad "agent checks"; fi
+
+echo "Checking the attack script"
+other=attackcheck
+sudo dscl . -create /Users/$other
+sudo dscl . -create /Users/$other UniqueID 610
+sudo dscl . -create /Users/$other PrimaryGroupID 20
+sudo dscl . -create /Users/$other NFSHomeDirectory /private/tmp/$other
+sudo mkdir -p /private/tmp/$other
+sudo chown 610 /private/tmp/$other
+check "new credential" isolated generate attack/one
+attack() { FIXTURE_STORE="$work/commands/store.json" Integration/attack.sh --old "$secret" --second-user $other attack/one; }
+if attack > "$work/output" 2>&1; then cat "$work/output"; ok "every attack fails"; else bad "every attack fails"; fi
+if service "$work/weak" yes update; then ok "control: weakened service installed"; else bad "control: weakened service installed"; fi
+sudo chmod 755 "$data" "$data/users" "$data/users/$(id -u)"
+sudo chmod 644 "$data/users/$(id -u)/keys.json"
+sudo chmod 777 "$folder"
+if attack > "$work/output" 2>&1; then bad "weakened service noticed"; else ok "weakened service noticed"; fi
+cp "$work/output" "$work/weak-output"
+# Using it still fails there, because the approval also names the user.
+for line in "list the credentials" "read the keys" "change $folder/approved.json" "an unapproved program" \
+  "see how many credentials you have" "find your credential"; do
+  check "notices: $line" grep -qxF "FAILED  $line" "$work/weak-output"
+done
+if grep -q "allowed the pretend service" "$work/weak-output"; then
+  check "notices: pretend service" grep -qxF "FAILED  secret talks to the pretend service" "$work/weak-output"
+fi
+sed 's/^/        /' "$work/weak-output"
+sudo chmod 755 "$folder"
+sudo chmod 700 "$data" "$data/users" "$data/users/$(id -u)"
+sudo chmod 600 "$data/users/$(id -u)/keys.json"
+if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
+if attack > "$work/output" 2>&1; then ok "every attack fails again"; else bad "every attack fails again"; fi
+check "delete" isolated delete attack/one --yes
+sudo dscl . -delete /Users/$other
+sudo rm -rf /private/tmp/$other
 
 echo "Checking uninstall"
 if ! service "$link" uninstall uninstall && says "1 isolated credential will be permanently lost"; then ok "refused while credentials remain"; else bad "refused while credentials remain"; fi
