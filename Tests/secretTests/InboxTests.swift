@@ -62,9 +62,12 @@ final class InboxTests: XCTestCase {
   func testCancelAndSendNeverBothWin() {
     for _ in 0..<500 {
       let call = Cancellation()
-      var closed = false, sent = false
+      var closed = false
+      var sent = false
       call.onCancel { closed = true }
-      DispatchQueue.concurrentPerform(iterations: 2) { $0 == 0 ? call.cancel() : (sent = call.beginSending()) }
+      DispatchQueue.concurrentPerform(iterations: 2) {
+        $0 == 0 ? call.cancel() : (sent = call.beginSending())
+      }
       XCTAssertNotEqual(closed, sent)
     }
   }

@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] `./check.sh` and `./integration.sh` pass
+- [ ] I ran `./format.sh`, and `./check.sh` and `./integration.sh` pass
 - [ ] New behaviour has a test that failed without this change
 - [ ] README, help text and agent guide are updated if behaviour changed
 - [ ] There are no real credentials in the code, tests, logs or screenshots

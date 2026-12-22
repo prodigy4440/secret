@@ -39,10 +39,11 @@ func call(_ name: String, expecting requirement: String) -> Never {
   connection.resume()
   let done = DispatchSemaphore(value: 0)
   var answer = "no answer"
-  let probe = connection.remoteObjectProxyWithErrorHandler { error in
-    answer = "refused \((error as NSError).code)"
-    done.signal()
-  } as! Probe
+  let probe =
+    connection.remoteObjectProxyWithErrorHandler { error in
+      answer = "refused \((error as NSError).code)"
+      done.signal()
+    } as! Probe
   probe.ping {
     answer = "accepted \($0)"
     done.signal()

@@ -42,7 +42,8 @@ final class FieldsTests: XCTestCase {
 
   func testUnavailableValues() throws {
     let long = String(repeating: "a", count: 257)
-    let body = #"{"null":null,"list":["x"],"object":{"a":1},"long":"\#(long)","#
+    let body =
+      #"{"null":null,"list":["x"],"object":{"a":1},"long":"\#(long)","#
       + #""control":"a\u001b[2J","newline":"a\nb","text":"x"}"#
     let names = ["missing", "null", "list", "object", "long", "control", "newline", "text.deeper"]
     let result = try FieldList(names.joined(separator: ",")).select(from: json(body))

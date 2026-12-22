@@ -218,7 +218,9 @@ final class Service: @unchecked Sendable {
       }
       return .done
     case .exportValue(let name, let key):
-      let entry = try allowed(request, uid: peer.uid) { try unchanged(name, in: exported(peer), uid: peer.uid) }
+      let entry = try allowed(request, uid: peer.uid) {
+        try unchanged(name, in: exported(peer), uid: peer.uid)
+      }
       return try logged(request, uid: peer.uid) {
         let value = try entry.open(with: key)
         exporting[peer]?.entries[name] = nil
@@ -286,7 +288,8 @@ final class Service: @unchecked Sendable {
 
   private func page(after: String, uid: uid_t) throws -> ServiceMessage {
     let all = try vault.all(uid: uid)
-    var page: [IsolatedEntry] = [], size = 0
+    var page: [IsolatedEntry] = []
+    var size = 0
     let rest = all.entries.filter { after.isEmpty || $0.name > after }
     for details in rest {
       let entry = IsolatedEntry(
@@ -336,7 +339,9 @@ final class Service: @unchecked Sendable {
     }
     guard pending[peer] == nil, pending.keys.filter({ $0.uid == peer.uid }).count < Self.maximumWaiting
     else { throw Failure("Another approval is still waiting") }
-    var entries: [Vault.Entry] = [], damaged = false, warned = false
+    var entries: [Vault.Entry] = []
+    var damaged = false
+    var warned = false
     var grant: AccessRule?
     let fingerprints: [Data]
     do {
@@ -368,7 +373,8 @@ final class Service: @unchecked Sendable {
       throw error
     }
     let leased = grant.map { covers($0, entry: entries[0], request: request, from: peer) } ?? false
-    let text = (warned ? "REPEAT: earlier result unknown. " : "")
+    let text =
+      (warned ? "REPEAT: earlier result unknown. " : "")
       + request.prompt(damaged: damaged, grant: grant, entries: entries.map(\.details))
     guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
@@ -441,7 +447,8 @@ final class Service: @unchecked Sendable {
     guard let waiting = pending.removeValue(forKey: peer) else {
       throw Denied("No approval is waiting, or it expired")
     }
-    let request = waiting.request, grant = waiting.grant
+    let request = waiting.request
+    let grant = waiting.grant
     do {
       let keys = try approve(waiting)
       // The prompt may have been open for a while.
@@ -572,9 +579,11 @@ final class Service: @unchecked Sendable {
   ) {
     // Counts lines, because one request can name 64 entries. The daily limit keeps older history
     // for months, whatever a program asks for.
-    let minute = Int(uptime() / 60), day = Int(uptime() / 86_400)
+    let minute = Int(uptime() / 60)
+    let day = Int(uptime() / 86_400)
     let old = rejected[uid]
-    let count = old?.minute == minute ? old!.count : 0, total = old?.day == day ? old!.total : 0
+    let count = old?.minute == minute ? old!.count : 0
+    let total = old?.day == day ? old!.total : 0
     let left = min(60 - count, 1000 - total)
     guard left > 0 else { return }
     let all = grant.map { [$0.name] } ?? request.names
@@ -720,7 +729,8 @@ extension ServiceRequest {
   /// Counts bytes, because one visible character can hide thousands of combining marks.
   private static func short(_ text: String) -> String {
     let text = text.replacingOccurrences(of: "\"", with: "'")
-    var result = String.UnicodeScalarView(), size = 0
+    var result = String.UnicodeScalarView()
+    var size = 0
     for scalar in text.unicodeScalars {
       size += String(scalar).utf8.count
       if size > 70 { return String(result) + "…" }

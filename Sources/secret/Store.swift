@@ -25,10 +25,10 @@ struct Store {
     LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
 
-  func agent(_ pid:pid_t) throws -> Client { try Client.identify(pid) }
+  func agent(_ pid: pid_t) throws -> Client { try Client.identify(pid) }
 
-  func checkEndpoint(_ url:URL,name:String) async throws {
-    _ = try await Broker().fetch(url,token:read(name),statusOnly:true)
+  func checkEndpoint(_ url: URL, name: String) async throws {
+    _ = try await Broker().fetch(url, token: read(name), statusOnly: true)
   }
 
   func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {

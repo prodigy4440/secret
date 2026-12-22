@@ -86,7 +86,8 @@ struct Vault {
   }
 
   func all(uid: uid_t) throws -> (entries: [StoredEntry.Details], damaged: [DamagedEntry]) {
-    var details: [StoredEntry.Details] = [], damaged: [DamagedEntry] = []
+    var details: [StoredEntry.Details] = []
+    var damaged: [DamagedEntry] = []
     let known = cache.lock.withLock { cache.users[uid] ?? [:] }
     var current: [String: (file: Cache.File, details: StoredEntry.Details)] = [:]
     defer { cache.lock.withLock { cache.users[uid] = current } }
@@ -215,7 +216,8 @@ struct Vault {
   func grants(uid: uid_t, complete: Bool = false) throws -> (
     rules: [AccessRule], damaged: [String]
   ) {
-    var rules: [AccessRule] = [], damaged: [String] = []
+    var rules: [AccessRule] = []
+    var damaged: [String] = []
     for id in try names(in: grantFolder(uid)) {
       do {
         let data = try Self.read(grantFolder(uid).appendingPathComponent(id + ".json"))

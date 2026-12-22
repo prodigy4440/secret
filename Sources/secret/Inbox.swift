@@ -96,7 +96,8 @@ final class Inbox: @unchecked Sendable {
 
   /// Returns false when the client has queued too much.
   private func receive(_ line: String) -> Bool {
-    let json = line.utf8.count <= 65536
+    let json =
+      line.utf8.count <= 65536
       ? (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] : nil
     if json?["method"] as? String == "notifications/cancelled" {
       guard let id = Self.key((json?["params"] as? [String: Any])?["requestId"]) else { return true }

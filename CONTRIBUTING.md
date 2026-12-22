@@ -59,13 +59,14 @@ Read the [service design](docs/superpowers/specs/2026-12-22-isolated-service-des
 
 1. Fork the repository and create a branch from `main`.
 2. Write a test that fails without your change, then make it pass.
-3. Run `./check.sh` and `./integration.sh`.
+3. Run `./format.sh`, `./check.sh` and `./integration.sh`.
 4. Update the README, the help text and the agent guide if behaviour changes.
 5. Open a pull request.
 
 ### Rules for the code
 
 - Use Swift 5.9 and Apple's frameworks only. New dependencies need a very good reason.
+- `./format.sh` formats the code with the formatter in Xcode. GitHub checks it.
 - Match the code around you. Prefer simple code, and use comments to explain why.
 - Never put a credential in an error, a log, a file name or a program's arguments.
 - If something is unclear or fails, refuse. Never fall back to a less protected copy.

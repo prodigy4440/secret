@@ -101,7 +101,9 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
   var values = try places.read(isolated, .run(program: programLabel(args[split + 1])))
   for name in login { values[name] = try store.read(name) }
   for (key, name) in refs {
-    guard let value = values[name], setenv(key, value, 1) == 0 else { throw Failure("Cannot set environment") }
+    guard let value = values[name], setenv(key, value, 1) == 0 else {
+      throw Failure("Cannot set environment")
+    }
   }
   store.audit.finish("injected")
   // Commands run on a thread that blocks most signals, and the new program would inherit that.
@@ -151,8 +153,8 @@ struct CLI {
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
-    case ("mcp",1) where !store.native: try await MCPServer(store:store).serve()
-    case ("access",_) where !store.native: try AccessFile().manage(Array(args.dropFirst()),store:store)
+    case ("mcp", 1) where !store.native: try await MCPServer(store: store).serve()
+    case ("access", _) where !store.native: try AccessFile().manage(Array(args.dropFirst()), store: store)
     case ("init", _):
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))
     case ("add", 1...2):
@@ -183,14 +185,18 @@ struct CLI {
           return (((try? AccessFile().rules()) ?? []) + isolated).map(\.id.uuidString)
         })
       for candidate in completion.candidates(for: words) { print(candidate) }
-    case ("history",3) where name == "--agent":
-      guard let agent = Client(rawValue:args[2]) else { throw Failure(usage) }
-      let lines = String(decoding:try places.history(),as:UTF8.self).split(separator:"\n")
+    case ("history", 3) where name == "--agent":
+      guard let agent = Client(rawValue: args[2]) else { throw Failure(usage) }
+      let lines = String(decoding: try places.history(), as: UTF8.self).split(separator: "\n")
       for line in lines {
-        let fields = line.split(separator:" ")
+        let fields = line.split(separator: " ")
         guard fields.count >= 3 else { continue }
-        let components = fields[1].split(separator:"/")
-        if components.count >= 2 && ["mcp","allow","revoke"].contains(components[0]) && components[1] == agent.rawValue { print(line) }
+        let components = fields[1].split(separator: "/")
+        if components.count >= 2 && ["mcp", "allow", "revoke"].contains(components[0])
+          && components[1] == agent.rawValue
+        {
+          print(line)
+        }
       }
     case ("history", 1):
       FileHandle.standardOutput.write(try places.history())

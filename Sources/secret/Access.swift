@@ -5,24 +5,27 @@ import Security
 enum Client: String, Codable, CaseIterable {
   case codex, claude, omp
 
-  var requirement:String {
-    let signer: (String,String)
+  var requirement: String {
+    let signer: (String, String)
     switch self {
     case .codex: signer = ("2DC432GLL2", "identifier \"codex\"")
-    case .claude: signer = ("Q6L2SF6YDW","identifier \"com.anthropic.claude-code\"")
-    case .omp: signer = ("VTLHGQC72S","(identifier \"omp-darwin-arm64\" or identifier \"omp-darwin-x64\")")
+    case .claude: signer = ("Q6L2SF6YDW", "identifier \"com.anthropic.claude-code\"")
+    case .omp: signer = ("VTLHGQC72S", "(identifier \"omp-darwin-arm64\" or identifier \"omp-darwin-x64\")")
     }
-    return "anchor apple generic and certificate leaf[subject.OU] = \"\(signer.0)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and \(signer.1)"
+    return
+      "anchor apple generic and certificate leaf[subject.OU] = \"\(signer.0)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and \(signer.1)"
   }
 
   func verifyExecutable(_ url: URL) throws {
     var code: SecStaticCode?
     var required: SecRequirement?
-    guard SecStaticCodeCreateWithPath(url.resolvingSymlinksInPath() as CFURL,[],&code) == errSecSuccess, let code,
-      SecRequirementCreateWithString(requirement as CFString,[],&required) == errSecSuccess, let required else {
+    guard SecStaticCodeCreateWithPath(url.resolvingSymlinksInPath() as CFURL, [], &code) == errSecSuccess,
+      let code,
+      SecRequirementCreateWithString(requirement as CFString, [], &required) == errSecSuccess, let required
+    else {
       throw Denied("Signature unavailable")
     }
-    let status = SecStaticCodeCheckValidity(code,[],required)
+    let status = SecStaticCodeCheckValidity(code, [], required)
     guard status == errSecSuccess else { throw Denied("Signature verification failed (\(status))") }
   }
 
@@ -35,11 +38,14 @@ enum Client: String, Codable, CaseIterable {
       var code: SecCode?
       let attrs = [kSecGuestAttributePid as String: NSNumber(value: pid)]
       if SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, [], &code) == errSecSuccess,
-         let code {
+        let code
+      {
         for client in allCases {
           var requirement: SecRequirement?
-          if SecRequirementCreateWithString(client.requirement as CFString, [], &requirement) == errSecSuccess,
-             let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess {
+          if SecRequirementCreateWithString(client.requirement as CFString, [], &requirement)
+            == errSecSuccess,
+            let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+          {
             return client
           }
         }
@@ -54,19 +60,21 @@ enum Client: String, Codable, CaseIterable {
 }
 
 struct Workspace: Codable, Hashable {
-  let path:String
-  let device:Int64
-  let inode:UInt64
+  let path: String
+  let device: Int64
+  let inode: UInt64
 
   static func current() throws -> Workspace {
     let path = FileManager.default.currentDirectoryPath
-    var actual = stat(), named = stat()
+    var actual = stat()
+    var named = stat()
     guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-          stat(".",&actual)==0,stat(path,&named)==0,
-          actual.st_dev==named.st_dev, actual.st_ino==named.st_ino else { throw Denied("Workspace unavailable") }
-    return Workspace(path:path,device:Int64(actual.st_dev),inode:actual.st_ino)
+      stat(".", &actual) == 0, stat(path, &named) == 0,
+      actual.st_dev == named.st_dev, actual.st_ino == named.st_ino
+    else { throw Denied("Workspace unavailable") }
+    return Workspace(path: path, device: Int64(actual.st_dev), inode: actual.st_ino)
   }
-  var label:String { "\(device)-\(inode)" }
+  var label: String { "\(device)-\(inode)" }
 }
 
 struct AccessRule: Codable, Hashable {
@@ -189,7 +197,8 @@ enum GrantFormat {
 
 /// The credential only ever goes to the host the user registered for it.
 func checkHost(of url: String, matches registered: String) throws {
-  let target = try endpoint(url), known = try endpoint(registered)
+  let target = try endpoint(url)
+  let known = try endpoint(registered)
   guard target.host?.lowercased() == known.host?.lowercased(),
     target.port ?? 443 == known.port ?? 443
   else { throw Denied("Actions must use the host registered with secret protect") }
@@ -197,16 +206,16 @@ func checkHost(of url: String, matches registered: String) throws {
 
 struct AccessFile {
   let directory: URL
-  init(directory:URL = Audit.directory.appendingPathComponent("access")) { self.directory = directory }
-  func file(_ id:UUID) -> URL { directory.appendingPathComponent(id.uuidString+".json") }
+  init(directory: URL = Audit.directory.appendingPathComponent("access")) { self.directory = directory }
+  func file(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
 
   /// Changes whenever many grants are revoked, so that one being approved right then is dropped.
   private var revocation: URL { directory.appendingPathExtension("revoked") }
   private func lastRevocation() -> Data? { try? Data(contentsOf: revocation) }
 
   private func grantFiles() throws -> [URL] {
-    guard FileManager.default.fileExists(atPath:directory.path) else { return [] }
-    return try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)
+    guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+    return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
       .filter { $0.pathExtension == "json" }
   }
 
@@ -235,8 +244,12 @@ struct AccessFile {
 
   /// Removes matching grants, even if another file is damaged or the history cannot be written.
   func revoke(_ filter: GrantFilter, audit: Audit) throws -> (count: Int, damaged: [String]) {
-    var count = 0, damaged: [String] = [], failed: [String] = [], marked = true
-    if case .one = filter {} else {
+    var count = 0
+    var damaged: [String] = []
+    var failed: [String] = []
+    var marked = true
+    if case .one = filter {
+    } else {
       do {
         try FileManager.default.createDirectory(
           at: revocation.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -264,14 +277,15 @@ struct AccessFile {
     return (count, damaged)
   }
 
-  func insert(_ rule:AccessRule) throws {
+  func insert(_ rule: AccessRule) throws {
     try rule.validateRule()
-    try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let data = try GrantFormat.encode(rule)
-    try data.write(to:file(rule.id),options:.withoutOverwriting)
+    try data.write(to: file(rule.id), options: .withoutOverwriting)
   }
 
-  func matching(_ agent:Client,_ workspace:Workspace,now:Date = Date()) throws -> [AccessRule] {
+  func matching(_ agent: Client, _ workspace: Workspace, now: Date = Date()) throws -> [AccessRule] {
     let selected = try rules().filter { $0.agent == agent && $0.workspace == workspace && $0.active(at: now) }
     for (index, rule) in selected.enumerated() {
       guard !selected[..<index].contains(where: rule.conflicts) else { throw Denied("Duplicate rules") }
@@ -279,13 +293,18 @@ struct AccessFile {
     return selected
   }
 
-  func manage(_ args:[String],store:Store) throws {
-    if args == ["list"] { try emitJSON(rules().map { $0.summary(at: Date()) }); return }
+  func manage(_ args: [String], store: Store) throws {
+    if args == ["list"] {
+      try emitJSON(rules().map { $0.summary(at: Date()) })
+      return
+    }
     guard args.first == "allow" else { throw Failure(usage) }
     let request = try parseAllow(Array(args.dropFirst()))
-    let agent = request.agent, name = request.name, workspace = try Workspace.current()
+    let agent = request.agent
+    let name = request.name
+    let workspace = try Workspace.current()
     let before = lastRevocation()
-    try store.audit.begin("allow/\(agent.rawValue)/\(workspace.label)",name,native:false)
+    try store.audit.begin("allow/\(agent.rawValue)/\(workspace.label)", name, native: false)
     let policy = try store.policy(name)
     let rule = try request.rule(workspace: workspace, policy: policy)
     guard try !rules().contains(where: { $0.conflicts(with: rule) && $0.active(at: Date()) }) else {

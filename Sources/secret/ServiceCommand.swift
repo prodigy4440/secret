@@ -172,7 +172,9 @@ enum ServiceCommand {
     let phrase = Installer.confirmation(entries)
     do {
       if entries > 0 {
-        print("\(entries) isolated credential\(entries == 1 ? "" : "s") will be permanently lost. This includes every user of this Mac.")
+        print(
+          "\(entries) isolated credential\(entries == 1 ? "" : "s") will be permanently lost. This includes every user of this Mac."
+        )
       }
       try ask(phrase, "Type \"\(phrase)\" to continue: ")
       try unlinkProgram()

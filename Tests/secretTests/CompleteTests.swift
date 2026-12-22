@@ -23,9 +23,10 @@ final class CompleteTests: XCTestCase {
 
   func testNamesSkipShellSyntax() {
     XCTAssertEqual(complete("get "), ["app/dev/key", "app/prod/key", "github/token"])
-    for command in ["copy", "info", "rotate", "set", "delete", "protect", "unprotect", "broker",
-      "exists", "edit", "rename", "list", "pick"]
-    {
+    for command in [
+      "copy", "info", "rotate", "set", "delete", "protect", "unprotect", "broker",
+      "exists", "edit", "rename", "list", "pick",
+    ] {
       XCTAssertEqual(complete("\(command) git"), ["github/token"], command)
     }
     for command in ["add", "generate", "search", "mcp", "setup"] {
@@ -38,7 +39,8 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("run "), ["--env", "ci-1", "dev"])
     XCTAssertEqual(complete("run --env "), [])
     XCTAssertEqual(complete("run --env KEY=app/d"), ["KEY=app/dev/key"])
-    XCTAssertEqual(complete("run --env KEY="),
+    XCTAssertEqual(
+      complete("run --env KEY="),
       ["KEY=app/dev/key", "KEY=app/prod/key", "KEY=github/token"])
     XCTAssertEqual(complete("run --env A=app/dev/key "), ["--", "--env"])
     XCTAssertEqual(complete("run dev "), ["--"])
@@ -53,7 +55,8 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("access revoke --all "), [])
     XCTAssertEqual(complete("access allow c"), ["claude", "codex"])
     XCTAssertEqual(complete("access allow codex git"), ["github/token"])
-    XCTAssertEqual(complete("access allow codex a "),
+    XCTAssertEqual(
+      complete("access allow codex a "),
       ["--action", "--broker", "--expires", "--fetch", "--minutes"])
     XCTAssertEqual(complete("access allow codex a --action "), [])
     XCTAssertEqual(complete("access allow codex a --action f "), ["--expires"])

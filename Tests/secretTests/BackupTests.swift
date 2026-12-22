@@ -45,10 +45,11 @@ final class BackupTests: XCTestCase {
     // v0.5.1 can still read a backup without isolated entries.
     XCTAssertTrue(
       header(try Backup.seal(Self.entries, passphrase: Self.passphrase)).contains(#""version":1"#))
-    let both = Self.entries + [
-      BackupEntry(name: "iso/a", value: "v", description: "n", rule: "touch", isolated: true),
-      BackupEntry(name: "iso/b", value: "t", description: "", rule: "https://a.example/", isolated: true),
-    ]
+    let both =
+      Self.entries + [
+        BackupEntry(name: "iso/a", value: "v", description: "n", rule: "touch", isolated: true),
+        BackupEntry(name: "iso/b", value: "t", description: "", rule: "https://a.example/", isolated: true),
+      ]
     let file = try Backup.seal(both, passphrase: Self.passphrase)
     XCTAssertTrue(header(file).contains(#""version":2"#))
     XCTAssertEqual(try Backup.open(file, passphrase: Self.passphrase), both)
@@ -195,7 +196,8 @@ final class BackupTests: XCTestCase {
     bad.append(["entries": [good.merging(["rule": "https://a.example/", "value": "two words"]) { $1 }]])
     bad.append(["entries": [good.filter { $0.key != "rule" }]])
     for json in bad {
-      XCTAssertThrowsError(try Backup.open(sealed(json), passphrase: Self.passphrase), "\(json)".prefix(80).description)
+      XCTAssertThrowsError(
+        try Backup.open(sealed(json), passphrase: Self.passphrase), "\(json)".prefix(80).description)
     }
   }
 

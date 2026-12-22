@@ -17,7 +17,8 @@ extension Service {
   func grantPage(after: String, uid: uid_t) throws -> ServiceMessage {
     let all = try vault.grants(uid: uid)
     let rest = all.rules.filter { $0.id.uuidString > after }
-    var page: [AccessRule] = [], size = 0
+    var page: [AccessRule] = []
+    var size = 0
     for rule in rest {
       size += try JSONEncoder().encode(rule).count
       if size > Self.pageSize && !page.isEmpty { break }
@@ -65,7 +66,8 @@ extension Service {
       try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
     }
     let all = try vault.grants(uid: uid)
-    var count = 0, kept = all.damaged.count
+    var count = 0
+    var kept = all.damaged.count
     var problem: Error?
     func remove(_ id: String, _ action: String, _ name: String) {
       if let id = UUID(uuidString: id) { leases.end(grant: id) }
@@ -148,7 +150,8 @@ extension Service {
   func start(_ waiting: Pending, key: Data, from peer: Peer) throws
     -> () async -> ServiceMessage
   {
-    let entry = waiting.entries[0], uid = peer.uid
+    let entry = waiting.entries[0]
+    let uid = peer.uid
     let token = try entry.open(with: key)
     try validateBearer(token)
     guard running[uid, default: 0] < Self.maximumRunning else {
@@ -255,7 +258,8 @@ extension Service {
     let known = earlier.filter { sending[$0] == nil }
     let target = try endpoint(action.url)
     let body = try action.choose(choices.mapValues(\.json)).body
-    let receipt = UUID(), attempt = "\(id)-\(receipt.uuidString)"
+    let receipt = UUID()
+    let attempt = "\(id)-\(receipt.uuidString)"
     // Until the agent learns a clear result, treat the change as possibly made.
     try vault.remember(attempt, uid: peer.uid)
     changes[peer, default: [:]][receipt] = Change()
@@ -301,7 +305,8 @@ func plainHistory(_ log: Data) -> Data {
 /// Combines your account's history with the service's, each already in time order. The end of each
 /// line says where it is from.
 func mergeHistory(_ one: Data, _ two: Data) -> Data {
-  var left = one.split(separator: 10)[...], right = two.split(separator: 10)[...]
+  var left = one.split(separator: 10)[...]
+  var right = two.split(separator: 10)[...]
   var merged = Data()
   func time(_ line: Data.SubSequence) -> String {
     String(decoding: line.prefix { $0 != 32 }, as: UTF8.self)

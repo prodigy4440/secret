@@ -204,7 +204,8 @@ final class OutcomeTests: XCTestCase {
     let url = URL(string: "https://example.invalid/act")!
     func send() async throws -> String {
       try await Sender(protocols: [StubProtocol.self]).send(
-        url, method: "POST", body: Data("{}".utf8), token: "t").label
+        url, method: "POST", body: Data("{}".utf8), token: "t"
+      ).label
     }
     StubProtocol.requests = []
     StubProtocol.status = 307

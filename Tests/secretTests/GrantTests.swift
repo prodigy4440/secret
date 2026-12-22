@@ -47,7 +47,9 @@ final class GrantTests: XCTestCase {
   }
 
   func testActionsSitBesideOneNormalGrant() throws {
-    let normal = try grant(), restart = try actionGrant(), deploy = try actionGrant("deploy")
+    let normal = try grant()
+    let restart = try actionGrant()
+    let deploy = try actionGrant("deploy")
     for rule in [normal, restart, deploy] { try file.insert(rule) }
     XCTAssertEqual(Set(try file.matching(.codex, project, now: start)), [normal, restart, deploy])
     try file.insert(actionGrant())
