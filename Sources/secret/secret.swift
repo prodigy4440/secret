@@ -96,11 +96,17 @@ func launch(_ args: [String], store: Store) throws -> Never {
 
 @main
 struct CLI {
-  static func main() async {
-    do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
-      FileHandle.standardError.write(Data("secret: \(error)\n".utf8))
-      exit(1)
+  static func main() {
+    Task.detached {
+      do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
+        FileHandle.standardError.write(Data("secret: \(error)\n".utf8))
+        exit(1)
+      }
+      exit(0)
     }
+    // Closing the review window stops the main run loop. With an async main, Swift would then
+    // exit with success before Touch ID, so keep it running until the command finishes.
+    while true { CFRunLoopRun() }
   }
 
   static func run(_ args: [String]) async throws {

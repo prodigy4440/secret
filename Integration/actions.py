@@ -103,6 +103,7 @@ assert refused.returncode == 1 and json.loads(run("access", "list").stdout) == [
 pathlib.Path("fixture-review-refused").unlink()
 granted = allow(ACTION)
 assert granted.returncode == 0, granted.stderr
+assert granted.stdout.startswith("Allowed "), "stopped after the review window closed"
 for part in ("Sends: POST https://example.invalid/restart", "Agent: codex", "body-only", '"api"'):
     assert part in granted.stderr, part
 assert granted.stderr.index("review requested") < granted.stderr.index("confirmation requested")
