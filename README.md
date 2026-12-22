@@ -1,232 +1,56 @@
 # secret
 
-A local Swift CLI for macOS 13+ that stores single-line credentials as generic passwords in the default Keychain under service local.secret.cli.v1. Names are visible metadata. Use a private terminal for entry.
+A macOS command line tool that lets your programs and coding agents use passwords and API tokens without pasting them into files, prompts or shell history.
+
+- **Run programs with credentials.** `secret run` passes a value to one command as an environment variable.
+- **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential.
+- **Keep other programs out.** An optional background service encrypts credentials under its own macOS account and checks every Touch ID approval itself.
+- **Recover them.** One encrypted file backs up everything.
+
+It needs macOS 13 or later. It is free, open source and works without an Apple Developer account.
+
+**Contents:** [Install](#install) · [Quick start](#quick-start) · [Isolated credentials](#isolated-credentials) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
+
+## Install
+
+Download a release, check it and install it:
 
 ```sh
-./install.sh
-# Ensure ~/.local/bin is on PATH
-./smoke.sh
-secret set app/dev/key
+version=0.6.0
+file=secret-$version-macos-universal.tar.gz
+curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
+curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
+shasum -a 256 -c "$file.sha256" && tar -xzf "$file"
+cd "secret-$version-macos-universal" && ./install.sh
+```
+
+See [all releases](https://github.com/prodigy4440/secret/releases) for newer versions. The program runs on Apple Silicon and Intel. It has a free ad hoc signature and is not notarized by Apple. If macOS blocks it, build it from source with Xcode:
+
+```sh
+git clone https://github.com/prodigy4440/secret.git
+cd secret && ./install.sh
+```
+
+Both ways install `~/.local/bin/secret`. Make sure `~/.local/bin` is on your PATH, then run `secret doctor`. `./smoke.sh` tests saving, reading and deleting with a throwaway entry.
+
+## Quick start
+
+```sh
+secret set app/dev/key                                  # Type the value, hidden
 secret list app/
-secret search key
 secret run --env API_KEY=app/dev/key -- ./my-app
 secret delete app/dev/key --yes
 ```
 
-Set replaces an existing value. Get prints plaintext, so avoid it in agent sessions. Run passes the selected values into the command and its descendants along with your inherited environment. Only use trusted programs and review repository scripts first. Entries in the login Keychain are not isolated from other programs that run as you. To keep them away from those programs, set up [the isolated service](#isolated-credentials).
+Names look like paths and are not secret. `set` replaces an existing value, while `add` and `generate` never do. Type values only in a private terminal.
 
-## Set up a project
+`run` gives the values to the command and everything it starts, along with your other environment variables, so only run programs you trust. `get` prints the value, so avoid it in agent sessions.
 
-```sh
-secret add app/dev/token
-secret init dev --env API_KEY=app/dev/token
-secret validate dev
-secret run dev -- ./my-app
-```
-
-With no name, `secret add` asks for one. The description is visible metadata. The value prompt hides input and refuses non-terminal input. Add never replaces an existing item. Use `secret set NAME` for intentional replacements.
-
-`secret init` creates a commented starter profile in the current directory. Supply a profile and repeated `--env VARIABLE=NAME` references to create active mappings. Only use Keychain names as arguments. The command refuses to overwrite an existing .secret.toml. Uncomment and edit the example before validating a starter profile.
-
-Use `secret pick ghtk` to match names such as github/token. Type to filter and use the arrow keys to select. Return copies the selected value for up to 30 seconds. Escape or Ctrl-C cancels before any value is read.
-
-## Profiles
-
-Create .secret.toml in the working directory. The supported TOML subset accepts profile headers, quoted references and # comments.
-
-```toml
-[dev]
-API_KEY = "app/dev/key"
-```
-
-Use `secret run dev -- ./my-app`. Review mappings before use. Store references only. The optional agent guide lives in skills/secret/SKILL.md.
-
-macOS removes `DYLD_*` variables before `secret run` can pass them on, because `secret` is protected against inserted libraries. If your program needs one, set it after `--`: `secret run dev -- /usr/bin/env DYLD_LIBRARY_PATH=/path ./my-app`.
-
-## Tests
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -debug-info-format none
-```
-
-The unit tests cover mapping validation. Run ./smoke.sh from a logged-in macOS terminal with Keychain access for a disposable integration test. The script generates a temporary value, compares a direct read with the injected value without displaying either, and verifies deletion. No typing is required.
-
-## Local workflows
-
-```sh
-secret set app/dev/key --description 'Development API key'
-secret info app/dev/key
-secret rename app/dev/key app/dev/token
-secret copy app/dev/token
-secret pick app/dev/
-secret import .env app/dev
-secret import .env app/dev --apply
-secret history
-```
-
-Descriptions, names and broker URLs are visible metadata. Keep credentials out of them. Copy and pick wait in the foreground and clear the clipboard after 30 seconds or Return if the clipboard is unchanged. Clipboard managers, sync and forced termination can retain copies.
-
-Import accepts single-line KEY=value entries, optional export, simple matching quotes and whole-line comments. No shell expansion, escape processing or inline comments. Preview prints names only. Apply refuses existing names and leaves the input file untouched. A failure during writes may leave a partial import.
-
-### Back up and restore
-
-```sh
-secret backup ~/Documents/secrets.backup
-secret restore ~/Documents/secrets.backup
-secret restore ~/Documents/secrets.backup --apply
-```
-
-`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
-
-If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--login` to back up only the login Keychain.
-
-macOS may ask for permission once per entry, mainly after you update secret, because each release has a new ad hoc signature.
-
-`restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for Touch ID and adds only the missing entries. It never changes an existing one, so you can run it again after an interruption. On a Mac without working Touch ID the passphrase is enough, but entries that need Touch ID cannot be used there. Restore lists them and asks you to type `yes` first.
-
-Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--login` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials.
-
-- **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
-- The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.
-- Only approve a Touch ID prompt that starts with "Export all" if you started the backup yourself. A program that controls your terminal could choose its own passphrase.
-- The file is AES-256-GCM encrypted. Its key comes from PBKDF2-HMAC-SHA256 with 600,000 rounds and a random salt.
-
-### Shell completion
-
-For zsh, run `autoload -Uz compinit && compinit` if needed, then `eval "$(secret completions zsh)"`. Bash uses `eval "$(secret completions bash)"`. Fish uses `secret completions fish | source`. Completion covers commands, options, credential names, `.secret.toml` profiles, agents and grant IDs. It reads names only, never prompts and is not logged.
-
-## Access controls and broker
-
-Names with an entire prod or production path component require biometric approval for value access and changes. Run `secret protect app/dev/token` to require biometrics on any existing entry. This requires working biometrics even to delete the protected item through the CLI. Keep independent recovery access. Protecting a token is a separate step after creation.
-
-To restrict an existing bearer token to one trusted HTTPS GET, register the endpoint privately, then let an agent request it.
-
-```sh
-secret protect app/dev/token https://api.example.org/account
-secret broker app/dev/token
-```
-
-Only register a service authorized to receive that token. Check the URL in the biometric prompt. The broker rejects redirects, query strings, fragments and URL credentials. It accepts JSON objects or arrays up to 1 MiB. It rejects a literal token echo. A service can still return sensitive or encoded data. The CLI blocks get, copy, run, set and endpoint reconfiguration for broker entries.
-
-### Rotate a stored credential
-
-Run `secret rotate NAME` in a private terminal. This prompts for a new value after checking the existing entry and its access policy. It updates only the value. The description, biometric rule and fixed broker endpoint stay in place. Broker entries require bearer-token syntax. This operation never creates a missing entry.
-
-Create a replacement credential at the provider first. After updating the local copy, test the authorized operation before revoking the old credential at the provider. Rotation does not revoke remote credentials or update processes that already inherited the old value.
-
-### Remove a login Keychain rule
-
-Run `secret unprotect NAME --yes` and approve the biometric prompt to remove an explicit Touch ID rule. Users of the same account could then read the entry through the CLI without approval. The command refuses production names, broker-only entries, native entries and entries without a Touch ID rule. If biometrics are unavailable, restore access with macOS or recover the credential from the provider. Keep independent recovery access before applying any rule.
-
-### Native mode for provisioned builds
-
-Normal login Keychain operations retain CLI-level checks. Other programs with independent access to those items can bypass them. The experimental `--native` flag selects a separate Data Protection Keychain service for the entire command. It requires a signed build with a provisioned application identifier and working Keychain entitlements. The ad hoc release fails closed. It never switches to login Keychain on a native failure.
-
-In a provisioned build, use `secret --native add app/dev/token` and `secret --native run --env TOKEN=app/dev/token -- ./my-app`. Repeat the flag on every command. There is no migration or synchronization between stores. New native items require the current biometric enrollment and this unlocked device. Enrollment changes may make them inaccessible. Until upgrade and recovery tests pass, use only disposable credentials. An authorized child process can still read injected values.
-
-### Audit history
-
-`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed, rejected, unknown, skipped or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
-
-## Agents and checks
-
-Run `./install.sh` first. It installs the CLI and a copy of the shared guide in `~/.local/share/secret/skills/secret`. Run it again after updating the guide.
-
-```sh
-secret agents list          # Inspect CLI and skill discovery
-secret agents list --json   # Same inventory for scripts
-secret setup                # Choose missing skills interactively
-secret agents install codex # Explicit selection, no prompts
-```
-
-Setup checks absolute directories on PATH without launching agents. It asks separately for each detected CLI with a missing skill. Return skips the skill. For unattended setup, `secret agents install` links all detected supported agents. Pass one or more names to select targets even when their CLIs are absent from PATH.
-
-| Target | Skill location |
-|---|---|
-| claude | `~/.claude/skills/secret` |
-| codex | `~/.agents/skills/secret` |
-| omp | `~/.omp/agent/skills/secret` |
-| orca | Uses the agent running in its terminal |
-
-The installer leaves existing files and links intact. A matching guide counts as installed. If a target conflicts or is read-only, installation continues for the remaining targets and exits with an error. Inspect any conflicts before retrying. The older `./agents.sh` script links directly to the checkout. The repository also contains a local Codex link.
-
-Restart agent sessions to refresh discovery. A present skill means a readable guide exists. It does not confirm that an agent loaded it or can access Keychain. In Orca, make sure `~/.local/bin` is on PATH in the terminal running your agent.
-
-### Codex sandbox
-
-Codex's default sandbox blocks `secret run` twice. It denies writes to the audit log, and it exposes the macOS Keychain service only when network access is enabled. Create an opt-in profile at `~/.codex/secret.config.toml`, replacing `/Users/YOU` with your home directory:
-
-```toml
-default_permissions = "secret-cli"
-
-[features]
-network_proxy = true
-
-[permissions.secret-cli]
-extends = ":workspace"
-
-[permissions.secret-cli.filesystem]
-"/Users/YOU/.local/state/secret/audit.log" = "write"
-
-[permissions.secret-cli.network]
-enabled = true
-```
-
-Run any `secret` command that writes the log once outside Codex first, so that the file exists. Then start Codex with `codex -p secret`. Do not add `--sandbox`, which selects a different policy.
-
-With no allowed domains, the Codex proxy blocks internet requests. A command that needs a service also needs its exact host under `[permissions.secret-cli.network.domains]`. Commands in that session could then send injected values to that host. Allow only the log file. Its parent folder also holds MCP access grants, so making the folder writable would let an agent create its own grants. Commands in this profile can alter the audit log and request any Keychain entry that does not require Touch ID.
-
-### Verification
-
-- ./check.sh runs unit tests with Xcode.
-- ./integration.sh compiles a separate fixture binary and checks command injection, broker denial, preview and completions without using Keychain. Python 3 runs pseudo-terminal checks for hidden entry, duplicate rejection and picker cancellation.
-- ./smoke.sh exercises the installed CLI with a disposable Keychain entry. It requires a normal logged-in terminal.
-
-## Before running a command
-
-Use the following checks from the directory containing .secret.toml. They inspect names and metadata without fetching credential values.
-
-```sh
-secret version
-secret doctor --json
-secret list app/dev/ --json
-secret search token --json
-secret exists app/dev/token --json
-secret validate dev --json
-```
-
-Doctor checks whether the process can enumerate Keychain metadata, whether biometric authentication is available and whether global skill files are readable. It returns 1 when Keychain enumeration fails. Optional skills and biometrics are informational. A readable file does not establish that an agent loaded it.
-
-List and search return arrays of names with --json. Exists checks an exact name and is silent in text mode. Validate checks the selected profile for missing names and entries restricted to the broker. Neither command prompts for biometrics or proves a future read will succeed.
-
-| Exit code | Meaning for exists and validate |
-|---|---|
-| 0 | Entry exists or all profile references pass |
-| 1 | Invalid input, configuration error or storage failure. Read stderr |
-| 2 | Entry absent or profile has missing or broker-only entries |
-
-The --json flag goes last. Errors from invalid input or storage use stderr. Arguments following the run separator pass through to the child unchanged.
-
-## Generate and describe a credential
-
-```sh
-secret generate app/dev/password 32
-secret edit app/dev/password --description 'Development database'
-```
-
-Generate creates a new entry using the system random generator. It accepts 16–512 characters, defaults to 32 and uses letters, digits, hyphens and underscores. It never replaces an existing item or prints the password. It does not update a remote service. Edit changes the visible description only. Keep sensitive data out of descriptions.
-
-See [the roadmap](ROADMAP.md) for milestones and outstanding live checks.
-
-## Release builds
-
-Run `./check.sh`, `./integration.sh` and `./package.sh` on macOS with full Xcode. The last step creates a universal archive and SHA-256 file in dist. The binary has a local ad hoc signature. See [release notes](RELEASE.md) for installation and limitations.
-
-The CI workflow runs unit and terminal fixture tests and builds an artifact on pull requests and branch pushes. The release workflow runs on a VERSION change on main or by manual dispatch on main. Update VERSION, the CLI version and RELEASE.md together. Publication uses the tested archive and creates a matching GitHub tag. Never run the live smoke test against a personal Keychain in CI.
+Credentials are saved in your login Keychain, under the service `local.secret.cli.v1`. Other programs running as you can ask for them there. To keep those programs out, set up the isolated service.
 
 ## Isolated credentials
 
-By default, `secret` asks for Touch ID and then reads your login Keychain. Another program running as you could go to the Keychain itself, or change the files that hold agent access. The optional service closes that gap. It runs under its own macOS account, keeps credentials encrypted, and checks every Touch ID approval itself.
+By default, `secret` reads your login Keychain, and asks for Touch ID first if the entry is [protected](#login-keychain-protection). Another program running as you could go to the Keychain itself, or change the files that hold agent access. The optional service closes that gap. It runs under its own macOS account, keeps credentials encrypted, and checks every Touch ID approval itself.
 
 It needs Touch ID, System Integrity Protection and an administrator password. It does not need an Apple Developer ID.
 
@@ -289,7 +113,7 @@ Check these claims on your own Mac by running `Integration/attack.sh --live` fro
 
 A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/secret/Install.swift`, so that both can be installed.
 
-## Scoped MCP access
+## Agent access through MCP
 
 The stdio MCP server exposes only five tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_act` runs a change you defined, using only choices you listed. `secret_lock` clears the server process's temporary approvals. None returns credential values or accepts a command, URL or bearer token from the caller.
 
@@ -363,6 +187,197 @@ A grant binds an exact credential name, project directory device and inode, veri
 The client signature check uses the installed vendor identities for Codex, Claude Code and OMP. The server walks up to eight same-user parent processes to find one of those signed clients, so a client wrapper can sit between the agent and this server. The server's own working directory is still bound into each grant. Orca-hosted agents do not have a supported local MCP identity; they can use the shared CLI skill for local commands instead. Run `secret agents verify` to check the client executables on disk.
 
 Add `secret mcp` as a stdio server in the client. For Codex use `codex mcp add secret -- secret mcp`. For Claude Code use `claude mcp add secret -- secret mcp`. Other clients can launch the same command from their project-scoped MCP settings. MCP grants do not grant access to `secret get` or shell commands. Restrict MCP setup to trusted project directories.
+
+## Agent guides
+
+The agent guide tells coding agents how to use `secret` safely. `./install.sh` puts a copy in `~/.local/share/secret/skills/secret`. The commands below link it into each agent.
+
+```sh
+secret agents list          # Inspect CLI and skill discovery
+secret agents list --json   # Same inventory for scripts
+secret setup                # Choose missing skills interactively
+secret agents install codex # Explicit selection, no prompts
+```
+
+Setup checks absolute directories on PATH without launching agents. It asks separately for each detected CLI with a missing skill. Return skips the skill. For unattended setup, `secret agents install` links all detected supported agents. Pass one or more names to select targets even when their CLIs are absent from PATH.
+
+| Target | Skill location |
+|---|---|
+| claude | `~/.claude/skills/secret` |
+| codex | `~/.agents/skills/secret` |
+| omp | `~/.omp/agent/skills/secret` |
+| orca | Uses the agent running in its terminal |
+
+The installer leaves existing files and links intact. A matching guide counts as installed. If a target conflicts or is read-only, installation continues for the remaining targets and exits with an error. Inspect any conflicts before retrying. The older `./agents.sh` script links directly to the checkout. The repository also contains a local Codex link.
+
+Restart agent sessions to refresh discovery. A present skill means a readable guide exists. It does not confirm that an agent loaded it or can access Keychain. In Orca, make sure `~/.local/bin` is on PATH in the terminal running your agent.
+
+### Codex sandbox
+
+Codex's default sandbox blocks `secret run` twice. It denies writes to the audit log, and it exposes the macOS Keychain service only when network access is enabled. Create an opt-in profile at `~/.codex/secret.config.toml`, replacing `/Users/YOU` with your home directory:
+
+```toml
+default_permissions = "secret-cli"
+
+[features]
+network_proxy = true
+
+[permissions.secret-cli]
+extends = ":workspace"
+
+[permissions.secret-cli.filesystem]
+"/Users/YOU/.local/state/secret/audit.log" = "write"
+
+[permissions.secret-cli.network]
+enabled = true
+```
+
+Run any `secret` command that writes the log once outside Codex first, so that the file exists. Then start Codex with `codex -p secret`. Do not add `--sandbox`, which selects a different policy.
+
+With no allowed domains, the Codex proxy blocks internet requests. A command that needs a service also needs its exact host under `[permissions.secret-cli.network.domains]`. Commands in that session could then send injected values to that host. Allow only the log file. Its parent folder also holds MCP access grants, so making the folder writable would let an agent create its own grants. Commands in this profile can alter the audit log and request any Keychain entry that does not require Touch ID.
+
+## Projects
+
+```sh
+secret add app/dev/token
+secret init dev --env API_KEY=app/dev/token
+secret validate dev
+secret run dev -- ./my-app
+```
+
+With no name, `secret add` asks for one. The description is visible metadata. The value prompt hides input and refuses non-terminal input. Add never replaces an existing item. Use `secret set NAME` for intentional replacements.
+
+`secret init` creates a commented starter profile in the current directory. Supply a profile and repeated `--env VARIABLE=NAME` references to create active mappings. Only use Keychain names as arguments. The command refuses to overwrite an existing .secret.toml. Uncomment and edit the example before validating a starter profile.
+
+Use `secret pick ghtk` to match names such as github/token. Type to filter and use the arrow keys to select. Return copies the selected value for up to 30 seconds. Escape or Ctrl-C cancels before any value is read.
+
+### Profiles
+
+Create .secret.toml in the working directory. The supported TOML subset accepts profile headers, quoted references and # comments.
+
+```toml
+[dev]
+API_KEY = "app/dev/key"
+```
+
+Use `secret run dev -- ./my-app`. Review mappings before use. Store references only. The optional agent guide lives in skills/secret/SKILL.md.
+
+macOS removes `DYLD_*` variables before `secret run` can pass them on, because `secret` is protected against inserted libraries. If your program needs one, set it after `--`: `secret run dev -- /usr/bin/env DYLD_LIBRARY_PATH=/path ./my-app`.
+
+## Everyday commands
+
+```sh
+secret set app/dev/key --description 'Development API key'
+secret info app/dev/key
+secret rename app/dev/key app/dev/token
+secret copy app/dev/token
+secret pick app/dev/
+secret import .env app/dev
+secret import .env app/dev --apply
+secret history
+```
+
+Descriptions, names and broker URLs are not secret. Keep credentials out of them. Copy and pick wait in the foreground and clear the clipboard after 30 seconds or Return if the clipboard is unchanged. Clipboard managers, sync and forced termination can retain copies.
+
+Import accepts single-line KEY=value entries, optional export, simple matching quotes and whole-line comments. No shell expansion, escape processing or inline comments. Preview prints names only. Apply refuses existing names and leaves the input file untouched. A failure during writes may leave a partial import.
+
+### Generate and describe
+
+```sh
+secret generate app/dev/password 32
+secret edit app/dev/password --description 'Development database'
+```
+
+Generate creates a new entry using the system random generator. It accepts 16–512 characters, defaults to 32 and uses letters, digits, hyphens and underscores. It never replaces an existing item or prints the password. It does not update a remote service. Edit changes the visible description only. Keep sensitive data out of descriptions.
+
+### Rotate a stored credential
+
+Run `secret rotate NAME` in a private terminal. This prompts for a new value after checking the existing entry and its access policy. It updates only the value. The description, biometric rule and fixed broker endpoint stay in place. Broker entries require bearer-token syntax. This operation never creates a missing entry.
+
+Create a replacement credential at the provider first. After updating the local copy, test the authorized operation before revoking the old credential at the provider. Rotation does not revoke remote credentials or update processes that already inherited the old value.
+
+### History
+
+`secret history` prints local events from ~/.local/state/secret/audit.log. New events include attempt, success, denied, failed, rejected, unknown, skipped or injected. Injected means environment setup succeeded before exec. It says nothing about the child exit code. The log includes timestamps, action names and credential names. It omits command arguments, values, descriptions and most metadata lookups. Keep names non-sensitive. A missing outcome can indicate an interrupted process or a failed write. The local user can edit the log.
+
+### Shell completion
+
+For zsh, run `autoload -Uz compinit && compinit` if needed, then `eval "$(secret completions zsh)"`. Bash uses `eval "$(secret completions bash)"`. Fish uses `secret completions fish | source`. Completion covers commands, options, credential names, `.secret.toml` profiles, agents and grant IDs. It reads names only, never prompts and is not logged.
+
+## Back up and restore
+
+```sh
+secret backup ~/Documents/secrets.backup
+secret restore ~/Documents/secrets.backup
+secret restore ~/Documents/secrets.backup --apply
+```
+
+`backup` saves every entry to one encrypted file: values, descriptions and protection rules, including production and broker-only entries. It covers the login Keychain and [isolated credentials](#isolated-credentials), and notes where each one belongs. It asks for a passphrase of at least 12 characters twice, then for Touch ID once. It never replaces a file. If any entry cannot be read, it names the entry and saves nothing. MCP grants and `--native` entries are not included.
+
+If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--login` to back up only the login Keychain.
+
+macOS may ask for permission once per entry, mainly after you update secret, because each release has a new ad hoc signature.
+
+`restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for Touch ID and adds only the missing entries. It never changes an existing one, so you can run it again after an interruption. On a Mac without working Touch ID the passphrase is enough, but entries that need Touch ID cannot be used there. Restore lists them and asks you to type `yes` first.
+
+Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--login` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials.
+
+- **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
+- The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.
+- Only approve a Touch ID prompt that starts with "Export all" if you started the backup yourself. A program that controls your terminal could choose its own passphrase.
+- The file is AES-256-GCM encrypted. Its key comes from PBKDF2-HMAC-SHA256 with 600,000 rounds and a random salt.
+
+## Login Keychain protection
+
+Names with an entire prod or production path component require biometric approval for value access and changes. Run `secret protect app/dev/token` to require biometrics on any existing entry. This requires working biometrics even to delete the protected item through the CLI. Keep independent recovery access. Protecting a token is a separate step after creation.
+
+To restrict an existing bearer token to one trusted HTTPS GET, register the endpoint privately, then let an agent request it.
+
+```sh
+secret protect app/dev/token https://api.example.org/account
+secret broker app/dev/token
+```
+
+Only register a service authorized to receive that token. Check the URL in the biometric prompt. The broker rejects redirects, query strings, fragments and URL credentials. It accepts JSON objects or arrays up to 1 MiB. It rejects a literal token echo. A service can still return sensitive or encoded data. The CLI blocks get, copy, run, set and endpoint reconfiguration for broker entries.
+
+### Remove a rule
+
+Run `secret unprotect NAME --yes` and approve the biometric prompt to remove an explicit Touch ID rule. Users of the same account could then read the entry through the CLI without approval. The command refuses production names, broker-only entries, native entries and entries without a Touch ID rule. If biometrics are unavailable, restore access with macOS or recover the credential from the provider. Keep independent recovery access before applying any rule.
+
+### Experimental native mode
+
+Normal login Keychain operations retain CLI-level checks. Other programs with independent access to those items can bypass them. The experimental `--native` flag selects a separate Data Protection Keychain service for the entire command. It requires a signed build with a provisioned application identifier and working Keychain entitlements. The ad hoc release fails closed. It never switches to login Keychain on a native failure.
+
+In a provisioned build, use `secret --native add app/dev/token` and `secret --native run --env TOKEN=app/dev/token -- ./my-app`. Repeat the flag on every command. There is no migration or synchronization between stores. New native items require the current biometric enrollment and this unlocked device. Enrollment changes may make them inaccessible. Until upgrade and recovery tests pass, use only disposable credentials. An authorized child process can still read injected values.
+
+## Checks for scripts
+
+Use the following checks from the directory containing .secret.toml. They inspect names and metadata without fetching credential values.
+
+```sh
+secret version
+secret doctor --json
+secret list app/dev/ --json
+secret search token --json
+secret exists app/dev/token --json
+secret validate dev --json
+```
+
+Doctor checks whether the process can enumerate Keychain metadata, whether biometric authentication is available and whether global skill files are readable. It returns 1 when Keychain enumeration fails. Optional skills and biometrics are informational. A readable file does not establish that an agent loaded it.
+
+List and search return arrays of names with --json. Exists checks an exact name and is silent in text mode. Validate checks the selected profile for missing names and entries restricted to the broker. Neither command prompts for biometrics or proves a future read will succeed.
+
+| Exit code | Meaning for exists and validate |
+|---|---|
+| 0 | Entry exists or all profile references pass |
+| 1 | Invalid input, configuration error or storage failure. Read stderr |
+| 2 | Entry absent or profile has missing or broker-only entries |
+
+The --json flag goes last. Errors from invalid input or storage use stderr. Arguments following the run separator pass through to the child unchanged.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and propose a change, and how to report a security problem. The [roadmap](ROADMAP.md) shows what is planned.
 
 ## License
 

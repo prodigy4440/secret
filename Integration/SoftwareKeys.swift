@@ -55,6 +55,7 @@ enum Platform {
     guard let path = setting["FIXTURE_SERVICE"] else {
       return Installer.exists(Installer.record) ? try ServiceClient.installed(seconds: seconds) : nil
     }
+    if path == "none" { return nil }
     if path == "hang" {
       // Nothing ever answers, as with a service that is stuck.
       let silent = NSXPCListener.anonymous()
