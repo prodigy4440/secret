@@ -452,9 +452,8 @@ final class Service: @unchecked Sendable {
     case .code(let name, _):
       guard code == name else { throw Denied("\(name) is not an authenticator code") }
     case .compare: try refuseCodes()
-    case .export:
-      if let code { throw Failure("Backups cannot include authenticator codes yet, such as \(code)") }
-      if let named { throw Failure("Backups cannot include usernames yet, such as the one of \(named)") }
+    // The only request that lets setup keys leave the service. The prompt says how many.
+    case .export: break
     case .rename(_, let to):
       guard !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
     case .rotate(let name, let value):
@@ -838,7 +837,9 @@ extension ServiceRequest {
       return action()
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }
-      return "Export all \(login + entries.count) credentials (\(entries.count) isolated)"
+      let codes = entries.filter { EntryKind(rule: $0.rule) == .code }.count
+      return "Export all \(login + entries.count) credentials (\(entries.count) isolated"
+        + (codes > 0 ? ", including \(codes) authenticator setup key\(codes == 1 ? "" : "s"))" : ")")
         + (risky ? ", including production," : "") + " to \(path)"
     case .allow(let rule): return rule.approval
     case .broker: return "GET \(entries.first?.rule ?? "") using \(list) and print the reply"

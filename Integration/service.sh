@@ -218,7 +218,11 @@ check "still opens" isolated run --env V=moving/one -- /bin/sh -c 'test ${#V} = 
 check "delete" isolated delete moving/one --yes
 refuse "deleted" isolated exists moving/one
 code_checks() (cd "$work/commands" && FIXTURE_STORE="$work/commands/store.json" python3 "$OLDPWD/Integration/otp.py" "$link")
+# A backup refuses while any entry is damaged, so set the fake one aside.
+entry="$data/users/$(id -u)/entries/test.json"
+sudo mv "$entry" "$data/users/$(id -u)/test.saved"
 if code_checks; then ok "logins and codes"; else bad "logins and codes"; fi
+sudo mv "$data/users/$(id -u)/test.saved" "$entry"
 
 echo "Checking agents with the installed service"
 mkdir -p "$work/agents-run"

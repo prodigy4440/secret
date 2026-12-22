@@ -709,18 +709,6 @@ def refused_setup_keys():
     assert set(login()) == {"taken"}
 
 
-def backup_names_codes_it_cannot_hold():
-    reset()
-    put(l=("v", "", ""))
-    run("otp", "add", "a", steps=[(KEY, SEED + "\n")])
-    file = work / "codes.backup"
-    out = run("backup", str(file), ok=False)
-    assert "authenticator codes" in out and "passphrase: " not in out and not file.exists(), out
-    words = [("passphrase: ", "correct horse battery\n")] * 2
-    assert "1 isolated credential is not included" in run("backup", str(file), "--login", steps=words)
-    file.unlink()
-
-
 USER = "Username (optional, visible without Touch ID): "
 PASSWORD = "Password: "
 OPTIONAL = "Setup key for codes (optional, Return to skip): "
@@ -841,12 +829,8 @@ def usernames_are_not_lost():
     out = run("move", "site/password", "--to", "keychain", ok=False)
     assert "username" in out and "secret login edit site --username" in out and "Service prompt" not in out
     assert "username" in run("protect", "site/password", URL, ok=False)
-    file = work / "users.backup"
-    out = run("backup", str(file), ok=False)
-    assert "usernames" in out and "passphrase: " not in out and "--keychain" in out and not file.exists()
     run("rename", "site/password", "loose")
     assert "ends in /password" in run("move", "loose", "--to", "keychain", ok=False)
-    assert "ends in /password" in run("backup", str(file), ok=False)
     run("rename", "loose", "site/password")
     # Only one of two copies has the username, so only one way to finish is right.
     entries = json.loads(store.read_text())
@@ -890,13 +874,98 @@ def both_names_for_the_keychain():
         run(*args, ok=False)
 
 
+def backing_up_logins():
+    reset()
+    file = work / "logins.backup"
+    put(l=("value-l", "", ""))
+    add_login()
+    add_login("work/site", user='zoé "z"', password="pass-2", key="")
+    run("otp", "add", "alone", "--description", "no login", steps=[(KEY, SEED + "\n")])
+    out = run("backup", str(file), steps=twice)
+    assert "Export all 5 credentials (4 isolated, including 2 authenticator setup keys) to" in out, out
+    assert "It includes 2 authenticator setup keys" in out and SEED[:8] not in out and "pass-" not in out
+    assert version(file.name) == 3
+    raw = file.read_bytes()
+    assert not any(text in raw for text in (b"pass-w", b"GEZDGNBV", b"me@example"))
+    # A change while the user is looking at the prompt.
+    def rename_user():
+        run("login", "edit", "site", "--username", "other")
+        run("login", "edit", "site", "--username", "me@example.com")
+        return ""
+    out = run("backup", str(work / "during.backup"), ok=False, FIXTURE_PROMPT_SECONDS="2",
+              steps=twice + [("Service prompt: Export", rename_user)])
+    assert "changed while the approval was open" in out and not (work / "during.backup").exists(), out
+    assert "4 isolated credentials are not included" in run("backup", str(work / "k.backup"), "--keychain", steps=twice)
+    assert version("k.backup") == 1
+    # Another Mac. Half of one login is there already, as after an interruption.
+    reset()
+    run("otp", "add", "site/otp", steps=[(KEY, "JBSWY3DPEHPK3PXP\n")])
+    out = run("restore", str(file), steps=first)
+    for line in ("new     alone (isolated, code)\n", "exists  site/otp\n", "new     l\n",
+                 "new     site/password (isolated, with a username)\n"):
+        assert line in out, out
+    assert "GEZDGNBV" not in out and "pass-" not in out and "me@example.com" not in out
+    out = run("restore", str(file), "--apply", steps=first)
+    assert "Restored 4 of 4" in out, out
+    out = run("login", "list")
+    assert "site  me@example.com  (code)" in out and 'work/site  zoé "z"' in out, out
+    assert value("site/password") == "pass-w" and value("work/site/password") == "pass-2"
+    before = time.time()
+    out = run("otp", "alone")
+    assert any(code_at(moment) in out for moment in (before, time.time())), out
+    assert "no login" in run("info", "alone")
+    out = run("otp", "site/otp")
+    assert not any(code_at(moment) in out for moment in (before, time.time()))
+    out = run("restore", str(file), "--apply", steps=first)
+    assert "Nothing to restore" in out and "username" not in out, out
+    # The login Keychain cannot hold codes or usernames, with or without the service.
+    for service in (str(vault), None):
+        reset()
+        for apply in ([], ["--apply"]):
+            out = run("restore", str(file), "--keychain", *apply, steps=first, service=service)
+            assert "skipped site/otp (isolated, code)" in out and "skipped alone (isolated, code)" in out, out
+            assert "new     site/password (Touch ID, without its username)" in out, out
+            assert "2 authenticator codes need the service" in out and "add --keychain" not in out, out
+            assert ("secret service install" in out) == (service is None) and "without --keychain" in out, out
+        assert set(login()) == {"l", "site/password", "work/site/password"}
+        assert "GEZDGNBV" not in store.read_text() and "me@example.com" not in store.read_text()
+    reset()
+    out = run("restore", str(file), "--apply", steps=first, service=None)
+    assert "skipped site/password (isolated, with a username)" in out and set(login()) == {"l"}, out
+    assert "secret service install" in out and "Codes and usernames" in out, out
+    # Passwords restored without their usernames can get them back.
+    run("restore", str(file), "--apply", "--keychain", steps=first)
+    out = run("restore", str(file), "--apply", steps=first)
+    assert 'exists  site/password (username in the file: "me@example.com")' in out, out
+    assert "secret move NAME/password --to service" in out and "secret login edit NAME --username" in out, out
+    run("move", "site/password", "--to", "service", steps=YES)
+    assert "me@example.com" in run("restore", str(file), steps=first)
+    run("login", "edit", "site", "--username", "mine")
+    assert "me@example.com" not in run("restore", str(file), steps=first)
+    # With only codes, the login Keychain is no help.
+    reset()
+    run("otp", "add", "a", steps=[(KEY, SEED + "\n")])
+    only = work / "only.backup"
+    out = run("backup", str(only), steps=twice)
+    assert "It includes 1 authenticator setup key." in out and "passwords" not in out, out
+    out = run("restore", str(only), steps=first, service=None)
+    assert "secret service install" in out and "--keychain" not in out, out
+    # v0.6.0 could move a code to the login Keychain.
+    put(stray=(f"otpauth://totp/secret?secret={SEED}&algorithm=SHA1&digits=6&period=30", "", "otp"))
+    out = run("backup", str(work / "stray.backup"), steps=twice, ok=False)
+    assert "Problem with stray" in out and "secret delete" in out and SEED not in out, out
+    run("delete", "stray", "--yes")
+    assert login() == {}
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
-              backup_names_codes_it_cannot_hold, logins, adding_logins_carefully, logins_that_are_not,
-              usernames_are_not_lost, both_names_for_the_keychain):
+              logins, adding_logins_carefully, logins_that_are_not,
+              usernames_are_not_lost, both_names_for_the_keychain,
+              backing_up_logins):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:

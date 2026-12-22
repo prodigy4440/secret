@@ -5,8 +5,10 @@ import hashlib
 import hmac
 import os
 import pathlib
+import shutil
 import struct
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -43,6 +45,18 @@ assert "check  made-up  (code)" in run("login", "list")
 for option in ("--password", "--otp"):
     assert "made-up-value" not in run("login", "check", option, steps=[("Copied for", "\n")])
 assert "username" in run("move", "check/password", "--to", "keychain", ok=False)
+folder = tempfile.mkdtemp()
+phrase = ("assphrase: ", "made up passphrase\n")
+out = run("backup", folder + "/file", steps=[phrase, phrase])
+assert "including 1 authenticator setup key" in out, out
+run("login", "delete", "check", "--yes")
+assert "check  made-up" not in run("login", "list")
+run("restore", folder + "/file", "--apply", steps=[phrase])
+shutil.rmtree(folder)
+assert "check  made-up  (code)" in run("login", "list")
+before = time.time()
+out = run("otp", "check/otp")
+assert any(code_at(moment) in out for moment in (before, time.time())), out
 run("login", "rename", "check", "checked")
 assert "made-up-value" in run("get", "checked/password")
 run("login", "delete", "checked", "--yes")
