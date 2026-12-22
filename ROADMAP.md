@@ -27,7 +27,7 @@ The goal is to let local agents discover credential names and perform authorized
 ## v0.3.0 — Credential protection
 
 - [x] Add an opt-in native store with biometric access controls and no login fallback
-- [ ] Verify entitlement provisioning, upgrades and denial outside the CLI on a signed Mac build
+- [ ] Remove the experimental `--native` option in v1.0.0. It needs an Apple-issued identity, so forks could not use it
 - [x] Add an update-only rotation prompt with policy checks
 - [x] Add authenticated removal for explicit login Keychain rules and recovery guidance
 - [x] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
@@ -52,12 +52,20 @@ The goal is to let local agents discover credential names and perform authorized
 - [x] Verify `secret_act` with a disposable token against a trusted endpoint
 - [x] Test denied calls, redirects, expired grants and response leaks for read-only grants
 
-## v0.6.0 — Isolated broker
+## v0.6.0 — Isolated credential service
 
-- [ ] Move credential access under a separate OS identity with authenticated callers
-- [ ] Deny direct Keychain access from agent processes and unauthorized IPC callers
+Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works without an Apple Developer ID.
+
+- [x] Confirm the platform assumptions with permanent automated and live checks
+- [ ] Hold credentials under a separate macOS account and accept only the approved `secret` program
+- [ ] Verify a fresh Touch ID approval in the service for every use, except short MCP approvals
+- [ ] Install, update and uninstall safely, restoring the previous version if an update fails
+- [ ] Move credentials between the login Keychain and the service without losing one
 - [ ] Verify revoked and expired grants, changed workspaces and invalid client identities are denied
-- [ ] Verify temporary approvals clear on broker restart or crash and no stale session access is reused
+- [ ] Verify temporary approvals clear on service restart or crash and no stale session access is reused
+- [ ] Add emergency grant revocation for all grants or a selected agent/workspace, clearing broker-side temporary approvals
+- [ ] Verify revocation takes effect immediately and document that already-injected values cannot be recalled
+- [ ] Back up and restore isolated entries, and pass the attack checks and a security review
 
 ## v0.7.0 — CLI authenticator support
 
@@ -69,10 +77,22 @@ The goal is to let local agents discover credential names and perform authorized
 
 Optional follow-up: decode a user-selected local QR image for services that provide no manual setup key. Process it locally and treat the image as a secret.
 
+## v0.8.0 — Safer execution and credential review
+
+- [ ] Add opt-in `secret run --clean-env` with a documented minimal base environment and only explicitly mapped credential variables
+- [ ] Test that clean execution omits unrequested inherited variables and passes requested mappings
+- [ ] Add a read-only review of expired grants, explicit credential expiry dates and last-used information
+- [ ] Use provider-set or user-set expiry information; do not impose arbitrary password age expiration
+
+## v0.9.0 — File-backed credentials
+
+- [ ] Support SSH private keys and client certificates through `ssh-agent` or file descriptors without writing plaintext credential files to disk
+- [ ] Verify authorization, revocation and cleanup for file-backed credential use
+
 ## v1.0.0 — Distribution
 
 - [x] Implement macOS CI and tagged release packaging for Apple Silicon and Intel
-- [ ] Verify hosted release runs and Intel execution, add Developer ID signing and notarization
+- [ ] Verify hosted release runs and Intel execution, add build attestations once the repository is public. Developer ID signing and notarization are optional
 - [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials
 - [ ] Document troubleshooting, recovery and security boundaries. Choose a license before distribution.
 

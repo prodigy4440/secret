@@ -20,6 +20,11 @@ jobs:
       - run: ./integration.sh
         timeout-minutes: 4
       - run: ./package.sh
+      - name: Check the macOS behaviour the isolated service relies on
+        run: |
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          Integration/platform.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
+        timeout-minutes: 4
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal
