@@ -78,6 +78,15 @@ final class Service: @unchecked Sendable {
       refuse(peer)
       return .done
     case .proof(let proof): return try finish(proof, from: peer)
+    case .status:
+      // Root cannot have credentials. It asks during an update, about all users.
+      if peer.uid == 0 {
+        return .status(version: version, enrolled: false, entries: try vault.readable())
+      }
+      guard vault.isEnrolled(uid: peer.uid) else {
+        return .status(version: version, enrolled: false, entries: 0)
+      }
+      return .status(version: version, enrolled: true, entries: try vault.ids(uid: peer.uid).count)
     case .request(let request):
       _ = try vault.keys(uid: peer.uid)
       if case .list(let after) = request { return try page(after: after, uid: peer.uid) }
@@ -101,6 +110,7 @@ final class Service: @unchecked Sendable {
 
   /// Checked before anything is stored, shown or logged.
   private func checkNames(_ request: ServiceRequest) throws {
+    if case .check = request { return }
     if case .deleteDamaged(let id) = request {
       guard id.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else { throw Failure("Unknown entry") }
       return
@@ -288,6 +298,7 @@ final class Service: @unchecked Sendable {
     switch waiting.request {
     case .list, .add: throw Failure("Unexpected approval")
     case .read: return .values(values)
+    case .check: break
     case .delete, .deleteDamaged: try vault.delete(id: waiting.request.deletedID!, uid: uid)
     // Opening the old value first proves that nobody changed the entry's rule on disk.
     case .rotate(_, let value): try save(value)
@@ -345,7 +356,8 @@ final class Service: @unchecked Sendable {
   }
 
   private func record(_ request: ServiceRequest, _ result: String, uid: uid_t) throws {
-    try vault.record(request.action, request.names, result, uid: uid)
+    let names = request.names.isEmpty ? ["service"] : request.names
+    try vault.record(request.action, names, result, uid: uid)
   }
 }
 
@@ -355,7 +367,7 @@ extension ServiceRequest {
 
   func names(existing: Bool) -> [String] {
     switch self {
-    case .list: return []
+    case .list, .check: return []
     case .read(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
     case .deleteDamaged(let id): return ["damaged/\(id)"]
@@ -376,6 +388,7 @@ extension ServiceRequest {
   var action: String {
     switch self {
     case .list: return "list"
+    case .check: return "check"
     case .add: return "add"
     case .read(_, .show): return "show"
     case .read(_, .copy): return "copy"
@@ -393,6 +406,7 @@ extension ServiceRequest {
     let list = names(existing: true).joined(separator: ", ")
     switch self {
     case .list, .add: return action
+    case .check: return "check that Touch ID works with isolated credentials"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"
     case .read(_, .run(let program)): return "give \(list) to the program \"\(program)\""

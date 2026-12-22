@@ -22,12 +22,13 @@ struct Vault {
   }
   private struct Damaged: Error {}
 
-  init(root: URL) throws {
+  init(root: URL, cleaning: Bool = true) throws {
     self.root = root
     try Self.makeFolder(root)
     // An interrupted write leaves only an unused temporary file.
     let users = root.appendingPathComponent("users")
     try Self.makeFolder(users)
+    guard cleaning else { return }
     for user in try FileManager.default.contentsOfDirectory(atPath: users.path) {
       let folders = [users.appendingPathComponent(user)].flatMap {
         [$0, $0.appendingPathComponent("entries")]
@@ -125,6 +126,19 @@ struct Vault {
   private func save(_ keys: UserKeys, uid: uid_t) throws {
     try write(
       JSONEncoder().encode(keys), to: user(uid).appendingPathComponent("keys.json"), replacing: true)
+  }
+
+  /// How many key records and entries can be read, for all users.
+  func readable() throws -> Int {
+    try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("users").path)
+      .compactMap { uid_t($0) }.reduce(0) { count, uid in
+        guard (try? keys(uid: uid)) != nil else { return count }
+        return count + 1 + (try all(uid: uid).entries.count)
+      }
+  }
+
+  func isEnrolled(uid: uid_t) -> Bool {
+    Self.exists(user(uid).appendingPathComponent("keys.json"))
   }
 
   func keys(uid: uid_t) throws -> UserKeys {

@@ -116,6 +116,8 @@ struct CLI {
   }
 
   static func run(_ args: [String]) async throws {
+    // Runs without a store, because parts of it run as root or as the service account.
+    if args.first == "service" { return try ServiceCommand.run(Array(args.dropFirst())) }
     let native = args.first == "--native"
     let store = Store(native: native)
     try store.checkBackend()

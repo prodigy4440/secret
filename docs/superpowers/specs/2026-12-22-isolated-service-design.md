@@ -35,7 +35,7 @@ It must work without an Apple Developer ID, because `secret` will be open source
 
 - macOS 13+, Swift 5.9, Apple frameworks only. No kernel or system extension.
 - No password fallback for approvals, as today.
-- Installing, updating and removing the service needs an administrator password. Using it does not.
+- Installing, updating and removing the service needs an administrator password, and so does replacing the Touch ID key. Using it does not. The user must be an administrator, because `sudo` works only for them.
 
 ## Can this work without a Developer ID?
 
@@ -96,6 +96,8 @@ Any fork may still sign with its own Developer ID. Nothing in the design depends
 `~/.local/bin/secret` becomes a link to the approved program, so existing agent settings keep working. `/usr/local` is not used, because Homebrew can make it writable by the user on Intel Macs.
 
 `_secret` has no password, login shell or home folder.
+
+While macOS waits for the administrator password, another program could replace the file about to run. So `sudo` starts only macOS's own tools. They receive the program through a pipe, check it against the code hash shown to the user, and only then run it.
 
 ### Checking the caller
 
@@ -186,7 +188,7 @@ Moved credentials were readable by your account before, and old Mac backups may 
 
 ### Update
 
-A new version is not approved until an administrator runs `secret service update`. Until then the service refuses it with that instruction, and login Keychain entries keep working. The update shows the old and new versions and hashes, keeps the previous program, and restores it if the new service fails its health check. Data format changes are written beside the old data and switched only after they verify.
+A new version is not approved until an administrator runs `secret service update`. Until then the service refuses it with that instruction, and login Keychain entries keep working. The update shows the old and new versions and hashes, keeps the previous program, and restores it if the new service fails its health check or can read fewer credentials than before. Data format changes are written beside the old data and switched only after they verify.
 
 ### Uninstall
 
