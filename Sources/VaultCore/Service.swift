@@ -807,6 +807,7 @@ package final class Service: @unchecked Sendable {
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
           limits: limits, notices: notices))
+    if request == .check, vault.sealing { text = "check that approving works with isolated credentials" }
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
     if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
       text += addition
@@ -820,14 +821,17 @@ package final class Service: @unchecked Sendable {
     let keys = try vault.keys(uid: peer.uid)
     var takesPassphrase = try vault.passphrase(uid: peer.uid) != nil
     if !isFree, !leased {
-      let wait = takesPassphrase ? try passphraseWait(peer.uid) : 0
       if keys.signing.isEmpty {
         guard takesPassphrase else {
           throw Failure("There is no way to approve this yet. Run secret service enroll")
         }
+        // The try that is being checked right now may be the right one.
+        let wait = deriving.contains(peer.uid) ? 0 : try passphraseWait(peer.uid)
         guard wait == 0 else { throw Self.tooMany(wait) }
+      } else {
+        // A problem with the count must not stop Touch ID.
+        takesPassphrase = takesPassphrase && (try? passphraseWait(peer.uid)) == 0
       }
-      takesPassphrase = takesPassphrase && wait == 0
     }
     var generator = SystemRandomNumberGenerator()
     let challenge = Challenge(

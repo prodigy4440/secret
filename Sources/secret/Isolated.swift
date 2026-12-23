@@ -79,6 +79,7 @@ final class Places {
     return try client.perform(
       request,
       prove: { challenge, message in
+        if challenge.note != nil { call.askAgain() }
         let proof = try whileAllowed(call, { Self.isWaiting(client) }) {
           try EnclaveKeys.prove(
             challenge, request: message, uid: getuid(),

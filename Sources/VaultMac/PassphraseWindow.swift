@@ -87,6 +87,9 @@ final class PassphraseInput: NSObject, NSApplicationDelegate {
     shown?.font = .systemFont(ofSize: NSFont.systemFontSize)
     shown?.string = shownText
     scroll.drawsBackground = false
+    // Always visible, so that nobody misses the rest of a long prompt.
+    scroll.scrollerStyle = .legacy
+    scroll.autohidesScrollers = true
     // Long prompts can be scrolled, so nothing is ever cut off.
     let height: CGFloat = shownText.utf8.count < 300 ? 90 : 240
     view.addArrangedSubview(scroll)
@@ -94,6 +97,9 @@ final class PassphraseInput: NSObject, NSApplicationDelegate {
     if isNew {
       let button = NSButton(title: "Suggest one", target: self, action: #selector(suggest))
       button.refusesFirstResponder = true
+      // Other programs with access to the screen's contents must not read it there. VoiceOver cannot
+      // either, so its users choose their own.
+      suggestion.setAccessibilityElement(false)
       suggestion.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
       view.addArrangedSubview(button)
       view.addArrangedSubview(suggestion)
@@ -108,7 +114,7 @@ final class PassphraseInput: NSObject, NSApplicationDelegate {
     alert.addButton(withTitle: isNew ? "Use This Passphrase" : "Approve")
     alert.addButton(withTitle: "Cancel")
     alert.layout()
-    // Not in screenshots or shared screens.
+    // Asks macOS to leave it out of screenshots and shared screens. Newer versions may not always.
     alert.window.sharingType = .none
     alert.window.initialFirstResponder = fields[0]
     alert.window.makeFirstResponder(fields[0])

@@ -339,6 +339,53 @@ final class PassphraseServiceTests: ServiceTestCase {
     assertDenied(try send(.proof(Proof(id: id, passphrase: bytes(right), keys: []))))
   }
 
+  func testAPassphraseCountsEvenIfTheCountCannotBeReset() throws {
+    try usePassphrase()
+    let files = FailingFiles(Disk.system)
+    try restart(files)
+    let request = read("app/key")
+    let before = try challenge(request)
+    guard case .proposed(let code) = try send(.request(.propose(.passphrase(bytes("another made-up one")))))
+    else { return XCTFail("Not proposed") }
+    files.left = 1
+    XCTAssertEqual(try send(.confirm(uid: alice.uid, code: code), from: admin), .done)
+    files.left = nil
+    assertDenied(try send(.proof(proof(before, request))))
+    XCTAssertEqual(try type("another made-up one"), .values(["value-one"]))
+  }
+
+  func testAnUnreadableCountDoesNotStopTouchID() throws {
+    try usePassphrase()
+    let files = FailingFiles(Disk.system)
+    try restart(files)
+    files.unreadable = ["tries"]
+    XCTAssertFalse(try takes())
+    files.unreadable = []
+    XCTAssertTrue(try takes())
+    XCTAssertEqual(try change(.removeSigning), .done)
+    try restart(files)
+    files.unreadable = ["tries"]
+    assertFailed(try send(.request(read("app/key"))))
+  }
+
+  func testAnotherRequestDuringTheThirdTry() throws {
+    try usePassphrase()
+    try wrong(2)
+    XCTAssertEqual(try change(.removeSigning), .done)
+    let second = Peer(uid: 501, connection: UUID())
+    service.checking = { [self] in
+      guard case .challenge? = try? send(.request(read("app/key")), from: second) else {
+        return XCTFail("Told to wait")
+      }
+    }
+    XCTAssertEqual(try type(right), .values(["value-one"]))
+  }
+
+  func testTheOldFilesNeedAKey() throws {
+    let plain = try Vault(root: root, files: Disk.system, cleaning: false).plain
+    XCTAssertThrowsError(try plain.replaceSigning(Data(), handle: Data(), uid: alice.uid))
+  }
+
   func testAgentsAndSessionsWorkWithIt() throws {
     try usePassphrase()
     let asked = try challenge(.check)
@@ -349,10 +396,12 @@ final class PassphraseServiceTests: ServiceTestCase {
     try usePassphrase()
     try wrong(1)
     XCTAssertEqual(try type(right), .values(["value-one"]))
-    for file in try files() {
-      let data = try Disk.read(file)
-      XCTAssertNil(data.range(of: bytes(right)), file.path)
-      XCTAssertNil(data.range(of: bytes(Data(right.utf8).base64EncodedString())), file.path)
+    // The encrypted parts would hide it, so look at their content.
+    let settings = try Record.encode(XCTUnwrap(vault.sealed(alice.uid)).settings())
+    let contents = try files().map { ($0.path, try Disk.read($0)) } + [("settings", settings)]
+    for (path, data) in contents {
+      XCTAssertNil(data.range(of: bytes(right)), path)
+      XCTAssertNil(data.range(of: bytes(Data(right.utf8).base64EncodedString())), path)
     }
     XCTAssertFalse(try history().contains("made-up"))
   }

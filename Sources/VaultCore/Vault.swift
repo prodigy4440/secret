@@ -463,8 +463,8 @@ package struct Vault: Sendable {
   func replacePassphrase(_ new: SavedPassphrase, uid: UserID) throws {
     guard let vault = try open(uid) else { throw Failure("Only an encrypted vault can use a passphrase") }
     try change(vault) { $0.passphrase = new }
-    // The old count belongs to the old passphrase.
-    try vault.save(wrongTries: 0)
+    // The old count belongs to the old passphrase. The new one counts already, whatever happens here.
+    try? vault.save(wrongTries: 0)
   }
 
   /// Nothing could be approved any more without one of them.

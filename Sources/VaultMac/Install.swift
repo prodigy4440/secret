@@ -379,6 +379,8 @@ package enum Installer {
     umask(0o077)
     let keys = try JSONDecoder().decode(
       UserKeys.self, from: FileHandle.standardInput.readToEnd() ?? Data())
+    // The files of v0.7.0 know no other way to approve.
+    guard Platform.sealing || !keys.signing.isEmpty else { throw Failure("Touch ID is not available") }
     // The service may be writing right now, so leave its temporary files alone.
     let vault = try Vault(root: URL(fileURLWithPath: data), cleaning: false)
     guard try !vault.isSealed(uid: uid) else { throw Failure("Run secret service enroll again") }

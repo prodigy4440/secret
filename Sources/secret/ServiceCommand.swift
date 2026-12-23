@@ -25,7 +25,7 @@ enum ServiceCommand {
       print("Everything is as before. The service can change credentials again.")
     case ["check"]:
       try approve()
-      print("Approvals work with isolated credentials.")
+      print("\(Platform.sealing ? "Approving" : "Touch ID") works with isolated credentials.")
     case ["uninstall"]: try uninstall()
     // Started by launchd, or by the commands above.
     case ["run"]: try serve()
@@ -94,14 +94,15 @@ enum ServiceCommand {
       Continue only if you trust this program. Your existing credentials are not changed.
       """)
     try ask("yes", "Type yes to continue: ")
-    let keys = try EnclaveKeys.create()
+    let hasTouchID = Platform.hasTouchID || !Platform.sealing
+    let keys = try EnclaveKeys.create(touchID: hasTouchID)
     let admin = try administrator("install", program: program, hashes: hashes)
     try send(keys, to: admin)
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      if !Platform.hasTouchID { try addPassphrase() }
-      print("Approve this to finish.")
+      if !hasTouchID { try addPassphrase() }
+      print(Platform.sealing ? "Approve this to finish." : "Approve Touch ID to finish.")
       try approve()
     } catch {
       try? admin.input.close()
@@ -223,12 +224,13 @@ enum ServiceCommand {
     try Platform.check()
     guard Platform.sealing else {
       print("This creates a new Touch ID key. Your isolated credentials stay readable.")
-      try sendKeys()
+      try sendKeys(EnclaveKeys.create())
       return try checkApproval()
     }
     guard enrolled else {
-      try sendKeys()
-      if chosen == .passphrase || !Platform.hasTouchID { try addPassphrase() }
+      let hasTouchID = Platform.hasTouchID
+      try sendKeys(EnclaveKeys.create(touchID: hasTouchID))
+      if chosen == .passphrase || !hasTouchID { try addPassphrase() }
       return try checkApproval()
     }
     let reply = try client.send(.request(.ways))
@@ -250,14 +252,16 @@ enum ServiceCommand {
   }
 
   private static func checkApproval() throws {
-    print("Approve this to check it.")
+    print(Platform.sealing ? "Approve this to check it." : "Approve Touch ID to check it.")
     try approve()
-    print("Isolated credentials are ready.")
+    print(
+      Platform.sealing
+        ? "Isolated credentials are ready." : "Touch ID is ready for isolated credentials.")
   }
 
-  private static func sendKeys() throws {
+  private static func sendKeys(_ keys: UserKeys) throws {
     let admin = try administrator("enroll")
-    try send(EnclaveKeys.create(), to: admin)
+    try send(keys, to: admin)
     guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
   }
 
