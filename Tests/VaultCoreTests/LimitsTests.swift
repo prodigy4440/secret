@@ -48,6 +48,7 @@ final class ProgramTextTests: XCTestCase {
     let hash = "cdhash H\"11\""
     for name in [
       "sh", "zsh", "python3", "python3.12", "Python", "node", "ruby", "perl5.34", "env", "xargs", "make",
+      "arch", "su", "login", "launchctl", "open", "at", "vi", "vim", "tar",
     ] {
       XCTAssertTrue(Program(path: "/a/" + name, identity: hash).runsOthers, name)
     }

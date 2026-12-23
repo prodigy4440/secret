@@ -1100,6 +1100,7 @@ def allowed_programs():
     start_with("/bin/sh", "-c", ":", ok=False)
     out = run("edit", "app/a", "--program", "/bin/sh")
     assert "Service prompt: let app/a also be used by the program /bin/sh and its updates" in out, out
+    assert f"besides {tool.resolve()}" in out, out
     assert "can run any other program or script" in out.split("only secret run with")[1], out
     assert "<made-up-a>" in start_with("/bin/sh", "-c", 'echo "<$V>"')
 
@@ -1127,6 +1128,10 @@ def allowed_programs():
     build("three")
     out = process.communicate(timeout=20)[0]
     assert process.returncode != 0 and "changed after it was checked" in out and "<" not in out, out
+
+    # A backup would lose the limit.
+    out = run("backup", "limited.backup", ok=False)
+    assert "app/a is limited to certain programs" in out and not (work / "limited.backup").exists(), out
 
     # Without the limit, everything works as before.
     run("edit", "app/a", "--program", "any", ok=False, **denied)

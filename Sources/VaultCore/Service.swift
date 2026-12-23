@@ -574,7 +574,9 @@ package final class Service: @unchecked Sendable {
       return .done
     case .exportValue(let name, let key):
       let entry = try allowed(request, uid: peer.uid) {
-        try unchanged(name, in: exported(peer), uid: peer.uid)
+        let entry = try unchanged(name, in: exported(peer), uid: peer.uid)
+        try checkBackup([entry])
+        return entry
       }
       return try logged(request, uid: peer.uid) {
         let value = try entry.open(with: key)
@@ -708,6 +710,14 @@ package final class Service: @unchecked Sendable {
   private func check(_ limits: Limits) throws {
     guard limits.programs == nil else { throw Failure("Unsupported message") }
     try limits.check()
+  }
+
+  /// A backup has no place for the programs, so restoring it would allow every program.
+  private func checkBackup(_ entries: [Vault.Entry]) throws {
+    guard let name = entries.first(where: { $0.limits.programs != nil })?.details.name else { return }
+    throw Denied(
+      "\(name) is limited to certain programs, which a backup cannot keep yet. To include it, first run "
+        + "secret edit \(name) --program any")
   }
 
   private func check(_ limits: Limits, for entry: Vault.Entry) throws {
@@ -954,7 +964,7 @@ package final class Service: @unchecked Sendable {
       try checkPrograms(entries)
     case .compare: try refuseCodes()
     // The only request that lets setup keys leave the service. The prompt says how many.
-    case .export: break
+    case .export: try checkBackup(entries)
     case .rename(_, let to):
       guard try !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
     case .rotate(let name, let value):
@@ -1230,13 +1240,15 @@ package final class Service: @unchecked Sendable {
       details.revision = UUID()
       details.followRule()
       let old = waiting.entries[index]
-      var limits = limits
-      // What always asked must not start to do less because it has another name. Damaged settings stay
-      // damaged, because only the user can say again which programs may use it.
-      if limits == nil, old.isComplete, production(old.details.name) || production(details.name) {
-        limits = Limits(mode: .ask, programs: old.limits.programs)
+      if try vault.isSealed(uid: uid) {
+        if let limits {
+          details.limits = limits
+        } else if production(old.details.name) || production(details.name) {
+          // What always asked must not start to do less because it has another name. The stricter mode
+          // counts, so the note can stay as it is, and both lists of programs too.
+          details.limits = Limits(mode: .ask, programs: old.details.programs)
+        }
       }
-      if let limits, try vault.isSealed(uid: uid) { details.limits = limits }
       try check(
         details.name, value: value, description: details.description, rule: details.rule,
         username: details.username)
@@ -1333,7 +1345,8 @@ package final class Service: @unchecked Sendable {
     if waiting.request.keepsSettings, !lost.isEmpty {
       return .warning(
         "The settings of \(lost.joined(separator: ", ")) were damaged, and still are. It asks every time "
-          + "until you choose again, with secret edit NAME --program PATH, or --program any", .done)
+          + "until you choose again, with secret edit NAME --program PATH, or --mode ask, which "
+          + "drops any limit to certain programs", .done)
     }
     return .done
   }
@@ -1536,8 +1549,8 @@ extension ServiceRequest {
 
   var dependsOnLimits: Bool {
     switch self {
-    // After a move, every program can use it.
-    case .limit, .allowProgram, .read(_, .move): return true
+    // After a move or a restored backup, every program can use it.
+    case .limit, .allowProgram, .read(_, .move), .export: return true
     default: return use?.followsMode == true
     }
   }
@@ -1576,7 +1589,7 @@ extension ServiceRequest {
   /// Addresses and folders can be long. Those prompts put the most important part first.
   var maximumPrompt: Int {
     switch self {
-    case .allow, .allowProgram, .broker, .use, .export: return 4096
+    case .limit, .allow, .allowProgram, .broker, .use, .export: return 4096
     default: return 200
     }
   }
@@ -1678,9 +1691,13 @@ extension ServiceRequest {
         new.text == old ? "let \(list) \(old) every time" : "change \(list) from \(old) to \(new.text)"
       // Nobody knows whether there was a stricter list.
       if isIncomplete, entries.allSatisfy({ EntryKind(rule: $0.rule) == .password }) {
-        let count = limits.first?.programs?.count
-        text +=
-          ", and let " + (count.map { "\($0) program\($0 == 1 ? "" : "s")" } ?? "every program") + " use it"
+        if let programs = limits.first?.programs {
+          text += ", and let it be used by " + Self.paths(programs, besides: text)
+          text += ". If it was limited to fewer programs, that limit is dropped"
+        } else {
+          text +=
+            ", and let every program use it. If it was limited to certain programs, that limit is dropped"
+        }
       }
       return text
     case .allowProgram(_, let program):

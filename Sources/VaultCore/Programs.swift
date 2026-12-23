@@ -7,12 +7,13 @@ import Foundation
 extension Program {
   package static let maximum = 20
   private static let runners: Set = [
-    "ash", "awk", "bash", "bun", "bunx", "caffeinate", "cargo", "csh", "dash", "deno", "dotnet", "elixir",
-    "env", "erl", "expect", "find", "fish", "gawk", "gdb", "ghci", "gmake", "go", "groovy", "guile",
-    "irb", "java", "jruby", "jshell", "julia", "ksh", "lldb", "lua", "luajit", "make", "mawk", "nawk", "nice",
-    "ninja", "node", "nodejs", "nohup", "npm", "npx", "nu", "osascript", "parallel", "perl", "php", "pnpm",
-    "pwsh", "pypy", "python", "r", "rscript", "ruby", "screen", "script", "sh", "ssh", "sudo", "swift",
-    "tclsh", "tcsh", "time", "timeout", "tmux", "ts-node", "tsx", "uv", "uvx", "watch", "wish", "xargs",
+    "arch", "ash", "at", "awk", "bash", "bun", "bunx", "caffeinate", "cargo", "csh", "dash", "deno",
+    "dotnet", "elixir", "env", "erl", "expect", "find", "fish", "gawk", "gdb", "ghci", "gmake", "go",
+    "groovy", "guile", "irb", "java", "jruby", "jshell", "julia", "ksh", "launchctl", "lldb", "login",
+    "lua", "luajit", "make", "mawk", "nawk", "nice", "ninja", "node", "nodejs", "nohup", "npm", "npx",
+    "nu", "open", "osascript", "parallel", "perl", "php", "pnpm", "pwsh", "pypy", "python", "r",
+    "rscript", "ruby", "screen", "script", "sh", "ssh", "su", "sudo", "swift", "tar", "tclsh", "tcsh",
+    "time", "timeout", "tmux", "ts-node", "tsx", "uv", "uvx", "vi", "vim", "watch", "wish", "xargs",
     "xcrun", "yarn", "zsh",
   ]
 
@@ -113,9 +114,24 @@ extension ServiceRequest {
       old?.isEmpty != false
       ? "be used only by the program"
       : isUpdate ? "be used by the changed program" : "also be used by the program"
-    return "let \(name) \(what) \(program.path)"
+    let text =
+      "let \(name) \(what) \(program.path)"
       + (program.survivesUpdates ? " and its updates" : ", exactly as it is now")
       + (program.runsOthers ? ", which can run any other program or script" : "")
+    // Limiting a credential needs no approval, so the user may never have seen these.
+    let others = (old ?? []).filter { $0.path != program.path }
+    return text + (others.isEmpty ? "" : ", besides " + paths(others, besides: text))
+  }
+
+  /// As many as fit in the prompt with the other text.
+  static func paths(_ programs: [Program], besides text: String) -> String {
+    var room = 4096 - text.utf8.count - 200
+    let shown = programs.prefix { program in
+      room -= program.path.utf8.count + 2
+      return room >= 0
+    }
+    let more = programs.count - shown.count
+    return shown.map(\.path).joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
   }
 }
 

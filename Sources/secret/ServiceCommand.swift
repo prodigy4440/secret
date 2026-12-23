@@ -320,7 +320,7 @@ enum ServiceCommand {
 
         With v0.7.0:
           every credential asks for approval each time
-          allowed programs no longer apply
+          allowed programs no longer apply, and may stay lost after you return to this version
           expiry dates and last use are not included
           all agent access ends
         Until you go back or cancel, nothing in the vault can be changed.

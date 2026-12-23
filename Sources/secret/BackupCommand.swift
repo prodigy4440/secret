@@ -74,6 +74,12 @@ extension Places {
       throw Failure("Nothing was backed up. \(problem(entry))")
     }
     for entry in damaged { note("Not in this backup: \(problem(entry))") }
+    if let limited = found.first(where: { $0.programs != nil }) {
+      throw Failure(
+        "Nothing was backed up. \(limited.name) is limited to certain programs, which a backup cannot keep "
+          + "yet. To include it, first run secret edit \(limited.name) --program any. "
+          + "Add --keychain to back up only the login Keychain")
+    }
     if let both = found.first(where: { login.contains($0.name) }) {
       throw Failure(
         "Nothing was backed up. \(both.name) is in both places after an unfinished move. "

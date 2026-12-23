@@ -80,7 +80,7 @@ extension Places {
     guard let since = entry.since else {
       print(
         "Mode ask, because its settings are damaged. Its limits and programs are unknown. Choose again, with")
-      print("secret edit \(entry.name) --program PATH, or --program any")
+      print("secret edit \(entry.name) " + Vault.repair(entry.kind))
       return
     }
     print("Mode", Limits(mode: mode, minutes: entry.minutes).text)

@@ -355,13 +355,20 @@ package struct Vault: Sendable {
     try modern(uid).save(note, id: id)
   }
 
+  /// Options of `secret edit` for damaged settings. Only passwords can be limited to programs.
+  package static func repair(_ kind: EntryKind) -> String {
+    kind == .password
+      ? "--program PATH, or --mode ask, which drops any limit to certain programs" : "--mode ask"
+  }
+
   @discardableResult
   private func useNote(_ name: String, uid: UserID, _ use: (Note) -> Void) throws -> String {
     let vault = try modern(uid)
     let found = try vault.credential(name)
     guard let note = found.note else {
       throw Failure(
-        "The settings of \(name) are damaged. Choose again, with secret edit \(name) --mode ask")
+        "The settings of \(name) are damaged. Choose again, with secret edit \(name) "
+          + Self.repair(EntryKind(rule: found.details.rule)))
     }
     use(note)
     return found.id

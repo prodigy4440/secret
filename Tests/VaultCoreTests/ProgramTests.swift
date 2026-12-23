@@ -123,12 +123,13 @@ final class ProgramTests: ServiceTestCase {
     XCTAssertEqual(try programs(), [make])
 
     XCTAssertEqual(
-      try question(allow(tool)), "let app/key also be used by the program /opt/bin/tool, exactly as it is now"
-    )
+      try question(allow(tool)),
+      "let app/key also be used by the program /opt/bin/tool, exactly as it is now, "
+        + "besides /opt/bin/make")
     XCTAssertEqual(
       try question(allow(shell)),
-      "let app/key also be used by the program /bin/sh and its updates, which can run any other program or script"
-    )
+      "let app/key also be used by the program /bin/sh and its updates, which can run any other program or script, "
+        + "besides /opt/bin/make")
     XCTAssertEqual(try programs(), [make])
     XCTAssertEqual(try approve(allow(tool)), .done)
     XCTAssertEqual(try programs(), [make, tool])
@@ -218,10 +219,13 @@ final class ProgramTests: ServiceTestCase {
   func testOnlyPasswordsHavePrograms() throws {
     try add("github/token", "tok_123456", rule: "https://a.example/me")
     let code = ServiceRequest.add(
-      name: "app/code", value: "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", description: "",
+      name: "app/code",
+      value:
+        "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
+      description: "",
       rule: "otp")
-    _ = try send(.request(code))
-    for name in ["github/token", "app/code"] where try names().contains(name) {
+    XCTAssertEqual(try send(.request(code)), .done)
+    for name in ["github/token", "app/code"] {
       assertDenied(try send(.request(allow(make, for: name))), "no program")
     }
   }
@@ -234,6 +238,78 @@ final class ProgramTests: ServiceTestCase {
     XCTAssertEqual(try programs(long)?.count, 20)
     XCTAssertFalse(try question(allow(nil, for: long)).isEmpty)
     assertDenied(try send(.request(read(long))))
+  }
+
+  /// Anybody can limit a credential to a program without an approval, so the next one has to show it.
+  func testAddingAProgramNamesTheOthers() throws {
+    try add("app/key")
+    let evil = Program(path: "/tmp/evil/git", identity: "e")
+    try setPrograms([evil, tool])
+    XCTAssertEqual(
+      try question(allow(make)),
+      "let app/key also be used by the program /opt/bin/make and its updates, "
+        + "which can run any other program or script, besides /tmp/evil/git, /opt/bin/tool")
+    XCTAssertEqual(
+      try question(allow(Program(path: tool.path, identity: "new"))),
+      "let app/key be used by the changed program /opt/bin/tool and its updates, besides /tmp/evil/git")
+
+    let long = String(repeating: "n", count: 80)
+    try add(long)
+    let path = "/" + String(repeating: "p", count: 1000)
+    try setPrograms((0..<19).map { Program(path: path + "\($0)", identity: "p\($0)") }, of: long)
+    let text = try question(
+      allow(Program(path: "/" + String(repeating: "q", count: 1023), identity: "q"), for: long))
+    XCTAssertLessThanOrEqual(text.utf8.count, 4096)
+    XCTAssertTrue(text.hasSuffix("p1 and 17 more"), String(text.suffix(40)))
+  }
+
+  func testLongListsArriveInSeveralPages() throws {
+    // Quotes take twice the space.
+    let identity = String(repeating: "\"", count: 2000)
+    let expected = (0..<8).map { "app/key\($0)" }
+    for name in expected {
+      try add(name)
+      try setPrograms(
+        (0..<20).map {
+          Program(path: "/" + String(repeating: "p", count: 1000), identity: identity + "\($0)")
+        },
+        of: name)
+    }
+    var found: [String] = []
+    var pages = 0
+    while true {
+      let reply = try send(.request(.list(after: found.last ?? "")))
+      guard case .entries(let page, _, let more) = reply else { return XCTFail("Page \(pages)") }
+      XCTAssertLessThan(try Wire.encode(reply).count, Wire.limit)
+      XCTAssertTrue(page.allSatisfy { $0.programs?.count == 20 })
+      found += page.map(\.name)
+      pages += 1
+      if !more { break }
+    }
+    XCTAssertEqual(found, expected)
+    XCTAssertGreaterThan(pages, 1)
+  }
+
+  /// A backup has no place for the list yet.
+  func testALimitedCredentialIsNotBackedUp() throws {
+    try add("a")
+    try add("app/key")
+    let export = ServiceRequest.export(login: 0, production: false, path: "/b")
+    let asked = try challenge(export)
+    let other = Peer(uid: alice.uid, connection: UUID())
+    XCTAssertEqual(try send(.request(allow(make)), from: other), .done)
+    assertDenied(try send(.proof(proof(asked, export))), "changed")
+    assertDenied(try send(.request(export)), "app/key")
+    XCTAssertEqual(try approve(allow(nil)), .done)
+    XCTAssertEqual(try approve(export), .done)
+    // Also between the approval and the value.
+    XCTAssertEqual(try send(.request(allow(make)), from: other), .done)
+    assertDenied(try send(.request(.exportValue(name: "app/key", key: Data(count: 32)))), "app/key")
+
+    XCTAssertEqual(try approve(allow(nil)), .done)
+    try Disk.remove(note("a"))
+    try restart()
+    XCTAssertTrue(try question(export).hasPrefix(unknown + "Export all 2"))
   }
 
   private func setPrograms(_ programs: [Program], of name: String = "app/key") throws {
@@ -331,9 +407,70 @@ final class ProgramTests: ServiceTestCase {
     try restart()
     let request = ServiceRequest.limit(name: "app/key", to: .strictest)
     XCTAssertEqual(
-      try question(request), unknown + "let app/key ask every time, and let every program use it")
+      try question(request),
+      unknown + "let app/key ask every time, and let every program use it. "
+        + "If it was limited to certain programs, that limit is dropped")
     XCTAssertEqual(try approve(request), .done)
     XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+  }
+
+  func testRepairingWithAModeNamesTheProgramsSavedWithTheValue() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    XCTAssertEqual(try approve(allow(tool)), .done)
+    try Disk.remove(note("app/key"))
+    try restart()
+    let request = ServiceRequest.limit(name: "app/key", to: .strictest)
+    XCTAssertEqual(
+      try question(request),
+      unknown + "let app/key ask every time, and let it be used by /opt/bin/make, /opt/bin/tool. "
+        + "If it was limited to fewer programs, that limit is dropped")
+    XCTAssertEqual(try approve(request), .done)
+    XCTAssertEqual(try programs(), [make, tool])
+  }
+
+  func testTheAdviceForDamagedSettingsKeepsALimitFirst() throws {
+    try add("app/key")
+    try Disk.remove(note("app/key"))
+    try restart()
+    assertFailed(
+      try send(.request(.expire(name: "app/key", date: "2030-01-01"))),
+      "--program PATH, or --mode ask, which drops any limit to certain programs")
+  }
+
+  /// A production name must not turn that into a list that cannot be saved.
+  func testACrashBetweenValueAndNoteLeavesAProductionCredentialUsable() throws {
+    struct Crash: Error {}
+    let new = Program(path: tool.path, identity: "cdhash H\"22\"")
+    var empty = 0
+    for crash in 1...4 {
+      let name = "app/prod/key\(crash)"
+      try add(name)
+      XCTAssertEqual(try send(.request(allow(tool, for: name))), .done)
+      let request = allow(new, for: name)
+      var left = Int.max
+      vault.reached = { _ in
+        left -= 1
+        if left == 0 { throw Crash() }
+      }
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
+      let asked = try challenge(request)
+      left = crash
+      _ = try send(.proof(proof(asked, request)))
+      try restart()
+      let list = try programs(name)
+      if list == [] { empty += 1 }
+      XCTAssertEqual(try approve(.rotate(name: name, value: "two")), .done)
+      XCTAssertEqual(try approve(.describe(name: name, text: "other")), .done)
+      XCTAssertEqual(try programs(name), list)
+      let plain = "app/plain\(crash)"
+      XCTAssertEqual(try approve(.rename(name: name, to: plain)), .done)
+      XCTAssertEqual(try programs(plain), list)
+      if list == [] { assertDenied(try send(.request(run(new, plain))), "no program") }
+      if list != [new] { XCTAssertEqual(try approve(allow(new, for: plain)), .done) }
+      XCTAssertEqual(try approve(run(new, plain)), .values(["two"]))
+    }
+    XCTAssertGreaterThan(empty, 0)
   }
 
   func testListsWithoutACommonProgramAllowNone() throws {
