@@ -4,6 +4,7 @@ real Keychain or an installed service."""
 import base64
 import os
 import pathlib
+import secrets
 import shutil
 import sys
 
@@ -18,9 +19,10 @@ os.chdir(work)
 store, vault, copy, logs = work / "store.json", work / "service", work / "copy.backup", work / "audit"
 store.write_text("{}")
 
-VALUE, CHANGED, PASSWORD, FILE = ("made-up-value-kq7", "made-up-value-zt4", "made-up-value-wm9", "made-up-value-hd2")
-KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
-PASSPHRASE, WRONG = "a made-up passphrase nv3", "a wrong passphrase bx8"
+# Different each time, because the arguments of every program on this Mac are searched too.
+VALUE, CHANGED, PASSWORD, FILE = (f"made-up-value-{secrets.token_hex(6)}" for _ in range(4))
+KEY = base64.b32encode(secrets.token_bytes(20)).decode()
+PASSPHRASE, WRONG = (f"a made-up passphrase {secrets.token_hex(6)}" for _ in range(2))
 HIDDEN = [VALUE, CHANGED, PASSWORD, FILE, KEY, PASSPHRASE, WRONG]
 # Anyone may ask `secret` for these, but they are not readable on disk.
 NAMES = ["findme/first", "findme/renamed", "findme/site", "findme/ENV", "findme-description", "findme-username"]
@@ -85,7 +87,8 @@ run("restore", str(copy), steps=[("assphrase: ", WRONG + "\n")], ok=False)
 run("restore", str(copy), steps=[("assphrase: ", PASSPHRASE + "\n")])
 
 for args, output in said:
-    assert not found(output.encode(), HIDDEN), (args, found(output.encode(), HIDDEN))
+    lines = [line for line in output.splitlines() if found(line.encode(), HIDDEN)]
+    assert not lines, (args, lines)
 search(vault, HIDDEN + NAMES)
 search(copy, HIDDEN + NAMES)
 search(store, HIDDEN + NAMES)
