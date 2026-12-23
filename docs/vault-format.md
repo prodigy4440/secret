@@ -1,0 +1,175 @@
+# Vault format
+
+How `secret` stores credentials from v0.8.0 on, for reviewers and for versions on other systems. The
+reasons are in the [design](superpowers/specs/2026-12-23-vault-design.md).
+[vault-vectors.json](vault-vectors.json) holds a small vault with made-up keys and values that every
+version must be able to read.
+
+## Files
+
+```
+vault/
+  key, key.copy     the same file twice
+  settings
+  records/ID        a credential, a grant or a change with an unknown result
+  notes/ID          the note of the credential with the same ID
+  history/NUMBER    history, in parts numbered from 1 with no zeros in front
+  history/last      where the history begins and ends
+```
+
+- An `ID` is 16 random bytes as 32 lowercase hexadecimal digits.
+- Files called `.tmp-…` are what an interrupted write left. They mean nothing and can be deleted.
+- A file is written under a temporary name, put safely on disk and then renamed. Only history parts
+  are added to in place.
+- No file other than a history part may be larger than 1,048,576 bytes.
+
+## A file
+
+A file is one readable line, a newline (byte 10), and a box.
+
+The line is a JSON object without spaces, with its fields in alphabetical order. It has at most 4,095
+bytes before the newline.
+
+| Field | Meaning |
+|---|---|
+| `format` | `secret-vault` |
+| `id` | The ID in the file name. 32 zeros for `settings` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
+| `minimum` | The lowest version of this format that a reader must know. Now 1 |
+| `type` | `key`, `settings`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `version` | The version of this format that wrote the file. Now 1 |
+
+Only the key file has more fields. They are described below.
+
+A **box** is AES-256-GCM: a random nonce of 12 bytes, the encrypted content, and the tag of 16 bytes.
+The additional authenticated data is the readable line **including its newline**. A reader must check
+that `type` and `id` are the ones it expects for that file name, and use the bytes of the line as they
+are in the file.
+
+## Keys
+
+All public keys are P-256 in the X9.63 form without compression, 65 bytes.
+
+To encrypt for the user's public key `U`, a new key pair `(e, E)` is made and used once:
+
+```
+shared = ECDH(e, U)                      the x coordinate, 32 bytes
+key    = HKDF-SHA256(input: shared, salt: E ‖ U, info: LABEL, length: 32)
+```
+
+The user's chip computes the same with its private key and `E`. `E` is called `lock` in the files.
+
+| Label | For |
+|---|---|
+| `local.secret.entry.v1` | The value of one credential |
+| `local.secret.index.v1` | The index key |
+
+**The index key** is 32 random bytes. It is the AES key of every box except those of the key file and
+of values.
+
+**The key file** has three more fields in its line, all in Base64: `handle`, what the chip needs to find
+the private key, `lock`, which is `E`, and `public`, which is `U`. Its box holds the index key,
+encrypted with the key derived with the index label.
+
+If one copy is damaged, the other is used, and the damaged one is replaced after the vault has been
+opened. A copy with another `id` or a higher `minimum` is never replaced.
+
+## Contents
+
+The content of the other boxes is JSON in UTF-8. Fields that have no value are left out. Times are whole
+milliseconds since 1970, and `Data` is Base64.
+
+### `credential`
+
+| Field | Meaning |
+|---|---|
+| `version` | 1 |
+| `details` | Data: JSON, described below |
+| `lock` | Data: `E` for this value |
+| `box` | Data: the value in UTF-8 in a box, with the entry label. The authenticated data is the exact bytes of `details` |
+
+This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
+
+| Field | Meaning |
+|---|---|
+| `uid` | The user's number |
+| `name`, `description`, `rule` | As in earlier versions |
+| `username` | Only for a password |
+| `created`, `modified` | Times |
+| `revision` | A UUID that is new after every change |
+| `kind` | New: `password`, `broker`, `code` or `decoy`. If it is missing, `rule` decides. Reserved: `ssh-key`, `certificate`, `recovery-codes` |
+| `mode` | New: `ask`, `session` or `open`. If it is missing, `ask` |
+| `minutes` | New: 5 to 480. Only with `session`, and required there |
+| `programs` | New: 1 to 20 objects with `path` and `identity`. If it is missing, every program |
+
+`kind` must agree with `rule`: a rule that is empty or `touch` is a `password` or a `decoy`, `otp` is a
+`code`, and any other is a `broker`.
+
+### `note`
+
+| Field | Meaning |
+|---|---|
+| `name` | A copy of the name, for when the credential is damaged |
+| `mode`, `minutes`, `programs` | As above |
+| `expires` | The last day the credential works, such as `2027-03-01` |
+| `since` | When it came into the vault |
+| `used`, `use` | When and how it was last used |
+
+**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
+smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
+none, no program is allowed. If the note is missing, damaged or too new, the credential asks every time.
+A name with a `prod` or `production` part and a `code` always ask, whatever the files say.
+
+### `settings`
+
+`signing` and `signingHandle` are Data: the public key that checks approvals, and what the chip needs to
+use it. `mode` and `minutes` are the default for new credentials.
+
+### `grant`
+
+`credential` is the ID of its credential. `grant` is Data: the JSON of a grant as v0.7.0 writes it,
+with its dates in seconds since 2001. A grant ends when its credential is deleted.
+
+### `unresolved`
+
+`attempt` names a change that was sent, but whose result is not known. `created` is when. Only the newest
+1,000 are kept.
+
+## History
+
+A part is a readable line of type `history`, then one line for each entry. Each of these is a box in
+Base64, with the part's own readable line as the authenticated data. Empty lines mean nothing. Readers
+must accept them, because a new line begins with a newline, so that one that was cut short cannot damage
+the next.
+
+The content of the box is text: `NUMBER CHECK TEXT`, separated by one space each.
+
+- `NUMBER` counts up by one over all parts, beginning with 1.
+- `CHECK` is the first 16 bytes of the SHA-256 of the content of the entry before, in lowercase
+  hexadecimal digits. 32 zeros for the first one.
+- `TEXT` has no newline and no zero byte.
+
+`history/last` is a box of type `last`:
+
+| Field | Meaning |
+|---|---|
+| `part` | The oldest part that belongs to the history |
+| `start` | The number of the first entry in it |
+| `number` | The number of the newest entry |
+| `check` | What the next entry must have as `CHECK` |
+
+An entry is written and put on disk before `last`. After a crash, `last` can therefore be behind, which
+is not an error. If it is ahead of the newest entry, entries are missing. If it is missing or damaged,
+the newest entries can be missing, and one number is left out when the history goes on, so that this is
+still noticed later.
+
+A part has less than 4,194,304 bytes, except for a single addition that is larger. When a new part
+begins, it and the one before are kept.
+
+## Rules for readers
+
+- **A field, type or value that is not known, or a higher `minimum`, means that a newer version is
+  needed.** Such a credential is listed, but never used, changed or exported. The name comes from its
+  note.
+- One damaged file never blocks the others.
+- If two credentials have the same name, neither is used.
+- A file that cannot be read for now, such as when too many files are open, is not damaged.

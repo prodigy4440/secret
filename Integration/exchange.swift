@@ -52,9 +52,17 @@ if mode == "write" {
   let keys = try EnclaveKeys.create()
   try vault.enroll(keys, uid: uid)
   for (index, entry) in saved.enumerated() {
-    let details = StoredEntry.Details(
+    var details = StoredEntry.Details(
       uid: uid, name: entry.name, description: "note ✓", rule: entry.rule, username: entry.username,
       created: 1000 + index, modified: 2000 + index, revision: UUID())
+    #if SPLIT
+      // As the vault saves them. v0.7.0 must still read the entry.
+      details.kind = Kind(rule: entry.rule)
+      details.limits = Limits(
+        mode: .session, minutes: 15, programs: [Program(path: "/bin/made-up", identity: "made up")])
+    #else
+      details.modified += 0
+    #endif
     try vault.write(
       StoredEntry(entry.value, details: details, for: keys.unlocking), name: entry.name, uid: uid,
       replacing: false)

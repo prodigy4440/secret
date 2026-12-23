@@ -21,16 +21,23 @@ package struct UserKeys: Codable, Equatable {
   }
 }
 
-/// Derives the key that encrypts one entry. `lock` is the public half of a key made for that entry.
+/// Derives the key that encrypts one entry, or the index key. `lock` is the public half of a key made
+/// only for that.
 package enum Lock {
+  /// Gives each kind a different key, so that one can never be used as the other.
+  package enum Purpose: String {
+    case entry = "local.secret.entry.v1"
+    case index = "local.secret.index.v1"
+  }
+
   package static func key(
-    _ recipient: P256.KeyAgreement.PublicKey, lock: Data,
+    _ recipient: P256.KeyAgreement.PublicKey, lock: Data, for purpose: Purpose = .entry,
     agree: (P256.KeyAgreement.PublicKey) throws -> SharedSecret
   ) throws -> Data {
     let shared = try agree(P256.KeyAgreement.PublicKey(x963Representation: lock))
     return shared.hkdfDerivedSymmetricKey(
       using: SHA256.self, salt: lock + recipient.x963Representation,
-      sharedInfo: Data("local.secret.entry.v1".utf8), outputByteCount: 32
+      sharedInfo: Data(purpose.rawValue.utf8), outputByteCount: 32
     ).withUnsafeBytes { Data($0) }
   }
 }
@@ -49,10 +56,16 @@ package struct StoredEntry: Codable, Equatable {
     package var modified: Int
     /// New after every change.
     package var revision: UUID
+    /// New in v0.8.0. v0.7.0 ignores these, so it can still read the entry. An entry without them
+    /// needs an approval every time.
+    package var kind: Kind?
+    package var mode: Mode?
+    package var minutes: Int?
+    package var programs: [Program]?
 
     package init(
       uid: UserID, name: String, description: String, rule: String, username: String? = nil, created: Int,
-      modified: Int, revision: UUID
+      modified: Int, revision: UUID, kind: Kind? = nil, limits: Limits? = nil
     ) {
       self.uid = uid
       self.name = name
@@ -62,6 +75,10 @@ package struct StoredEntry: Codable, Equatable {
       self.created = created
       self.modified = modified
       self.revision = revision
+      self.kind = kind
+      mode = limits?.mode
+      minutes = limits?.minutes
+      programs = limits?.programs
     }
 
     package static func now() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
