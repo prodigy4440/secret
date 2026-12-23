@@ -666,6 +666,110 @@ final class ServiceAgentTests: ServiceTestCase {
 
   // MARK: History
 
+  // MARK: Codes
+
+  private static let stored =
+    "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+
+  private func codeUse(_ rule: AccessRule, agent: Client = .codex, workspace: Workspace? = nil)
+    -> ServiceRequest
+  { .use(GrantUse(grant: rule.id, agent: agent, workspace: workspace ?? project, how: .code)) }
+
+  private func addCode() throws -> AccessRule {
+    try add("site/otp", Self.stored, rule: "otp")
+    return try grant(rule(.otp, name: "site/otp", url: .some(nil), days: 7))
+  }
+  /// What the service must give at `date`.
+  private func current() throws -> ServiceMessage {
+    let code = try OTP(stored: Self.stored).code(at: date)
+    return .code(digits: code.digits, seconds: code.seconds)
+  }
+
+  func testAgentGetsOneCodeForEachApproval() throws {
+    let rule = try addCode()
+    let use = codeUse(rule)
+    let asked = try challenge(use)
+    XCTAssertEqual(
+      asked.text,
+      "Give codex the current code for site/otp, which it will see, in /tmp/project")
+    date += 45
+    let proof = try proof(asked, use)
+    XCTAssertEqual(try send(.proof(proof)), try current())
+    assertDenied(try send(.proof(proof)))
+    // It asks again every time.
+    XCTAssertNoThrow(try challenge(use))
+    XCTAssertEqual(try send(.cancel), .done)
+    XCTAssertEqual(site.requests, [])
+    let text = try history()
+    let label = "mcp/codex/\(project.label)/otp site/otp"
+    for result in ["attempt", "success", "denied"] {
+      XCTAssertTrue(text.contains(" \(label) \(result)"), "\(result): \(text)")
+    }
+    guard case .code(let digits, _) = try current() else { return XCTFail("No code") }
+    XCTAssertFalse(text.contains(digits))
+  }
+
+  func testOnlyTheRightGrantGivesACode() throws {
+    let code = try addCode()
+    let password = try grant(rule())
+    try add("name/otp", Self.stored, rule: "otp")
+    let named = try grant(rule(.metadata, name: "name/otp"))
+    for request in [
+      codeUse(password), codeUse(named), codeUse(code, agent: .claude),
+      codeUse(code, workspace: Workspace(path: "/tmp/other", device: 1, inode: 3)),
+      use(code, .check), use(code, .fetch), use(code, .act(choices: [:])),
+    ] { assertDenied(try send(.request(request))) }
+    XCTAssertEqual(try approve(codeUse(code)), try current())
+    date += 7 * 86400
+    assertDenied(try send(.request(codeUse(code))))
+  }
+
+  func testCodeAccessThatEndsDuringThePromptGivesNothing() throws {
+    let other = Peer(uid: alice.uid, connection: UUID())
+    var rule = try addCode()
+    func refused(_ change: () throws -> Void, line: UInt = #line) throws {
+      let asked = try challenge(codeUse(rule))
+      try change()
+      assertDenied(try send(.proof(proof(asked, codeUse(rule)))), line: line)
+    }
+    try refused { _ = try send(.request(.revoke(.one(rule.id))), from: other) }
+    rule = try grant(self.rule(.otp, name: "site/otp", url: .some(nil)))
+    try refused { date += 86400 }
+    rule = try grant(self.rule(.otp, name: "site/otp", url: .some(nil)))
+    try refused {
+      let edit = ServiceRequest.describe(name: "site/otp", text: "changed")
+      XCTAssertEqual(try send(.proof(proof(challenge(edit, from: other), edit)), from: other), .done)
+    }
+    // A new setup key needs a new approval, and then gives its own codes.
+    let other32 = Self.stored.replacingOccurrences(of: "secret=GEZD", with: "secret=MFRG")
+    try refused {
+      let rotate = ServiceRequest.rotate(name: "site/otp", value: other32)
+      XCTAssertEqual(try send(.proof(proof(challenge(rotate, from: other), rotate)), from: other), .done)
+    }
+    let fresh = try OTP(stored: other32).code(at: date)
+    XCTAssertEqual(try approve(codeUse(rule)), .code(digits: fresh.digits, seconds: fresh.seconds))
+    try approve(.rename(name: "site/otp", to: "site/new"))
+    XCTAssertEqual(try grants(), [])
+  }
+
+  func testCodeGrantsAreOnlyForCodes() throws {
+    _ = try addCode()
+    try add("plain")
+    let none = String?.none
+    for bad in [
+      try rule(.otp, name: "plain", url: .some(none)), try rule(.otp, url: .some(none)),
+      try rule(.otp, name: "plain", url: .some(url)),
+      try rule(.otp, name: "site/otp", agent: .claude, minutes: 5, url: .some(none)),
+      try rule(.otp, name: "site/otp", agent: .claude, url: .some(none), days: 31),
+      try rule(.check, name: "site/otp", agent: .claude), try rule(.fetch, name: "site/otp", agent: .claude),
+    ] { assertFailed(try send(.request(.allow(bad)))) }
+    let good = try rule(.otp, name: "site/otp", agent: .claude, url: .some(none), days: 30)
+    XCTAssertEqual(
+      try challenge(.allow(good)).text,
+      "Allow claude to ask for sign-in codes of site/otp, which it will see, in /tmp/project until "
+        + "\(good.expires!.formatted(.iso8601)). Touch ID every time")
+  }
+
   func testHistoryArrivesInFull() throws {
     vault.historyLimit = 4_194_304
     let lines = String(repeating: "2026-12-22T10:00:00Z list a success\n", count: 90_000)

@@ -63,6 +63,8 @@ struct GrantUse: Codable, Equatable {
   enum How: Codable, Equatable {
     case check, fetch
     case act(choices: [String: Action.Value])
+    /// The current code of an authenticator. The agent sees it.
+    case code
   }
   let grant: UUID
   let agent: Client

@@ -183,7 +183,7 @@ History records `otp` or `otp-copy`, or `mcp/AGENT/FOLDER/otp`, with the name an
 
 `secret service update` is enough. No stored entry changes.
 
-After going back to v0.6.0, codes stay encrypted but cannot be used, and `secret backup` refuses while they exist. One command is unsafe there: v0.6.0 lets `secret move NAME --to login` move any kind of entry, so after Touch ID it would put the setup key in the login Keychain. Going back needs the administrator password. v0.6.0 also leaves usernames out of its backups, and drops the username of any password it changes. The release notes say this, name the command, and advise users to stay on v0.7.0 or later after adding codes.
+After going back to v0.6.0, codes stay encrypted but cannot be used, and `secret backup` refuses while they exist. One command is unsafe there: v0.6.0 lets `secret move NAME --to login` move any kind of entry, so after Touch ID it would put the setup key in the login Keychain. Going back needs the administrator password. v0.6.0 also leaves usernames out of its backups, and drops the username of any password it changes. It treats agent access to codes as damaged: nothing can use it, but deleting the code there does not remove it, so a new code with the same name would have it again in v0.7.0. Run `secret access revoke --all` before going back. The release notes say all this, name the commands, and advise users to stay on v0.7.0 or later after adding codes.
 
 ## What this protects
 

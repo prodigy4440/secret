@@ -41,7 +41,7 @@ with subprocess.Popen(["./secret", "mcp"], stdin=subprocess.PIPE, stdout=subproc
     assert send("initialize", {"protocolVersion": "2025-11-25"})["result"]["protocolVersion"] == "2025-11-25"
     send("notifications/initialized", notify=True)
     names = {t["name"] for t in send("tools/list")["result"]["tools"]}
-    assert names == {"secret_list", "secret_lock", "secret_check", "secret_fetch", "secret_act"}
+    assert names == {"secret_list", "secret_lock", "secret_check", "secret_fetch", "secret_act", "secret_otp"}
     assert call("get")["isError"]
     assert call("secret_list", agent="claude")["isError"]
     listed = json.loads(call("secret_list")["content"][0]["text"])
@@ -52,6 +52,9 @@ with subprocess.Popen(["./secret", "mcp"], stdin=subprocess.PIPE, stdout=subproc
     assert call("secret_check", name="fixture/broker", url="override")["isError"]
     for _ in range(2):
         assert not call("secret_check", name="fixture/broker")["isError"]
+    # A grant that works for a check gives no code.
+    assert call("secret_otp", name="fixture/broker") == {
+        "content": [{"type": "text", "text": "access_denied"}], "isError": True}
     assert not call("secret_lock")["isError"]
     assert not call("secret_check", name="fixture/broker")["isError"]
     cli("access", "revoke", grant["id"])

@@ -285,8 +285,9 @@ final class Places {
       guard try isIsolated(args[2]), let entry = try entry(args[2]) else { return false }
       let request = try parseAllow(Array(args.dropFirst()))
       let workspace = try Workspace.current()
-      guard entry.kind != .code || request.kind == .metadata else {
-        throw Denied("\(request.name) is an authenticator code. Agents can only see its name")
+      guard entry.kind != .code || request.kind == .metadata || request.kind == .otp else {
+        throw Denied(
+          "\(request.name) is an authenticator code. Use --otp, or no option to show only its name")
       }
       var rule = try request.rule(workspace: workspace, policy: entry.rule)
       if rule.action != nil {

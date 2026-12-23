@@ -14,7 +14,10 @@ extension AllowRequest {
   /// The grant to save, for an entry with this rule.
   func rule(workspace: Workspace, policy: String) throws -> AccessRule {
     if let action { try checkHost(of: action.url, matches: policy) }
-    let url = try kind == .metadata ? nil : action?.url ?? endpoint(policy).absoluteString
+    guard kind != .otp || EntryKind(rule: policy) == .code else {
+      throw Failure("\(name) is not an authenticator code")
+    }
+    let url = try kind == .metadata || kind == .otp ? nil : action?.url ?? endpoint(policy).absoluteString
     // Whole seconds keep the stored, displayed and enforced times the same.
     let created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     let rule = AccessRule(
@@ -76,8 +79,8 @@ func parseAllow(
   var rest = args.dropFirst(2)
   while let option = rest.popFirst() {
     guard seen.insert(option).inserted else { throw Failure("Repeated option \(option)") }
-    if option == "--broker" {
-      kind = .check
+    if option == "--broker" || option == "--otp" {
+      kind = option == "--otp" ? .otp : .check
       continue
     }
     guard ["--fetch", "--action", "--minutes", "--expires"].contains(option), let value = rest.popFirst()
@@ -97,11 +100,11 @@ func parseAllow(
     default: lifetime = try parseLifetime(value)
     }
   }
-  guard seen.intersection(["--broker", "--fetch", "--action"]).count <= 1 else {
-    throw Failure("Choose one of --broker, --fetch or --action")
+  guard seen.intersection(["--broker", "--fetch", "--action", "--otp"]).count <= 1 else {
+    throw Failure("Choose one of --broker, --fetch, --action or --otp")
   }
-  guard action == nil || lifetime ?? 0 <= AccessRule.actionLifetime else {
-    throw Failure("Actions expire after 30 days at most")
+  guard !kind.isShort || lifetime ?? 0 <= AccessRule.shortLifetime else {
+    throw Failure("Access to actions and codes lasts 30 days at most")
   }
   guard !seen.contains("--minutes") || kind == .check || kind == .fetch else {
     throw Failure("Use --minutes with --broker or --fetch")
@@ -111,7 +114,7 @@ func parseAllow(
   }
   return AllowRequest(
     agent: agent, name: name, kind: kind, fields: fields, action: action, minutes: minutes,
-    lifetime: lifetime ?? (action == nil ? 30 : 7) * 86400)
+    lifetime: lifetime ?? (kind.isShort ? 7 : 30) * 86400)
 }
 
 func readActionFile(_ path: String) throws -> Data {
@@ -132,8 +135,12 @@ private func parseLifetime(_ text: String) throws -> TimeInterval {
 extension AccessRule {
   /// Text for the approval prompt when the user creates this grant.
   var approval: String {
+    let until = expires.map { " until \($0.formatted(.iso8601))" } ?? ""
     let scope: String
     switch kind {
+    case .otp:
+      return "Allow \(agent.rawValue) to ask for sign-in codes of \(name), which it will see, "
+        + "in \(workspace.path)\(until). Touch ID every time"
     case .metadata: scope = "see the name only of \(name)"
     case .check: scope = "check \(url ?? "") using \(name)"
     case .fetch:
@@ -141,7 +148,6 @@ extension AccessRule {
     case .action:
       scope = "run \(action?.name ?? "") (\(action?.method ?? "") \(url ?? "")) using \(name)"
     }
-    let until = expires.map { " until \($0.formatted(.iso8601))" } ?? ""
     return "Allow \(agent.rawValue) to \(scope) in \(workspace.path)\(until). Reuse: \(minutes) min"
   }
 
@@ -153,6 +159,11 @@ extension AccessRule {
       ?? "GET \(url ?? "")"
     return "\(request) using \(name) for \(agent.rawValue) in \(workspace.path)."
       + " Reuse: \(minutes) min"
+  }
+
+  /// Text for the approval prompt before each code. The folder can be long, so it comes last.
+  var codePrompt: String {
+    "Give \(agent.rawValue) the current code for \(name), which it will see, in \(workspace.path)"
   }
 
   /// Everything the user should read before allowing a change.
