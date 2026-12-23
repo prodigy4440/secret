@@ -80,7 +80,7 @@ package enum ServiceRequest: Codable, Equatable {
   case limit(name: String, to: Limits)
   /// Lets one more program use a credential, or every program if it is nil. The first one is a limit, and
   /// needs no approval.
-  case allowProgram(name: String, program: Program?)
+  case allowPrograms(name: String, programs: [Program]?, only: Bool)
   /// The same as `limit`, for credentials that are added later.
   case setDefault(Limits)
   case defaultLimits

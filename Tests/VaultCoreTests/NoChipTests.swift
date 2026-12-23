@@ -458,8 +458,8 @@ final class NoChipTests: XCTestCase {
     func run(_ program: Program) -> ServiceRequest {
       .read(names: ["app/key"], purpose: .run(program: "x", identity: program.identity))
     }
-    XCTAssertEqual(try send(.request(.allowProgram(name: "app/key", program: make))), .done)
-    let adding = ServiceRequest.allowProgram(name: "app/key", program: tool)
+    XCTAssertEqual(try send(.request(.allowPrograms(name: "app/key", programs: [make], only: false))), .done)
+    let adding = ServiceRequest.allowPrograms(name: "app/key", programs: [tool], only: false)
     XCTAssertTrue(isFailure(try send(.request(run(tool))), "/opt/bin/make"))
     XCTAssertEqual(try approve(adding), .done)
     XCTAssertEqual(try approve(run(tool)), .values(["value-one"]))

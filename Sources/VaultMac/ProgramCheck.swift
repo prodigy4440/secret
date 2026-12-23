@@ -49,8 +49,8 @@ package struct ProgramCheck {
   /// A requirement that only this program meets. One from Apple or a known developer still meets it after
   /// an update. Its own requirement is not used, because anybody can write one that says anything.
   private static func identity(_ path: String) throws -> String {
-    let parts = try parts(path)
-    let details = try parts.map { try details($0, path) }
+    let parts = try Self.parts(path)
+    let details = try parts.map { try Self.details($0, path) }
     if let name = details[0][kSecCodeInfoIdentifier as String] as? String,
       name.wholeMatch(of: #/[A-Za-z0-9._+-]{1,255}/#) != nil
     {

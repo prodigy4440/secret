@@ -406,7 +406,7 @@ macOS may ask for permission once per entry, mainly after you update secret, bec
 
 Isolated credentials return to the service. If it is not installed, `restore` lists and skips them. Run `secret service install`, then restore again. On a Mac that cannot use the service, add `--keychain` to keep them in the login Keychain, where other programs can ask for them. Versions before v0.6.0 cannot read a backup that contains isolated credentials. Versions before v0.7.0 cannot read one that contains usernames or codes.
 
-Codes and usernames are kept only in the service. With `--keychain`, `restore` skips the codes and puts passwords back without their usernames. The preview marks both. If you later move such a password to the service, `restore` shows the username that is still in the file.
+Codes and usernames are kept only in the service. With `--keychain`, `restore` skips the codes and puts passwords back without their usernames. The preview marks both. A limit to certain programs is lost there too, so `restore` names those credentials and asks you to type `yes` first. If you later move such a password to the service, `restore` shows the username that is still in the file.
 
 - **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
 - The file holds every credential. Keep it off shared drives, and use a long passphrase you do not use elsewhere, because anyone with a copy can try guesses offline.

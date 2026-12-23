@@ -57,6 +57,7 @@ package struct BackupEntry: Equatable {
       }
       try limits?.check()
       try limits?.programs?.forEach { try $0.check() }
+      guard limits?.programs == nil || !isCode else { throw Service.codeHasNoPrograms(name) }
       if let expires {
         guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01") }
         try Service.check(date: expires)
@@ -84,7 +85,7 @@ package struct BackupEntry: Equatable {
   package func inVault(normal: Limits) -> BackupEntry {
     var entry = self
     if production(name) || isCode {
-      entry.limits = Limits(mode: .ask, programs: limits?.programs)
+      entry.limits = isCode ? .strictest : Limits(mode: .ask, programs: limits?.programs)
     } else if limits == nil {
       entry.limits = isolated || !rule.isEmpty ? .strictest : normal
     }
@@ -107,9 +108,19 @@ package struct BackupEntry: Equatable {
       if let expires { parts.append("expires \(expires)") }
       return " (\(parts.joined(separator: ", ")))"
     }
-    if EntryKind(rule: rule) != .password { return " (broker only)" }
-    if username != nil { return " (Touch ID, without its username)" }
-    return rule == "touch" || production(name) ? " (Touch ID)" : ""
+    var parts: [String] = []
+    if EntryKind(rule: rule) != .password {
+      parts.append("broker only")
+    } else if rule == "touch" || username != nil || production(name) {
+      parts.append("Touch ID")
+    }
+    if username != nil { parts.append("without its username") }
+    if let programs = limits?.programs {
+      var names: [String] = []
+      for name in programs.map({ programLabel($0.path) }) where !names.contains(name) { names.append(name) }
+      parts.append("without its limit to \(names.joined(separator: ", "))")
+    }
+    return parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
   }
 }
 

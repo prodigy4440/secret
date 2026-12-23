@@ -18,7 +18,7 @@ extension Limits {
 extension Places {
   private static let sessionMinutes = 15
 
-  /// `edit NAME --mode …`, `edit NAME --program …` and `edit NAME --expires …`.
+  /// `edit NAME --mode …`, `edit NAME --program … [--program …] [--only]` and `edit NAME --expires …`.
   func edit(_ name: String, _ options: [String]) throws {
     guard try isIsolated(name) else {
       throw Failure(
@@ -28,7 +28,7 @@ extension Places {
       try change(.expire(name: name, date: options[1] == "none" ? "" : options[1]))
       return print(options[1] == "none" ? "\(name) has no expiry date" : "\(name) expires on \(options[1])")
     }
-    if options.first == "--program", options.count == 2 { return try allow(options[1], for: name) }
+    if options.first == "--program" { return try allow(options, for: name) }
     guard options.first == "--mode" else { throw Failure(usage) }
     let limits = try Self.limits(Array(options.dropFirst()))
     if limits.mode == .open, try entry(name)?.mode != .open {
@@ -38,20 +38,39 @@ extension Places {
     print("\(name): \(limits.text)")
   }
 
-  private func allow(_ command: String, for name: String) throws {
-    let program = command == "any" ? nil : try ProgramCheck(command).program
-    try change(.allowProgram(name: name, program: program))
-    guard let program else { return print("\(name): every program") }
-    print("\(name): only secret run with \(Self.list(try entry(name)?.programs ?? [program]))")
-    if !program.survivesUpdates {
-      print("Nobody known has signed \(program.path), so allow it again after every update")
+  private func allow(_ options: [String], for name: String) throws {
+    var words = options
+    let only = words.last == "--only"
+    if only { words.removeLast() }
+    let pairs = stride(from: 0, to: words.count, by: 2).map { words[$0..<min($0 + 2, words.count)] }
+    guard !pairs.isEmpty, pairs.allSatisfy({ $0.count == 2 && $0.first == "--program" }) else {
+      throw Failure(usage)
     }
-    if program.runsOthers {
-      print("\(program.path) can run any other program or script, and all of them get this credential too")
+    let commands = pairs.map { $0.last! }
+    if commands == ["any"], !only {
+      try change(.allowPrograms(name: name, programs: nil, only: false))
+      return print("\(name): every program")
+    }
+    guard !commands.contains("any") else { throw Failure("Use --program any alone") }
+    // All are checked before anything changes.
+    let programs = try commands.map { try ProgramCheck($0).program }
+    try change(.allowPrograms(name: name, programs: programs, only: only))
+    print("\(name): only secret run with \(Self.list(try entry(name)?.programs ?? programs))")
+    for program in programs {
+      if !program.survivesUpdates {
+        print("Nobody known has signed \(program.quotedPath), so allow it again after every update")
+      }
+      if program.runsOthers {
+        print(
+          "\(program.quotedPath) can run any other program or script, and all of them get this credential too"
+        )
+      }
     }
   }
 
-  private static func list(_ programs: [Program]) -> String { programs.map(\.path).joined(separator: ", ") }
+  private static func list(_ programs: [Program]) -> String {
+    programs.map(\.quotedPath).joined(separator: ", ")
+  }
 
   /// `vault default [MODE]`, for credentials that are added later.
   func vaultCommand(_ args: [String]) throws {

@@ -658,6 +658,27 @@ class ServiceTests: ServiceTestCase {
     try start()
     now += 301
     assertDenied(try value("app/a"))
+    // Reading many takes longer. Each value gives a little more time for the next one.
+    for number in 0..<8 { try add("many/\(number)", "v") }
+    try start()
+    now += 290
+    for number in 0..<7 {
+      XCTAssertEqual(try value("many/\(number)"), .values(["v"]), "\(number)")
+      now += 50
+    }
+    // Asking for something that is refused gives none, and neither does another connection.
+    now += 5
+    assertDenied(try value("many/0"))
+    assertDenied(try value("app/a", from: other))
+    now += 6
+    assertDenied(try value("app/a"))
+    // One value early does not take any time away, and adds none.
+    try start()
+    XCTAssertEqual(try value("app/a"), .values(["value-a"]))
+    now += 299
+    XCTAssertEqual(try value("many/0"), .values(["v"]))
+    now += 61
+    assertDenied(try value("many/1"))
     try start()
     service.disconnected(client)
     assertDenied(try value("app/a"))

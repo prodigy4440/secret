@@ -1137,9 +1137,13 @@ def backups_keep_programs():
     out = run(*restore, steps=first)
     for name, text in limited.items():
         assert f"new     {name} {text}\n" in out, out
+    # Also if an interpreter has another name.
+    for path in ("/bin/sh", "/usr/bin/env"):
+        assert out.count(f'"{path}" can run any other program or script') == 1, out
+    assert '"/bin/ls" can run' not in out, out
     # It stops right after saving the first one, which already has its limit.
     run(*restore, "--apply", steps=first, ok=False, FIXTURE_STOP_MOVE="saved")
-    assert isolated_names() == ["a"] and "Programs /bin/sh, /usr/bin/env\n" in run("info", "a")
+    assert isolated_names() == ["a"] and 'Programs "/bin/sh", "/usr/bin/env"\n' in run("info", "a")
     assert "can be used only by" in run("get", "a", ok=False)
     assert "<value-a>" in start("a")
     out = run(*restore, "--apply", steps=first)
@@ -1147,7 +1151,7 @@ def backups_keep_programs():
     # The approval of the mode keeps the programs.
     assert "change b from ask to session, 15 minutes" in out, out
     info = run("info", "b")
-    assert "Mode session, 15 minutes\n" in info and "Programs /bin/ls\n" in info, info
+    assert "Mode session, 15 minutes\n" in info and 'Programs "/bin/ls"\n' in info, info
     assert "value-b" not in start("b", ok=False)
     assert "Programs" not in run("info", "c") and "value-c" in run("get", "c")
 
@@ -1156,7 +1160,8 @@ def backups_keep_programs():
     run("edit", "a", "--program", "any")
     out = run(*restore, "--apply", steps=first)
     assert "Nothing to restore" in out and "Service prompt" not in out, out
-    assert ("run secret edit a --program '/bin/sh', then secret edit a --program '/usr/bin/env'\n") in out, out
+    everything = "run secret edit a --program '/bin/sh' --program '/usr/bin/env' --only\n"
+    assert everything in out, out
     assert 'Now: ask, only with "/bin/ls", no expiry date. ' in out, out
     assert "run secret edit c --program any\n" in out and out.count("In the file") == 2, out
     assert "can be used only by" in run("get", "c", ok=False)
@@ -1172,22 +1177,77 @@ def backups_keep_programs():
     assert "The settings of a are damaged" in out and "certain programs may be lost" in out, out
     out = run("restore", str(damaged), steps=first)
     assert "exists  a\n" in out, out
+    # Nobody knows the list now, so the command has all of it.
+    assert everything in out and "Now: unknown, because its settings are damaged. " in out, out
     reset()
     out = run("restore", str(damaged), "--apply", steps=first)
     assert f"new     a {limited['a']}\n" in out and 'b (isolated, ask, only with "/bin/ls")' in out, out
-    assert "Programs /bin/sh, /usr/bin/env\n" in run("info", "a")
+    assert 'Programs "/bin/sh", "/usr/bin/env"\n' in run("info", "a")
 
-    # Every program could ask for it in the login Keychain.
+    # A list with others is replaced in one step, which the printed command does.
     reset()
-    out = run(*restore, "--apply", "--keychain", steps=first)
-    for name in ("a", "b"):
-        assert f"skipped {name}. It is limited to certain programs" in out, out
-    assert set(login()) == {"c"} and "2 credentials left out" in out, out
+    run(*restore, "--apply", steps=first)
+    run("edit", "a", "--program", "/bin/cat", "--program", "/usr/bin/env", "--only")
+    run("edit", "b", "--program", "/bin/cat")
+    out = run(*restore, steps=first)
+    assert everything in out and "run secret edit b --program '/bin/ls' --only\n" in out, out
+    out = run("edit", "a", "--program", "/bin/sh", "--program", "/usr/bin/env", "--only")
+    assert ("Service prompt: let a be used only by 2 programs (1 new) and their updates, all of which can run "
+            "any other program or script, and no longer by 1 other. New: ") in out, out
+    # Fewer need no approval.
+    run("edit", "b", "--program", "/bin/ls", "--only", FIXTURE_SERVICE_DENY="1")
+    assert "In the file" not in run(*restore, steps=first)
+
+    # Another version of the same program is only mentioned.
+    reset()
+    tool = work / "versioned"
+    def build(text):
+        new = work / "versioned.new"
+        source = work / "versioned.c"
+        source.write_text('int main(void) { return ' + text + '; }')
+        subprocess.run(["xcrun", "clang", str(source), "-o", str(new)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(new)], check=True, capture_output=True)
+        new.replace(tool)
+    build("0")
+    shutil.copy("/bin/sh", work / "harmless")
+    run("set", "v", steps=[(HIDDEN, "value-v\n")])
+    run("edit", "v", "--program", str(tool), "--program", str(work / "harmless"))
+    versions = work / "versions.backup"
+    run("backup", str(versions), steps=twice)
+    build("1")
+    run("edit", "v", "--program", str(tool))
+    out = run("restore", str(versions), steps=first)
+    assert "In the file" not in out and f'"{tool.resolve()}" is another version here than in the file\n' in out, out
+    reset()
+    out = run("restore", str(versions), steps=first)
+    assert f'"{(work / "harmless").resolve()}" can run any other program or script' in out, out
+
+    # The login Keychain cannot keep the limit, so the user has to accept that.
+    reset()
+    keychain = [*restore, "--keychain"]
+    lost = "Every program can then ask for these there: a, b\n"
+    out = run(*keychain, steps=first)
+    assert ("new     a (Touch ID, without its limit to sh, env)\n" in out and "new     c (Touch ID)\n" in out
+            and "new     b (Touch ID, without its limit to ls)\n" in out and lost in out), out
+    assert "Type yes" not in out and login() == {}, out
+    for answer in ("no\n", "\n"):
+        out = run(*keychain, "--apply", steps=first + [("Type yes", answer)], ok=False)
+        assert lost in out and "Cancelled" in out and "rompt: " not in out and login() == {}, out
+    # Without a service that works, this is the only way to get them back.
+    for service in (str(vault), None):
+        put()
+        out = run(*keychain, "--apply", steps=first + YES, service=service)
+        assert "Restored 3 of 3" in out and set(login()) == {"a", "b", "c"} and isolated_names() == [], out
+        assert login()["a"] == ("value-a", "", "touch"), login()
+    # Nobody is asked about what exists, or without a limit.
+    put(a=("mine", "", ""), b=("mine", "", ""))
+    out = run(*keychain, "--apply", steps=first)
+    assert "Restored 1 of 1" in out and "Every program" not in out and login()["a"][0] == "mine", out
     # With only a passphrase.
     reset()
     only = {"FIXTURE_NO_TOUCH": "1", "FIXTURE_PASSPHRASE": "a made-up passphrase"}
     assert "Restored 3 of 3" in run(*restore, "--apply", steps=first, **only)
-    assert "<value-a>" in start("a", **only) and "Programs /bin/ls\n" in run("info", "b", **only)
+    assert "<value-a>" in start("a", **only) and 'Programs "/bin/ls"\n' in run("info", "b", **only)
 
 
 def interrupted_restores():
@@ -1420,7 +1480,7 @@ def imports_keep_programs():
         put(x=("value-x", "", ""), y=("value-y", "", ""))
         out = run(*apply, steps=YES if apply[0] == "move" else BACKED_UP + keeping())
         assert 'x  ask, only with "/bin/sh"\n' in out and "Moved x" in out, out
-        assert "x" not in login() and "Programs /bin/sh\n" in run("info", "x")
+        assert "x" not in login() and 'Programs "/bin/sh"\n' in run("info", "x")
         assert "can be used only by" in run("get", "x", ok=False) and value("x") == "value-x"
     assert "Programs" not in run("info", "y") and "value-y" in run("get", "y")
 
@@ -1850,9 +1910,9 @@ def allowed_programs():
     # The first one is a limit, so nobody is asked.
     build("one")
     out = run("edit", "app/a", "--program", str(tool), **denied)
-    assert "app/a: only secret run with " + str(tool) in out and "again after every update" in out, out
+    assert f'app/a: only secret run with "{tool}"' in out and "again after every update" in out, out
     assert "any other program" not in out
-    assert f"Programs {tool}\n" in run("info", "app/a")
+    assert f'Programs "{tool}"\n' in run("info", "app/a")
     out = start_with(str(tool))
     assert f"{tool} one <made-up-a>" in out and 'to the program "tool"' in out, out
     # Found as usual, and with the name that was typed.
@@ -1887,6 +1947,22 @@ def allowed_programs():
     assert f'besides 1 other: "/bin/sh". The other: "{tool.resolve()}"' in out, out
     assert "can run any other program or script" in out.split("only secret run with")[1], out
     assert "<made-up-a>" in start_with("/bin/sh", "-c", 'echo "<$V>"')
+
+    # Several in one step. A problem with one of them changes nothing, and nobody is asked.
+    before = run("info", "app/a")
+    for args in (["/bin/ls", "no-such"], ["any", "/bin/ls"], ["/bin/ls", "any"]):
+        for only in ([], ["--only"]):
+            out = run("edit", "app/a", *(word for path in args for word in ("--program", path)), *only, ok=False)
+            assert "Service prompt" not in out, out
+    for args in (["--only"], ["--program", "any", "--only"], ["--program"], ["--only", "--program", "/bin/ls"],
+                 ["--program", "/bin/ls", "--only", "--only"], ["--program", "/bin/ls", "/bin/cat"]):
+        assert "Service prompt" not in run("edit", "app/a", *args, ok=False)
+    assert run("info", "app/a") == before
+    out = run("edit", "app/a", "--program", "/bin/ls", "--program", "/bin/cat")
+    assert "also be used by 2 more programs and their updates, besides 2 others: " in out, out
+    out = run("edit", "app/a", "--program", str(tool), "--program", "/bin/sh", "--only", **denied)
+    assert "Service prompt" not in out, out
+    assert run("info", "app/a").split("Programs")[1].count('"/') == 2
 
     # A link is only a way to the program, wherever it leads now.
     link = tools / "link"
@@ -2135,7 +2211,7 @@ def backups_keep_decoys():
     assert "Restored 3 of 3" in out and "ALERT" not in out, out
     out = run("decoy", "list")
     assert out.split("decoys\n")[1].split() == ["app/broker", "app/trap"], out
-    assert trap() == value and "Programs /bin/sh\n" in run("info", "app/trap")
+    assert trap() == value and 'Programs "/bin/sh"\n' in run("info", "app/trap")
     assert "can be used only by" in run("get", "app/trap", ok=False)
 
     # They would look real there.
@@ -2144,8 +2220,20 @@ def backups_keep_decoys():
     for name in ("app/trap", "app/broker"):
         assert f"skipped {name}. It is a decoy" in out, out
     assert set(login()) == {"app/real"} and "2 credentials left out" in out, out
+    # Only what is restored loses a limit, so nobody has to accept that for a decoy.
+    assert "Every program" not in out and "without its limit" not in out and "Type yes" not in out, out
     out = run(*restore, "--apply", steps=first, service=None)
     assert "Decoys are left out there" in out and set(login()) == {"app/real"}, out
+    # Together with a real one that has a limit.
+    reset()
+    run(*restore, "--apply", steps=first + [("Type open", "open\n")])
+    run("edit", "app/real", "--program", "/bin/ls")
+    limited = work / "limited.backup"
+    assert "It includes 2 decoys" in run("backup", str(limited), steps=twice)
+    reset()
+    out = run("restore", str(limited), "--apply", "--keychain", steps=first + YES)
+    assert "Every program can then ask for these there: app/real\n" in out and out.count("without its limit") == 1, out
+    assert "skipped app/trap. It is a decoy" in out and set(login()) == {"app/real"}, out
 
 
 failed = 0

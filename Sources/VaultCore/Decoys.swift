@@ -293,11 +293,11 @@ extension Service {
       if $0.name.isEmpty { return !request.isExport || backups[peer]?.old != nil }
       return request.isExport || !names.contains($0.name)
     }
-    let decoys = others.filter { !$0.name.isEmpty }.count
+    let count = others.filter { !$0.name.isEmpty }.count
     if alerts.dropped > 0 {
-      text += ". ALERT: a program asked for \(decoys > 1 ? "at least \(decoys) " : "")decoys"
-    } else if decoys > 0 {
-      text += ". ALERT: a program asked for \(decoys == 1 ? "a decoy" : "\(decoys) decoys")"
+      text += ". ALERT: a program asked for \(count > 1 ? "at least \(count) " : "")decoys"
+    } else if count > 0 {
+      text += ". ALERT: a program asked for \(count == 1 ? "a decoy" : "\(count) decoys")"
     } else if !others.isEmpty {
       text += ". ALERT: a backup was requested"
     } else if alerts.lost {
@@ -317,7 +317,7 @@ extension ServiceRequest {
     switch self {
     case .read, .code, .delete, .rename, .describe, .rotate, .setUsername, .renameLogin, .deleteLogin,
       .protect, .finishMove, .reopen, .verify, .compare, .export, .exportValue, .allow, .broker, .use,
-      .limit, .allowProgram, .expire, .moveIn:
+      .limit, .allowPrograms, .expire, .moveIn:
       return true
     // A new entry under a name that is taken touches nothing. The content of a damaged one is not known.
     case .list, .add, .addDecoy, .deleteDamaged, .history, .grants, .revoke, .settle, .propose, .forgetOld,

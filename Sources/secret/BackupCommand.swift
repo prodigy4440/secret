@@ -171,6 +171,9 @@ extension Places {
           print("exists  \(entry.name)\(entry.isDecoy ? " (a decoy in the file)" : "")")
         }
         if let text = difference(saved) { print(text) }
+        for path in otherVersions(saved) {
+          print("        \(path) is another version here than in the file")
+        }
         kept.append(entry.name)
       } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
@@ -186,17 +189,14 @@ extension Places {
           "skipped \(entry.name). It is a decoy, and would look like a real credential in the login Keychain. "
             + "Restore it without --keychain")
         unfit += 1
-      } else if toLogin, entry.limits?.programs != nil {
-        // There, every program could ask for it.
-        print(
-          "skipped \(entry.name). It is limited to certain programs, which the login Keychain cannot do. "
-            + "Restore it without --keychain")
-        unfit += 1
       } else if toVault, let reason = Self.vaultRefuses(entry) {
         print("skipped \(entry.name). \(reason)")
         unfit += 1
       } else {
         print("new     \(entry.name)\(entry.protection(toLogin: toLogin))")
+        for program in entry.limits?.programs ?? [] where program.runsOthers && !toLogin {
+          print("        \(program.quotedPath) can run any other program or script")
+        }
         new.append(entry)
       }
     }
@@ -215,6 +215,9 @@ extension Places {
     store.audit.finish("skipped")
     guard !new.isEmpty else { return print("Nothing to restore.") }
     do {
+      if toLogin, new.contains(where: { $0.limits?.programs != nil }) {
+        try Self.accept("Type yes to restore them without their limits: ")
+      }
       let open = toVault ? new.filter { $0.limits?.mode == .open }.map(\.name) : []
       if !open.isEmpty { try confirmOpen("get \(open.joined(separator: ", "))") }
       if store.biometrics {
@@ -337,9 +340,15 @@ extension Places {
     guard saved.limits != nil, let wanted = saved.inVault(normal: .strictest).limits,
       let live = try? entry(saved.name), let now = live.limits
     else { return nil }
-    var commands = Self.programs(from: now.programs, to: wanted.programs)
+    let isDamaged = live.since == nil
+    var commands: [String] = []
+    // Nothing else has programs that can be changed.
+    if live.kind == .password {
+      commands = Self.programs(
+        from: isDamaged && wanted.programs != nil ? [] : now.programs, to: wanted.programs)
+    }
     // Changing the programs also repairs damaged settings.
-    if (wanted.mode, wanted.minutes) != (now.mode, now.minutes) || (live.since == nil && commands.isEmpty) {
+    if (wanted.mode, wanted.minutes) != (now.mode, now.minutes) || (isDamaged && commands.isEmpty) {
       commands.append(wanted.options)
     }
     if saved.expires != live.expires { commands.append("--expires \(saved.expires ?? "none")") }
@@ -347,22 +356,30 @@ extension Places {
     let text = { (limits: Limits, date: String?) in
       limits.fullText + (date.map { ", expires \($0)" } ?? ", no expiry date")
     }
-    return "        In the file: \(text(wanted, saved.expires)). Now: \(text(now, live.expires)). "
+    return "        In the file: \(text(wanted, saved.expires)). "
+      + "Now: \(isDamaged ? "unknown, because its settings are damaged" : text(now, live.expires)). "
       + "To use the file's, run "
       + commands.map { "secret edit \(saved.name) \($0)" }.joined(separator: ", then ")
   }
 
-  /// Options of `secret edit`. A program that was updated since, or is another version on this Mac, has
-  /// another identity, but is the same one for the user.
+  /// Options of `secret edit`, which replace the list in one step. A program that was updated since, or is
+  /// another version on this Mac, has another identity, but is the same one for the user.
   private static func programs(from old: [Program]?, to new: [Program]?) -> [String] {
-    func has(_ list: [Program], _ program: Program) -> Bool {
-      list.contains { $0.identity == program.identity || $0.path == program.path }
-    }
     guard let new else { return old == nil ? [] : ["--program any"] }
-    let tooMany = old.map { $0.contains { !has(new, $0) } } ?? false
-    let missing = tooMany ? new : new.filter { !has(old ?? [], $0) }
-    return (tooMany ? ["--program any"] : [])
-      + missing.map { "--program '" + $0.path.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+    func find(_ program: Program, in list: [Program]) -> Program? {
+      list.first { $0.identity == program.identity } ?? list.first { $0.path == program.path }
+    }
+    let here = new.map { find($0, in: old ?? []) }
+    if let old, !here.contains(nil), old.allSatisfy({ find($0, in: new) != nil }) { return [] }
+    let paths = zip(new, here).map { ($1 ?? $0).path.replacingOccurrences(of: "'", with: #"'\''"#) }
+    return [paths.map { "--program '\($0)' " }.joined() + "--only"]
+  }
+
+  private func otherVersions(_ saved: BackupEntry) -> [String] {
+    guard let live = try? entry(saved.name), live.since != nil, let now = live.programs else { return [] }
+    return (saved.limits?.programs ?? []).filter { program in
+      now.contains { $0.path == program.path } && !now.contains { $0.identity == program.identity }
+    }.map(\.quotedPath)
   }
 
   private func defaultLimits(applying: Bool) throws -> Limits {
@@ -400,17 +417,27 @@ extension Places {
       let parts = [mode, entry.expires.map { "expires \($0)" }].compactMap { $0 }
       return parts.isEmpty ? nil : "\(entry.name) (\(parts.joined(separator: ", ")))"
     }
-    guard !lost.isEmpty else { return }
-    print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
+    if !lost.isEmpty {
+      print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
+    }
+    let limited = entries.filter { $0.limits?.programs != nil }.map(\.name)
+    guard !limited.isEmpty else { return }
+    print(
+      "The login Keychain cannot limit credentials to certain programs. "
+        + "Every program can then ask for these there: \(limited.joined(separator: ", "))")
+  }
+
+  private static func accept(_ question: String) throws {
+    print(question, terminator: "")
+    fflush(stdout)
+    guard readLine() == "yes" else { throw Denied("Cancelled") }
   }
 
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
     guard !entries.isEmpty else { return }
     print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
     for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
-    print("Type yes to restore anyway: ", terminator: "")
-    fflush(stdout)
-    guard readLine() == "yes" else { throw Denied("Cancelled") }
+    try Self.accept("Type yes to restore anyway: ")
   }
 }
 

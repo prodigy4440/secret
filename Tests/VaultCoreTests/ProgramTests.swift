@@ -16,7 +16,11 @@ final class ProgramTests: ServiceTestCase {
   // MARK: Helpers
 
   private func allow(_ program: Program?, for name: String = "app/key") -> ServiceRequest {
-    .allowProgram(name: name, program: program)
+    .allowPrograms(name: name, programs: program.map { [$0] }, only: false)
+  }
+  private func allow(_ programs: [Program], only: Bool = true, for name: String = "app/key") -> ServiceRequest
+  {
+    .allowPrograms(name: name, programs: programs, only: only)
   }
   private func run(_ program: Program?, _ names: String..., label: String = "make") -> ServiceRequest {
     .read(names: names, purpose: .run(program: label, identity: program?.identity))
@@ -162,6 +166,112 @@ final class ProgramTests: ServiceTestCase {
     assertDenied(try send(.request(run(tool, "app/key", label: "tool"))))
   }
 
+  func testAListIsReplacedInOneStep() throws {
+    try add("app/key")
+    let git = Program(path: "/usr/bin/git", identity: "identifier \"git\" and anchor apple")
+    // The first list is a limit, whatever its size.
+    XCTAssertEqual(try send(.request(allow([make, tool]))), .done)
+    XCTAssertEqual(try programs(), [make, tool])
+    XCTAssertEqual(
+      try question(allow([shell, git, make])),
+      "let app/key be used only by 3 programs (2 new) and their updates, 2 of which can run any other "
+        + "program or script, and no longer by 1 other. "
+        + #"New: "/bin/sh", "/usr/bin/git". Already allowed: "/opt/bin/make". Dropped: "/opt/bin/tool""#)
+    XCTAssertEqual(try programs(), [make, tool])
+    XCTAssertEqual(try approve(allow([shell, git, make])), .done)
+    XCTAssertEqual(try programs(), [shell, git, make])
+    // Fewer need no approval, also if one is somewhere else now, or named twice.
+    let moved = Program(path: "/elsewhere/make", identity: make.identity)
+    XCTAssertEqual(try send(.request(allow([moved, git, make]))), .done)
+    XCTAssertEqual(Set(try XCTUnwrap(programs())), [make, git])
+    XCTAssertEqual(try send(.request(allow([git]))), .done)
+    XCTAssertEqual(try programs(), [git])
+    XCTAssertEqual(
+      try question(allow([tool])),
+      "let app/key be used only by 1 program (1 new), exactly as it is now, and no longer by 1 other. "
+        + #"New: "/opt/bin/tool". Dropped: "/usr/bin/git""#)
+    XCTAssertEqual(try approve(allow([tool, git])), .done)
+    let update = Program(path: tool.path, identity: "cdhash H\"22\"")
+    XCTAssertEqual(
+      try question(allow([update, git])),
+      "let app/key be used only by 2 programs (1 changed) and their updates, except for 1. "
+        + #"Changed: "/opt/bin/tool". Already allowed: "/usr/bin/git""#)
+    let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    for line in ["programs/only-3 app/key success", "programs/only-1 app/key success"] {
+      XCTAssertTrue(history.contains(line), line)
+    }
+  }
+
+  func testSeveralAreAddedInOneStep() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow([make], only: false))), .done)
+    let other = Program(path: "/opt/other", identity: "cdhash H\"33\"")
+    XCTAssertEqual(
+      try question(allow([tool, make, shell, other], only: false)),
+      "let app/key also be used by 3 more programs and their updates, except for 2, 1 of which can run any "
+        + "other program or script, besides 1 other: "
+        + #""/opt/bin/tool", "/bin/sh", "/opt/other". The other: "/opt/bin/make""#)
+    XCTAssertEqual(try approve(allow([tool, make, shell, other], only: false)), .done)
+    XCTAssertEqual(try programs(), [make, tool, shell, other])
+    XCTAssertEqual(try send(.request(allow([tool, shell], only: false))), .done)
+    let update = Program(path: tool.path, identity: "cdhash H\"22\"")
+    let new = Program(path: "/opt/new", identity: "cdhash H\"44\"")
+    XCTAssertTrue(
+      try question(allow([update, new], only: false)).hasPrefix(
+        "let app/key also be used by 2 programs (1 new, 1 changed), exactly as they are now, besides 3 others: "
+      ))
+  }
+
+  func testOneBadProgramChangesNothing() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow([make, tool]))), .done)
+    let many = (0..<21).map { Program(path: "/bin/p\($0)", identity: "p\($0)") }
+    for only in [true, false] {
+      for bad in [[], [make, Program(path: "tool", identity: "a")], many] {
+        assertFailed(try send(.request(allow(bad, only: only))))
+      }
+    }
+    assertFailed(try send(.request(.allowPrograms(name: "app/key", programs: nil, only: true))))
+    assertFailed(try send(.request(allow(Array(many.prefix(19)), only: false))), "20")
+    XCTAssertEqual(try programs(), [make, tool])
+    XCTAssertEqual(try approve(allow(Array(many.prefix(20)))), .done)
+    XCTAssertEqual(try programs()?.count, 20)
+  }
+
+  func testAListForDamagedSettings() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow([make]))), .done)
+    try Disk.remove(note("app/key"))
+    try restart()
+    XCTAssertEqual(
+      try question(allow([make, tool])),
+      unknown + "let app/key be used only by 2 programs and their updates, except for 1, 1 of which can run "
+        + #"any other program or script: "/opt/bin/make", "/opt/bin/tool""#)
+    XCTAssertEqual(try approve(allow([make, tool])), .done)
+    XCTAssertEqual(try programs(), [make, tool])
+  }
+
+  /// The numbers and the warning stay in front, however long the paths are.
+  func testALongReplacementFitsInThePrompt() throws {
+    let long = String(repeating: "n", count: 80)
+    try add(long)
+    let path = "/" + String(repeating: "é", count: 500)
+    func list(_ start: String) -> [Program] {
+      (0..<20).map { Program(path: path + "\($0)", identity: "\(start)\($0)") }
+    }
+    XCTAssertEqual(try send(.request(allow(list("a"), for: long))), .done)
+    let other = (0..<20).map { Program(path: "/x" + path + "\($0)", identity: "b\($0)") }
+    let text = try question(allow(other, for: long))
+    XCTAssertTrue(
+      text.hasPrefix(
+        "let \(long) be used only by 20 programs (20 new) and their updates, and no longer by 20 others. New: "
+      ),
+      text)
+    XCTAssertLessThanOrEqual(text.utf8.count, 4096)
+    XCTAssertTrue(text.hasSuffix(". Dropped: 20 more") || text.hasSuffix(". Dropped: 20 programs"), text)
+    XCTAssertEqual(try approve(allow(other, for: long)), .done)
+  }
+
   func testChangesDuringAnApprovalWin() throws {
     try add("app/key")
     let other = Peer(uid: alice.uid, connection: UUID())
@@ -290,7 +400,16 @@ final class ProgramTests: ServiceTestCase {
     let quotes = Program(path: #"/tmp/a". The other: "/b\c”"#, identity: "cdhash H\"2\"")
     let quoted = try question(allow(quotes))
     XCTAssertTrue(
-      quoted.hasSuffix(#": "/tmp/a\". The other: \"/b\\c\”". The other: "/opt/bin/tool""#), quoted)
+      quoted.hasSuffix(#": "/tmp/a\". The other: \"/b\\c\u{201D}". The other: "/opt/bin/tool""#), quoted)
+    // Many signs look like a quotation mark, so nothing outside ASCII is shown as it is.
+    for sign in [
+      "\u{2032}", "\u{2033}", "\u{02BA}", "\u{05F4}", "\u{3003}", "\u{FF02}", "\u{1CD3}", "é", "🔑",
+    ] {
+      let path = Program(path: "/a" + sign + "b…c", identity: "a").quotedPath
+      let code = String(sign.unicodeScalars.first!.value, radix: 16, uppercase: true)
+      XCTAssertEqual(path, #""/a\u{\#(code)}b\u{2026}c""#)
+    }
+    XCTAssertEqual(Program(path: "/A b/it's~(1)", identity: "a").quotedPath, #""/A b/it's~(1)""#)
 
     let spaces = Program(path: "/tmp/start" + String(repeating: " ", count: 900) + "/sh", identity: "s")
     let text = try question(allow(spaces))
@@ -389,6 +508,21 @@ final class ProgramTests: ServiceTestCase {
     // It is never a way to change one that exists.
     assertFailed(try send(.request(adding("app/key", nil))), "already exists")
     XCTAssertEqual(try programs("app/key"), [make, tool])
+  }
+
+  func testCodesNeverHavePrograms() throws {
+    let value =
+      "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+    assertDenied(try send(.request(adding("app/code", [make], rule: "otp", value: value))), "code")
+    // Nor through what was approved for a move.
+    let limits = Limits(mode: .ask, programs: [make])
+    XCTAssertEqual(try approve(.moveIn(names: ["app/code"], limits: [limits])), .done)
+    assertDenied(try send(.request(adding("app/code", nil, rule: "otp", value: value))), "code")
+    XCTAssertEqual(try names(), [])
+    service.disconnected(alice)
+    XCTAssertEqual(try send(.request(adding("app/code", nil, rule: "otp", value: value))), .done)
+    XCTAssertNil(try programs("app/code"))
+    assertDenied(try send(.request(.moveIn(names: ["app/code"], limits: [limits]))), "code")
   }
 
   func testBadProgramsAreNotAdded() throws {
@@ -726,7 +860,9 @@ final class NoProgramsTests: ServiceTestCase {
     try add("app/key")
     let program = Program(path: "/bin/a", identity: "a")
     for request: ServiceRequest in [
-      .allowProgram(name: "app/key", program: program), .allowProgram(name: "app/key", program: nil),
+      .allowPrograms(name: "app/key", programs: [program], only: false),
+      .allowPrograms(name: "app/key", programs: [program], only: true),
+      .allowPrograms(name: "app/key", programs: nil, only: false),
     ] { assertFailed(try send(.request(request)), "encrypted vault") }
     let limits = Limits(mode: .ask, programs: [program])
     let new = ServiceRequest.add(name: "b", value: "v", description: "", rule: "touch", limits: limits)

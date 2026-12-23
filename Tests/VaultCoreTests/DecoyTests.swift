@@ -225,7 +225,7 @@ final class DecoyTests: ServiceTestCase {
     }
     // The first program is a limit, and others need an approval. Whoever may not use it is told the same.
     for program in [make, tool, make] {
-      try twin { .allowProgram(name: $0, program: program) }
+      try twin { .allowPrograms(name: $0, programs: [program], only: false) }
       for identity in [make.identity, tool.identity, "other", nil] {
         try twin { .read(names: [$0], purpose: .run(program: "make", identity: identity)) }
         try twin({ .read(names: [$0], purpose: .run(program: "make", identity: identity)) }, approving: false)
@@ -241,9 +241,29 @@ final class DecoyTests: ServiceTestCase {
       try twin { .moveIn(names: [$0], limits: [self.open]) }
       try looksAlike()
     }
-    try twin { .allowProgram(name: $0, program: Program(path: "x", identity: "")) }
-    try twin { .allowProgram(name: $0, program: nil) }
-    try twin { .allowProgram(name: $0, program: nil) }
+    // Several at once, one of them new, a replaced list, and then fewer, which needs no approval.
+    let three = [make, tool, Program(path: "/opt/bin/other", identity: "cdhash H\"22\"")]
+    let lists: [([Program], Bool)] = [
+      (three, false), ([three[2]], false), (three, true), (Array(three.prefix(2)), true), ([make], true),
+      ([tool, three[2]], true), (three, false), ([], false), ([], true),
+      ([make, Program(path: "relative", identity: "x")], false),
+      ([make, Program(path: "relative", identity: "x")], true),
+      ((0..<21).map { Program(path: "/bin/\($0)", identity: "\($0)") }, true),
+    ]
+    for (programs, only) in lists {
+      try twin({ .allowPrograms(name: $0, programs: programs, only: only) }, approving: false)
+      try looksAlike()
+      try twin { .allowPrograms(name: $0, programs: programs, only: only) }
+      for identity in three.map(\.identity) {
+        try twin { .read(names: [$0], purpose: .run(program: "make", identity: identity)) }
+      }
+      try looksAlike()
+    }
+    try twin { .allowPrograms(name: $0, programs: nil, only: true) }
+    XCTAssertEqual(try listed("app/one").programs, [three[1], three[2], make], "Not all were refused")
+    try twin { .allowPrograms(name: $0, programs: [Program(path: "x", identity: "")], only: false) }
+    try twin { .allowPrograms(name: $0, programs: nil, only: false) }
+    try twin { .allowPrograms(name: $0, programs: nil, only: false) }
     try looksAlike()
     // A real one can be made broker-only, so a decoy can too.
     try twin { .protect(name: $0, rule: "https://a.example/me") }
@@ -275,8 +295,13 @@ final class DecoyTests: ServiceTestCase {
       { .finishMove(name: $0) }, { .reopen(name: $0) }, { .exportValue(name: $0, key: Data()) },
       { .verify(name: $0, value: "x", key: Data()) }, { .moveIn(names: [$0], limits: [.strictest]) },
       // These come last, because the first one stays.
-      { .allowProgram(name: $0, program: self.make) }, { .allowProgram(name: $0, program: nil) },
-      { .allowProgram(name: $0, program: Program(path: "x", identity: "")) },
+      { .allowPrograms(name: $0, programs: [self.make], only: false) },
+      { .allowPrograms(name: $0, programs: nil, only: false) },
+      { .allowPrograms(name: $0, programs: [Program(path: "x", identity: "")], only: false) },
+      { .allowPrograms(name: $0, programs: [self.make, self.tool], only: false) },
+      { .allowPrograms(name: $0, programs: [self.make, self.tool], only: true) },
+      { .allowPrograms(name: $0, programs: [self.make], only: true) },
+      { .allowPrograms(name: $0, programs: [self.make, Program(path: "x", identity: "y")], only: true) },
       { .read(names: [$0], purpose: .run(program: "make", identity: self.make.identity)) },
       { .read(names: [$0], purpose: .run(program: "make")) }, { .read(names: [$0], purpose: .show) },
     ]
@@ -624,8 +649,10 @@ final class DecoyTests: ServiceTestCase {
       (.setUsername(name: "app/a", username: "x"), "username"),
       (.protect(name: "app/a", rule: "touch"), "protect"),
       (.moveIn(names: ["app/a", "app/new"], limits: [open, open]), "move-in"),
-      (.allowProgram(name: "app/a", program: nil), "program"),
-      (.allowProgram(name: "app/a", program: make), "program"),
+      (.allowPrograms(name: "app/a", programs: nil, only: false), "program"),
+      (.allowPrograms(name: "app/a", programs: [make], only: false), "program"),
+      (.allowPrograms(name: "app/a", programs: [make, tool], only: false), "programs"),
+      (.allowPrograms(name: "app/a", programs: [make], only: true), "programs"),
       (.limit(name: "app/a", to: .strictest), "mode"), (.expire(name: "app/a", date: ""), "expires"),
       (.allow(rule), "allow"), (.finishMove(name: "app/a"), "moved"), (.reopen(name: "app/a"), "verify"),
       (.verify(name: "app/a", value: "x", key: Data()), "verify"),
@@ -712,6 +739,58 @@ final class DecoyTests: ServiceTestCase {
     XCTAssertEqual(try value("app/a"), .decoy("value-a"))
     XCTAssertEqual(try value("app/b"), .decoy("value-b"))
   }
+
+  /// Every value gives time for the next one.
+  func testASlowOrAbandonedBackupIsNoAlert() throws {
+    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let names = (0..<6).map { "app/\($0)" }
+    for (index, name) in names.enumerated() {
+      XCTAssertEqual(try restore(name, "value", isDecoy: index % 2 == 0 ? true : nil), .done)
+    }
+    func value(_ name: String, from peer: Peer) throws -> ServiceMessage {
+      let reply = try send(.request(.reopen(name: name)), from: peer)
+      guard case .lock(let lock, _) = reply else { return reply }
+      return try send(.request(.exportValue(name: name, key: keys.open(lock))), from: peer)
+    }
+    let slow = other()
+    XCTAssertEqual(try allow(backup, from: slow).reply, .done)
+    now += 290
+    for (index, name) in names.enumerated() {
+      XCTAssertEqual(try value(name, from: slow), index % 2 == 0 ? .decoy("value") : .values(["value"]))
+      now += 50
+    }
+    XCTAssertEqual(try alerts(), [])
+    // Halfway, the program stops or waits too long.
+    for isGone in [true, false] {
+      let peer = other()
+      XCTAssertEqual(try allow(backup, from: peer).reply, .done)
+      XCTAssertEqual(try value(names[0], from: peer), .decoy("value"))
+      XCTAssertEqual(try value(names[1], from: peer), .values(["value"]))
+      if isGone { service.disconnected(peer) } else { now += 301 }
+      XCTAssertEqual(try alerts(), [], "The user approved it")
+      // The rest is not part of it any more, and a decoy is refused like any other.
+      let rest = try names[2...3].map { try value($0, from: peer) }
+      assertDenied(rest[0], "approval")
+      XCTAssertEqual(rest[0], rest[1])
+      XCTAssertEqual(try alerts().map(\.name), [names[2]])
+      try clear()
+    }
+    // One that nobody approved stays, also after an approved one that stopped halfway.
+    service.disconnected(try asking(backup))
+    let peer = other()
+    XCTAssertEqual(try allow(backup, from: peer).reply, .done)
+    XCTAssertEqual(try value(names[0], from: peer), .decoy("value"))
+    service.disconnected(peer)
+    XCTAssertEqual(try alerts().map(\.name), [""])
+    XCTAssertEqual(try alerts().map(\.count), [1])
+  }
+  /// A program that asks, and does not wait for the user.
+  private func asking(_ request: ServiceRequest) throws -> Peer {
+    let peer = other()
+    _ = try challenge(request, from: peer)
+    return peer
+  }
+
   private func restore(
     _ name: String, _ value: String, rule: String = "touch", limits: Limits? = nil, expires: String? = nil,
     username: String? = nil, from peer: Peer? = nil, isDecoy: Bool? = true

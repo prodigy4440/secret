@@ -128,7 +128,8 @@ other is a `broker`. A `decoy` can have any rule but `otp`, because changing its
 other credential.
 
 A credential with `programs` can be used only by `secret run` with one of them, by `broker` and by
-agent access. Each program has:
+agent access. A code never has them, because `run` cannot use one: adding it, and opening a backup that has
+it, are refused. Each program has:
 
 | Field | Meaning |
 |---|---|
@@ -363,21 +364,24 @@ The `programs` in the file always stay, also with a production name. They are sa
 credential, in both places, so it never exists without them, even if the restore stops halfway. Without
 `programs`, every program can use it.
 
-The preview shows the result for each one, with its programs. If any would be `open`, the user must also type `open`. If the
-file allows more than the user's default, the credential is first saved with the stricter of both. The
-service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
-are, and each is named with the command that changes it. The expiry date is saved together with the
-credential.
+The preview shows the result for each one, with its programs, and which of them can run any other program. If
+any would be `open`, the user must also type `open`. If the file allows more than the user's default, the
+credential is first saved with the stricter of both. The service then asks for each one, with its old and
+new mode. After the first refusal, the others stay as they are, and each is named with the command that
+changes it. The expiry date is saved together with the credential.
 
-A credential that exists is never changed. If its mode, programs or expiry date differ from the file, for example
-after a restore that was interrupted, both are shown with the command to use the file's.
+A credential that exists is never changed. If its mode, programs or expiry date differ from the file, for
+example after a restore that was interrupted, both are shown with the command to use the file's. That command
+replaces the whole list of programs at once. If the settings here are damaged, it always has the whole list.
 
 A program is the same one here if its `identity` or its `path` is the same, because an update can
-change the identity.
+change the identity. If only the path is the same, the preview mentions it.
 
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
-dates are left out and listed. A credential with `programs` is skipped there, because every program could
-ask for it. So is a decoy, because it would look like a real credential.
+dates are left out and listed, and codes are skipped. A credential with `programs` loses its limit there, so
+that a Mac that cannot use the service can still get it back. The preview shows which limit is lost. Before
+anything is written, the user must type `yes`, because every program can then ask for these credentials. A decoy is
+skipped there, because it would look like a real credential.
 
 A decoy comes back as a decoy, with the value in the file. The preview says which ones are decoys, after the
 passphrase of the file was typed.
