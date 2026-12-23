@@ -35,7 +35,7 @@ cd secret
 
 Both are safe to run. They never open your Keychain or ask for Touch ID.
 
-`./install.sh` builds your checkout and replaces `~/.local/bin/secret`. If you use the isolated service, run `secret service update` afterwards to approve your build. You can switch back the same way from a release.
+`./install.sh` builds your checkout and replaces `~/.local/bin/secret`. If you use the isolated service, it runs `secret service update` instead, so that you can approve your build. You can switch back the same way from a release.
 
 ## Find your way around
 

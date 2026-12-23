@@ -65,15 +65,23 @@ variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
 variant blind VaultCore/PlainVault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Released versions, for the updates that people will really do.
-released() { # name, tag
+released() { # name, tag, sed expression for its commands
   mkdir "$work/$1.src"
   # Not through a pipe, because tar can stop reading before git has written the end.
   git archive -o "$work/$1.tar" "$2"
   tar -xf "$work/$1.tar" -C "$work/$1.src"
+  if [[ ${3:-} ]]; then
+    local commands="$work/$1.src/Sources/secret/ServiceCommand.swift"
+    cp "$commands" "$work/$1.commands"
+    sed -i '' "$3" "$commands"
+    if cmp -s "$commands" "$work/$1.commands"; then echo "No change for $1"; return 1; fi
+  fi
   "$work/$1.src/Integration/build.sh" "$work/$1" "$work/$1.src"
 }
 released released v0.6.0 & jobs+=($!)
 released previous v0.7.0 & jobs+=($!)
+# Works, but finds one credential too few.
+released forgetful v0.7.0 's/^      print(version, entries)$/      print(version, entries - 1)/' & jobs+=($!)
 # Claims to be approved, so only the service itself can refuse it.
 # Lets in every program, treats every user as this one and trusts any program with its name.
 weak() {
@@ -420,10 +428,14 @@ check "nothing was prepared" isolated generate moving/last
 # v0.7.0 stops before it has replaced anything, and then after it has run.
 printf 'fail folder' > "$plan-stage"
 if ! service "$link" yes downgrade && says "add --cancel"; then ok "a failure before the change is reported"; else bad "a failure before the change is reported"; fi
-check "it can be cancelled" "$link" service downgrade --cancel
-printf 'fail started' > "$plan-stage"
-if ! service "$link" yes downgrade && says "Everything is as before"; then ok "a failure after the start is reported"; else bad "a failure after the start is reported"; fi
 rm "$plan-stage"
+if ! service "$link" no downgrade && says "ready for it already" && says "all agent access ends"; then ok "the details are shown again"; else bad "the details are shown again"; fi
+check "it can be cancelled" "$link" service downgrade --cancel
+# v0.7.0 runs, and then misses a credential.
+sudo mv "$kept" "$work/kept.good"
+sudo cp "$work/forgetful" "$kept"
+if ! service "$link" yes downgrade && says "This version is running again"; then ok "a failure after v0.7.0 has run is reported"; else bad "a failure after v0.7.0 has run is reported"; fi
+sudo mv "$work/kept.good" "$kept"
 check "this version still runs" sudo cmp "$folder/bin/secret" "$secret"
 refuse "no files left behind" leftovers
 check "changes work again" isolated delete moving/last --yes

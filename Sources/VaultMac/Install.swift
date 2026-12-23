@@ -116,7 +116,7 @@ package enum Installer {
   /// macOS itself uses group IDs just below 400.
   /// The last version without the vault. An update from it keeps a copy, to go back with. The copy is not
   /// in `folder`, because the uninstall of v0.7.0 stops at files that it does not know.
-  static let keptVersion = "0.7.0"
+  package static let keptVersion = "0.7.0"
   static let keptFolder = folder + " " + keptVersion
   static let kept = keptFolder + "/secret"
   static let accountIDs: ClosedRange<uid_t> = 200...390

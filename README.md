@@ -117,7 +117,7 @@ Extract the new release and run this inside its folder:
 ./install.sh
 ```
 
-If you use the service, this also updates it and converts what it has stored. The service accepts only the exact version you approved, so it shows the version and code hash and asks for your password. Then it offers to move what is still in the login Keychain into the vault. For scripts, `./secret service update --no-import` leaves out that question.
+If you use the service, this also updates it and converts what it has stored. The service accepts only the exact version you approved, so it shows the version and code hash and asks for your password. Then it offers to move what is still in the login Keychain into the vault. This needs an administrator of the Mac. For scripts, `./secret service update --no-import` leaves out that question.
 
 If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
 
@@ -129,7 +129,7 @@ If the new version does not start or cannot read your credentials, the old one i
 secret service downgrade      # Shows what changes, then goes back
 ```
 
-The update keeps a copy of v0.7.0 that only an administrator can change, and this installs it again. If v0.7.0 does not work, this version returns. Without a copy, or if other users of this Mac also have credentials, the command only prepares yours and says what is left to do.
+The update keeps a copy of v0.7.0 that only an administrator can change, and this installs it again. If v0.7.0 does not work, this version returns. Without a copy, or if other users of this Mac also have credentials, the command only prepares yours and says what is left to do. v0.7.0 then runs for everyone on this Mac.
 
 New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. If it was only prepared, `secret service downgrade --cancel` ends that. v0.7.0 refuses to start on the vault without this preparation.
 
@@ -174,7 +174,7 @@ Check these claims on your own Mac by running `Integration/attack.sh --live` fro
 
 ### Build your own version
 
-A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout. It updates an existing service. Without one, run `secret service install` afterwards. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/VaultMac/Install.swift`, so that both can be installed.
+A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout. It updates an existing service. Without one, run `secret service install` afterwards. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/VaultMac/Install.swift`, and the folder in `install.sh` and `install-binary.sh`, so that both can be installed.
 
 ## How often to approve
 

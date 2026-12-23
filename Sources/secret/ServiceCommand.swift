@@ -425,10 +425,11 @@ enum ServiceCommand {
     // Shown for the same reason as in an update. Only an administrator can change this file.
     let kept = before.others.isEmpty ? Installer.keptHashes() : nil
     var code = ""
-    if !before.isPrepared {
+    // Shown again if this was prepared earlier, perhaps days ago.
+    if !before.isPrepared || kept != nil {
       print(
         """
-        This \(kept == nil ? "prepares your credentials for" : "goes back to") v0.7.0\(kept == nil ? "" : " with all your credentials"), including those you added or changed since.
+        This \(kept == nil ? "prepares your credentials for" : "goes back to") v0.7.0\(kept == nil ? "" : " with your credentials"), including those you added or changed since.
 
         With v0.7.0:
           every credential asks for approval each time
@@ -441,10 +442,21 @@ enum ServiceCommand {
         print("\nThese cannot be included, because they are damaged or need a newer version:")
         for name in before.left { print("  " + name) }
       }
-      print("\nDecoys cannot be included either. Approve the next prompt to see which ones are decoys.")
-      if let kept { print("\nv0.7.0, saved by the update:\n     \(kept.joined(separator: "\n     "))\n") }
+      print("\nDecoys cannot be included either.")
+      if let kept {
+        print("\nv0.7.0 will then run for every user of this Mac. The update saved this copy of it:")
+        for hash in kept { print("     " + hash) }
+        print()
+      }
+      if before.isPrepared {
+        print("Your credentials are ready for it already.")
+      } else {
+        print("Approve the next prompt to see which ones are decoys.")
+      }
       print("Nothing changes before you have also entered your password.")
       try ask("yes", "Type yes to continue: ")
+    }
+    if !before.isPrepared {
       // Always asked, or this would tell any program whether there are some.
       let reply = try ServiceClient.installed().perform(.decoys) {
         try EnclaveKeys.prove($0, request: $1, uid: getuid())
@@ -457,13 +469,7 @@ enum ServiceCommand {
         code = try propose(.downgrade)
       }
     }
-    if kept != nil {
-      if before.isPrepared {
-        print("Your credentials are ready for v0.7.0. This now goes back to it.")
-        try ask("yes", "Type yes to continue: ")
-      }
-      return try goBack(code)
-    }
+    if kept != nil { return try goBack(code) }
     print("Your credentials are ready for v0.7.0.")
     let others = try downgradePlan().others
     guard others.isEmpty else {
@@ -489,8 +495,11 @@ enum ServiceCommand {
     let admin = try administrator("downgrade")
     try? admin.input.write(contentsOf: Data((code + "\n").utf8))
     guard admin.line() == "prepared" else { throw stopped(admin, "Nothing was changed") }
-    print("Your credentials are ready. Now v0.7.0 is installed.")
+    print("Your credentials are ready. Installing v0.7.0...")
     guard admin.wait() == 0 else {
+      if (try? InstallRecord.installed().version) == Installer.keptVersion {
+        throw Failure("Installing v0.7.0 did not finish. Look at secret service status")
+      }
       // If v0.7.0 has run, this version has already ended the preparation.
       let isPrepared = (try? downgradePlan().isPrepared) ?? true
       throw Failure(
@@ -498,7 +507,8 @@ enum ServiceCommand {
           + (isPrepared
             ? "Your credentials may still be ready for it, and then nothing in the vault can be changed. Run "
               + "secret service downgrade to try again, or add --cancel to stay with this version"
-            : "Everything is as before, except that all agent access has ended"))
+            : "This version is running again, and all agent access has ended. Check your credentials with "
+              + "secret list. If v0.7.0 changed something, approval settings and expiry dates may be lost"))
     }
     print("v0.7.0 is running with your credentials. Allow agents again where you need them.")
     print("To return to this version, run ./install.sh from its release.")
