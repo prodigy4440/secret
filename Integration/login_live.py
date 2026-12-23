@@ -1,5 +1,6 @@
 """Runs login-live.sh with a test build, playing the person and Claude Code:
 login_live.py NEW_PROGRAM keep|back|broken|interrupt|leave"""
+import filecmp
 import os
 import pathlib
 import sys
@@ -67,9 +68,13 @@ def look(_):
 
 
 def interrupt(_):
-    """Ctrl-C, once the part with administrator rights is at work."""
-    time.sleep(3)
-    return "\x03"
+    """Ctrl-C, once the part with administrator rights has replaced the program."""
+    installed = "/Library/Application Support/Secret/bin/secret"
+    for _ in range(300):
+        if filecmp.cmp(installed, new, shallow=False):
+            return "\x03"
+        time.sleep(0.2)
+    raise AssertionError("the update never started")
 
 
 START = ("have a backup you made after your last change? Type yes to continue: ", "yes\n")
