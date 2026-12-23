@@ -179,7 +179,7 @@ copy, or removed all of it.
 | `vault.new` | Made from the files of v0.7.0. Those stay the real ones until the user's own chip has opened it and the update is finished. Then it is renamed to `vault` |
 | `vault.old` | Replaced after v0.7.0 had taken over again. Kept only to say which credentials it alone has. Older ones get a number, as in `vault.old.2` |
 | `downgrade.json` | The files beside it were made for v0.7.0. `digest` and `history` tell whether it has used them. Until then, nothing in `vault` can be changed |
-| `entries/.tmp-downgrade` | v0.7.0 deletes it when it starts, so its absence shows that it did |
+| `entries/.tmp-downgrade` | v0.7.0 deletes it when it starts, so its absence beside `vault` shows that it did |
 
 `vault/damaged/` has the damaged files of v0.7.0, unchanged: `entry-ID`, `grant-ID` and `history.log`. A
 record that cannot be read, when all agent access is removed, also moves there as `entry-ID`, because it

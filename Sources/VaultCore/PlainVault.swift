@@ -283,10 +283,14 @@ package struct PlainVault {
 
   /// Deletes everything that belongs to a user here, after an encrypted vault has replaced it.
   func removeAll(uid: UserID) throws {
+    // First, because without it the rest belongs to nobody.
+    let record = user(uid).appendingPathComponent("keys.json")
+    if files.exists(record) { try files.delete(record) }
+    try files.flush(user(uid))
     for folder in [entries(uid), grantFolder(uid), unresolvedFolder(uid)] where files.exists(folder) {
       try files.removeAll(folder)
     }
-    for name in ["history.log", "history.log.old", "keys.json"] {
+    for name in ["history.log", "history.log.old"] {
       let file = user(uid).appendingPathComponent(name)
       if files.exists(file) { try files.delete(file) }
     }

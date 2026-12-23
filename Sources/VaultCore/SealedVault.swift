@@ -114,6 +114,14 @@ package final class SealedVault {
     return found
   }
 
+  /// Whether no copy of the key can ever be opened. False if one only cannot be read now.
+  func hasLostKey() -> Bool {
+    keyFiles.allSatisfy { copy in
+      do { _ = try IndexKey(file: read(copy)) } catch { return error is Damaged || !files.exists(copy) }
+      return false
+    }
+  }
+
   /// `derived` is what the chip made from `lock`. If this fails, try the next lock. Repairs a damaged
   /// copy of the key file.
   package func unlock(_ lock: IndexKey, with derived: Data) throws {
