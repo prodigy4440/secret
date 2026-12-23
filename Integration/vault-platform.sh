@@ -164,7 +164,7 @@ if [[ $chip ]]; then
 fi
 
 intrusion() { # runs the window and the intruder, and leaves the results in files
-  "$probe" window 4 > "$work/window" &
+  "$probe" window 4 leave > "$work/window" &
   local pid=$!
   for _ in {1..40}; do grep -q ready "$work/window" && break; sleep 0.25; done
   sleep 1
@@ -177,10 +177,15 @@ if [[ $live || ${CI:-} ]]; then
   echo "Checking a window against input from other programs"
   if [[ $live ]]; then
     echo "A test window opens. Click in it, type abc and press Return."
-    "$probe" window 60 > "$work/window"
+    for _ in 1 2 3; do
+      "$probe" window 60 type > "$work/window"
+      if ! grep -q "end=typed.*right=no" "$work/window"; then break; fi
+      echo "The window got other text than abc. Check Caps Lock and try again."
+    done
     if grep -q "end=typed.*right=yes" "$work/window"; then ok "typing on the keyboard is accepted"
     else bad "typing on the keyboard is accepted: $(tail -1 "$work/window")"; fi
-    echo "A second window opens for a few seconds. Do not type or click."
+    echo "Another window opens and closes by itself. Do not type or click."
+    sleep 2
   fi
   intrusion
   if grep -q "end=changed" "$work/window"; then ok "text set by another program is noticed"
@@ -193,7 +198,11 @@ if [[ $live || ${CI:-} ]]; then
 fi
 
 if [[ $live ]]; then
-  confirm() { local answer; read -r -p "$1 Type yes or no: " answer; [[ $answer = yes ]]; }
+  confirm() { # asks again after anything else, such as a Return meant for a window
+    local answer=
+    until [[ $answer = yes || $answer = no ]]; do read -r -p "$1 Type yes or no: " answer || exit 1; done
+    [[ $answer = yes ]]
+  }
   echo
   echo "Checking notifications"
   osascript -e 'display notification "This is a test." with title "secret"' || true

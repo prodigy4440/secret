@@ -141,7 +141,7 @@ System Integrity Protection is still required everywhere. Today's installer refu
 
 The passphrase is typed only into a window that the approved `secret` opens, never in the terminal, where another program could start `secret` and type for the user. The window uses macOS's protected keyboard input and shows the service's exact prompt text. It refuses typing and text set by other programs, as far as macOS reports that.
 
-Without a graphical session, such as over SSH, a passphrase cannot be used, just like Touch ID. Only `open` entries work there.
+Without a graphical session, such as over SSH, a passphrase cannot be used, just like Touch ID. `open` entries should work there, but the chip has not been tested over SSH.
 
 ### Checking it
 
@@ -416,20 +416,20 @@ Steps 13 and 14 can move to a later release without holding up the rest.
 
 ## Assumptions to confirm in step 1
 
-Checked on 2026-12-23 on macOS 27 with small test programs, without special rights:
+Checked on 2026-12-23 with `Integration/vault-platform.sh --live` on the user's Mac with macOS 27, and on GitHub's computers:
 
 | Assumption | Result |
 |---|---|
-| A program can read another account's terminal session leader and its start time | Confirmed for a root process. Not yet as `_secret` |
-| Whether the screen is locked can be read | The value is readable. Not yet as `_secret`, nor while locked |
-| Sleep can be detected | The two system clocks differ as expected. On a Mac that never slept, the difference can be slightly below zero, which must not stop the service |
+| A program can read another account's terminal session leader and its start time | Confirmed from a separate account. A closed terminal and a reused process number are noticed |
+| Whether the screen is locked can be read | Confirmed from a separate account, for locking and unlocking |
+| Sleep can be detected | Confirmed with a real sleep. On a Mac that never slept, the difference between the two system clocks can be slightly below zero, which must not stop the service |
 | Commands started by Claude Code have no terminal | True for this session's commands |
-| Swift Crypto works on Linux and Windows | Its documentation names Linux and Windows on ARM. Windows on Intel must be tested |
+| Swift Crypto works on Linux and Windows | Confirmed on Intel computers: both compute the same bytes as a Mac. Swift 6.4.4 could not use the newest Visual Studio on Windows, but the 2022 version works |
 | Programs of the same user can read the environment of others | Confirmed. The design therefore promises no more |
-| The passphrase window can refuse input made by programs | Not tested. If not, the design drops that promise and says so |
-| The chip can open the index key while the screen is locked, over SSH and from a scheduled job | Not tested. Without it, `open` works only while the user is signed in and the screen is unlocked |
-| `secret` can show a macOS notification | Not tested. Alerts do not depend on it |
-| The real v0.7.0 can take over again after `downgrade` | Its storage code read a new entry in a small test with a software key. The full return, with the chip and the real installer, is tested in step 6. If that fails, going back needs a backup made before the update |
+| The passphrase window can refuse input made by programs | Confirmed on GitHub's Mac: key presses from another program are blocked, and text it sets is noticed. On the user's Mac, the other program had no permission to try. Real typing is accepted. One of two tries there got other text than asked for, for a reason the test does not record |
+| The chip can open the index key while the screen is locked, over SSH and from a scheduled job | Confirmed from a background job, also while locked. Not tested over SSH, so the design does not promise `open` there yet |
+| `secret` can show a macOS notification | The user saw one made with macOS's `osascript`. Alerts still do not depend on it |
+| The real v0.7.0 can take over again after `downgrade` | Its real storage code reads a new entry, which `Integration/older.sh` checks with software keys. The full return, with the chip and the real installer, is tested in step 6. If that fails, going back needs a backup made before the update |
 
 ## Left to the builder
 

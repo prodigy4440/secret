@@ -97,19 +97,25 @@ final class Window: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private let field = NSSecureTextField(frame: NSRect(x: 20, y: 20, width: 360, height: 24))
   private var window: NSWindow!
   private let seconds: TimeInterval
+  private let message: String
   private var blocked = 0
   private var accepted = 0
   private var known = ""
 
-  init(seconds: TimeInterval) { self.seconds = seconds }
+  init(seconds: TimeInterval, typing: Bool) {
+    self.seconds = seconds
+    message =
+      typing
+      ? "Type abc and press Return. This is a test, so never type a real passphrase."
+      : "Do not type here. This window closes by itself after a few seconds."
+  }
 
   func applicationDidFinishLaunching(_ note: Notification) {
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 400, height: 110), styleMask: [.titled, .closable],
       backing: .buffered, defer: false)
     window.title = "Test window for secret"
-    let text = NSTextField(
-      wrappingLabelWithString: "Type abc and press Return. This is a test, so never type a real passphrase.")
+    let text = NSTextField(wrappingLabelWithString: message)
     text.frame = NSRect(x: 20, y: 55, width: 360, height: 40)
     window.contentView?.addSubview(text)
     window.contentView?.addSubview(field)
@@ -194,10 +200,10 @@ case "watch" where args.count == 5:
     try (old + line).write(to: log, atomically: true, encoding: .utf8)
     usleep(500_000)
   }
-case "window" where args.count == 3:
+case "window" where args.count == 4:
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
-  let window = Window(seconds: Double(args[2]) ?? 60)
+  let window = Window(seconds: Double(args[2]) ?? 60, typing: args[3] == "type")
   app.delegate = window
   withExtendedLifetime(window) { app.run() }
 case "intrude" where args.count == 3: intrude(pid_t(args[2]) ?? 0)
