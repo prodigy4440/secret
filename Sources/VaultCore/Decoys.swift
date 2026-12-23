@@ -71,13 +71,12 @@ enum Decoy {
   private static let letters = lower + lower.uppercased() + digits
 
   /// Starts a prompt about several credentials. Has no names in it, because one could look like a part of
-  /// this sentence.
+  /// this sentence. Short, because it comes on top of the limit of a prompt.
   static func opening(_ decoys: Int, of count: Int) -> String {
     guard decoys < count else { return "These are decoys. A program is looking for credentials. " }
     return "\(decoys) of these \(count) \(decoys == 1 ? "is a decoy" : "are decoys"), "
       + (count - decoys == 1 ? "the other is real. " : "the others are real. ")
   }
-  static let longestOpening = 56
 
   /// Kinds of keys with a check sum are left out, because a wrong one would tell without any request.
   static func value(for name: String) -> String {
@@ -218,14 +217,6 @@ extension Service {
     guard let backup = backups.removeValue(forKey: peer) else { return }
     // If this fails, the user is told about it once more.
     try? vault.forgetBackup(backup, uid: peer.uid)
-  }
-
-  /// What a prompt can start with counts for every request for several, whether or not one is a decoy.
-  func maximumPrompt(_ request: ServiceRequest, uid: UserID) throws -> Int {
-    guard case .read(let names, _) = request, names.count > 1, try vault.isSealed(uid: uid) else {
-      return request.maximumPrompt
-    }
-    return request.maximumPrompt - Decoy.longestOpening
   }
 
   /// Tells the user about decoys in this request, and about earlier requests for others.

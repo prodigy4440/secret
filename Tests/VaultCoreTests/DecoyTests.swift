@@ -587,34 +587,62 @@ final class DecoyTests: ServiceTestCase {
     }
   }
 
-  func testTheStartCountsForTheLimitOfEveryPrompt() throws {
-    let long = (0..<3).map { "\($0)" + String(repeating: "a", count: 40) }
-    for name in long.dropLast() { try add(name) }
-    try decoy(long[2])
-    for count in [10, 11, 60] {
-      // One is real and one is not, but both or neither fit.
-      let short = String(repeating: "b", count: count)
-      try add(short)
-      now += 61
-      let replies = try [[long[0], long[1], short], [long[0], long[2], short]].map {
-        let peer = other()
+  /// Only the request's own text counts, or a refusal or a missing session would tell which ones are decoys.
+  func testADecoyChangesNothingAboutTheLimit() throws {
+    let long = ["x", "y"].map { String(repeating: $0, count: 60) }
+    for name in long { try add(name) }
+    let opening = Decoy.opening(1, of: 3)
+    let ending = ", and allow any use in this terminal for 15 minutes"
+    /// The answers about a real one and a decoy, if the text of the request has this many bytes.
+    func replies(_ size: Int, _ limits: Limits? = nil) throws -> [ServiceMessage] {
+      let rest = size - "show \(long[0]), \(long[1]),  in the terminal".utf8.count
+      let names = ["r", "d"].map { String(repeating: $0, count: rest) }
+      try add(names[0])
+      try decoy(names[1])
+      for name in limits == nil ? [] : names { try allow(.limit(name: name, to: limits!)) }
+      return try names.map {
+        now += 61
+        let peer = other(process: 101)
         defer { _ = try? send(.cancel, from: peer) }
-        return try send(.request(.read(names: $0, purpose: .show)), from: peer)
+        let reply = try send(.request(read(long[0], long[1], $0)), from: peer)
+        guard case .challenge(let challenge) = reply else { return reply }
+        try clear()
+        // Asked again, now without the alerts of the other requests.
+        now += 61
+        return .names([
+          try self.challenge(read(long[0], long[1], $0), from: peer).text
+            .replacingOccurrences(of: $0, with: "NAME"), "\(challenge.takesPassphrase)",
+        ])
       }
-      if count == 60 {
-        for reply in replies { assertFailed(reply, "too long") }
-        continue
-      }
-      for reply in replies {
-        guard case .challenge(let challenge) = reply else { return XCTFail("\(reply)") }
-        XCTAssertLessThanOrEqual(
-          challenge.text.components(separatedBy: ". ALERT")[0].utf8.count, 200)
-      }
-      try clear()
     }
+    func texts(_ replies: [ServiceMessage]) throws -> [String] {
+      try replies.map {
+        guard case .names(let all) = $0 else { throw Failure("Refused: \($0)") }
+        try clear()
+        return all[0]
+      }
+    }
+    let fitting = try texts(replies(200))
+    XCTAssertFalse(fitting[0].contains("decoy"))
+    XCTAssertEqual(fitting[1], opening + fitting[0])
+    let refused = try replies(201)
+    assertFailed(refused[0], "too long")
+    XCTAssertEqual(refused[0], refused[1])
+
+    try clear()
+    for name in long { try allow(.limit(name: name, to: session)) }
+    // The last size at which the session still fits, and the next one.
+    for (size, isAdded) in [(200 - ending.utf8.count, true), (201 - ending.utf8.count, false)] {
+      let both = try texts(replies(size, session))
+      XCTAssertEqual(both[0].hasSuffix("in the terminal" + (isAdded ? ending : "")), true, both[0])
+      XCTAssertEqual(both[1], opening + both[0])
+    }
+  }
+
+  func testTheStartOfAPromptIsShort() {
     for count in 2...64 {
       for decoys in 1...count {
-        XCTAssertLessThanOrEqual(Decoy.opening(decoys, of: count).utf8.count, Decoy.longestOpening)
+        XCTAssertLessThanOrEqual(Decoy.opening(decoys, of: count).utf8.count, 56)
       }
     }
   }

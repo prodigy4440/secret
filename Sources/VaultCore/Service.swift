@@ -903,17 +903,16 @@ package final class Service: @unchecked Sendable {
           limits: limits, notices: notices))
     if request == .check, vault.sealing { text = "check that approving works with isolated credentials" }
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
-    let maximum = try maximumPrompt(request, uid: peer.uid)
-    if text.utf8.count + addition.utf8.count <= maximum {
+    if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
       text += addition
     } else {
       // Nothing is covered that the prompt does not say.
       opening = []
     }
-    guard !hasHiddenText(text), text.utf8.count <= maximum else {
+    guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
-    // `maximum` has room for this whether or not one is a decoy, or a refusal would tell which ones are.
+    // Not part of the limit, or a refusal or a missing session would tell which ones are decoys.
     text = try mentionDecoys(text, about: request, from: peer)
     let keys = try vault.keys(uid: peer.uid)
     var takesPassphrase = try vault.checker(uid: peer.uid) != nil
