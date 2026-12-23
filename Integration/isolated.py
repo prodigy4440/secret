@@ -541,7 +541,9 @@ def backup_without_service():
     put(x=("v", "", ""))
     (work / "down.backup").unlink(missing_ok=True)
     out = run("backup", "down.backup", steps=twice)
-    assert "Prompt: Export all 1 credentials to" in out and version("down.backup") == 1
+    # The service has no entries, but can still take the approval.
+    assert ("Service prompt: Export" if SEALED else "\nPrompt: Export") + " all 1 credentials to" in out, out
+    assert version("down.backup") == 1
     assert "exists  x" in run("restore", "down.backup", steps=first, service="broken")
     out = run("restore", "down.backup", "--apply", steps=first, ok=False, service="broken")
     assert "Simulated service problem" in out
@@ -1062,6 +1064,7 @@ STEPS = ("approved", "marked", "saved", "verified", "ended", "deleted")
 
 def importing():
     reset()
+    shutil.rmtree(work / "audit", ignore_errors=True)
     long = "n" * 81
     code = f"otpauth://totp/secret?secret={SEED}&algorithm=SHA1&digits=6&period=30"
     put(app__key=("value-1", "a note", ""), app__prod__key=("value-2", "", ""), app__touch=("value-3", "", "touch"),
