@@ -45,15 +45,21 @@ extension Move {
         try checkFits(name, description: text)
         // Everything except the value, which is only read after the approval.
         try BackupEntry(name: name, value: "unchanged", description: text, rule: rule).check()
-        var limits = rule.isEmpty && !production(name) ? usual : .strictest
+        let asks = !rule.isEmpty || production(name)
+        var limits = asks ? .strictest : usual
         if let copy = copies[name] {
           try check(name, equals: copy)
-          limits = copy.since == nil ? .strictest : Limits(mode: copy.mode ?? .ask, minutes: copy.minutes)
+          if !asks { limits = Self.limits(of: copy) }
         }
         moving.append(Arrival(name: name, description: text, rule: rule, limits: limits))
       } catch { staying.append(Problem(name: name, reason: "\(error)")) }
     }
     return (moving, staying)
+  }
+
+  private static func limits(of copy: IsolatedEntry) -> Limits {
+    // With damaged settings, it asks every time.
+    copy.since == nil ? .strictest : Limits(mode: copy.mode ?? .ask, minutes: copy.minutes)
   }
 
   private func show(_ arrivals: [Arrival]) {
@@ -94,6 +100,8 @@ extension Move {
     guard Platform.sealing else {
       throw Failure("This needs the encrypted vault, which this service does not use yet")
     }
+    // An interruption after the last one leaves only the mark.
+    if apply { places.forgetFinishedMoves() }
     let plan = try plan(Set(store.names()))
     guard !plan.moving.isEmpty || !plan.staying.isEmpty else {
       return print("Nothing to import. The login Keychain has no credentials.")
@@ -159,8 +167,8 @@ extension Move {
 
   // MARK: Moving
 
-  /// One approval covers each group. With `skipping`, an entry whose value cannot be kept stays, and does
-  /// not stop the others.
+  /// One approval covers each group. With `skipping`, an entry that cannot be moved stays, and does not
+  /// stop the others.
   private func bring(_ arrivals: [Arrival], skipping: Bool = false) throws -> (moved: Int, staying: [Problem])
   {
     // A problem with these files would otherwise stop the move halfway.
@@ -171,7 +179,7 @@ extension Move {
       let group = Array(arrivals[start..<min(start + Self.groupSize, arrivals.count)])
       let originals: [String: BackupEntry]
       do {
-        try places.change(.moveIn(names: group.map(\.name)))
+        try places.change(.moveIn(names: group.map(\.name), limits: group.map(\.limits)))
         try Platform.reached(.approved)
         let read = try read(group, skipping: skipping)
         originals = read.originals
@@ -181,13 +189,14 @@ extension Move {
         let message = "Moved \(moved) of \(arrivals.count), then stopped: \(error). Run the command again."
         throw error is Denied ? Denied(message) : Failure(message)
       }
-      let copies = Set(try places.entries().map(\.name))
+      let copies = Dictionary(uniqueKeysWithValues: try places.entries().map { ($0.name, $0) })
       let limits = Dictionary(uniqueKeysWithValues: group.map { ($0.name, $0.limits) })
       let names = group.map(\.name).filter { originals[$0] != nil }
-      try each(names, after: moved, of: arrivals.count) { name in
-        try bring(originals[name]!, limits: limits[name]!, hasCopy: copies.contains(name))
+      let stopped = try each(names, after: moved, of: arrivals.count) { name in
+        try bring(originals[name]!, limits: limits[name]!, copy: copies[name], skipping: skipping)
       }
-      moved += names.count
+      staying += stopped
+      moved += names.count - stopped.count
     }
     return (moved, staying)
   }
@@ -203,13 +212,13 @@ extension Move {
       let name = arrival.name
       do {
         guard login[name]?.count == 1, try isUnchanged(arrival) else {
-          throw Denied("It has changed in the login Keychain. Run the command again")
+          throw Failure("It has changed in the login Keychain. Run the command again")
         }
         let entry = BackupEntry(
           name: name, value: try store.read(name), description: arrival.description, rule: arrival.rule)
         try entry.check()
         originals[name] = entry
-      } catch let error as Failure where skipping {
+      } catch  where skipping {
         staying.append(Problem(name: name, reason: "\(error)"))
       } catch {
         let message = "Nothing was moved. Problem with \(name): \(error)"
@@ -225,21 +234,29 @@ extension Move {
       && store.policy(arrival.name).hasSameBytes(as: arrival.rule)
   }
 
-  private func bring(_ entry: BackupEntry, limits: Limits, hasCopy: Bool) throws {
+  private func bring(_ entry: BackupEntry, limits: Limits, copy: IsolatedEntry?, skipping: Bool) throws {
     let name = entry.name
-    if !hasCopy {
+    if let copy {
+      // The original may have been protected since.
+      if Self.limits(of: copy) != limits { try places.change(.limit(name: name, to: limits)) }
+    } else {
       try places.change(
         .add(
           name: name, value: entry.value, description: entry.description,
           rule: entry.rule.isEmpty ? "touch" : entry.rule, limits: limits))
     }
     try Platform.reached(.saved)
-    try places.verify(name, entry.value)
+    let differ = Failure.differ(name)
+    do { try places.verify(name, entry.value) } catch let error as Failure
+      where skipping && "\(error)" == "\(differ)"
+    { throw Staying(reason: "\(differ)") }
     try Platform.reached(.verified)
     let arrival = Arrival(name: name, description: entry.description, rule: entry.rule, limits: limits)
-    guard try store.read(name).hasSameBytes(as: entry.value), try isUnchanged(arrival) else {
-      throw Failure("It changed in the login Keychain during the move")
-    }
+    do {
+      guard try store.read(name).hasSameBytes(as: entry.value), try isUnchanged(arrival) else {
+        throw skipping ? differ : Failure("It changed in the login Keychain during the move")
+      }
+    } catch  where skipping { throw Staying(reason: "\(error)") }
     try places.removeAccess(name, helping: true)
     try Platform.reached(.ended)
     try store.delete(name)

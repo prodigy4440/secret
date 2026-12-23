@@ -581,6 +581,7 @@ check "gone from the login store" test "$(cat "$work/setup/store.json")" = "{}"
 check "it opens" after_setup run --env V=moving/in -- /bin/sh -c 'test "$V" = made-up'
 if after_setup info moving/in > "$work/output" 2>&1 && says "Mode session, 15 minutes"; then ok "it has the default"; else bad "it has the default"; fi
 rm "$plan-passphrase"
+check "no session is left" after_setup lock
 refuse "Touch ID was not set up" after_setup run --env V=moving/in -- /bin/sh -c true
 refuse "no passphrase in any file" sudo grep -rqF "$one" "$data"
 if service "$link" "delete 1 isolated credential" uninstall; then ok "uninstall"; else bad "uninstall"; fi

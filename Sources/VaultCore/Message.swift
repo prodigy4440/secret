@@ -38,8 +38,9 @@ package enum ServiceRequest: Codable, Equatable {
   case deleteLogin(name: String, code: Bool)
   case protect(name: String, rule: String)
   /// Before the client moves these from the login Keychain. It then adds each one, and may compare
-  /// each copy that an interrupted move left, once.
-  case moveIn(names: [String])
+  /// each copy that an interrupted move left, once. None of them may open more freely than `limits`,
+  /// which has one for each name.
+  case moveIn(names: [String], limits: [Limits])
   /// Removes one entry that an approved move has just released on this connection.
   case finishMove(name: String)
   /// The next two let the client prove that an entry it has just added can be opened again.

@@ -138,7 +138,10 @@ package enum Platform {
       FileHandle.standardError.write(Data("Prompt closed\n".utf8))
       throw Denied("Authentication failed")
     }
-    if setting["FIXTURE_SERVICE_DENY"] != nil { throw Denied("Authentication failed") }
+    // "1", or a part of the prompts to refuse.
+    if let part = setting["FIXTURE_SERVICE_DENY"], part == "1" || text.contains(part) {
+      throw Denied("Authentication failed")
+    }
     if setting["FIXTURE_SERVICE_DIES"] != nil { hosts.forEach { $0.stop() } }
   }
 

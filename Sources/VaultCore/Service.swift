@@ -158,6 +158,8 @@ package final class Service: @unchecked Sendable {
   private var added: [Peer: [String: Data]] = [:]
   /// Copies from an interrupted move that an approved one may still compare, as they were then.
   private var leftover: [Peer: [String: Data]] = [:]
+  /// How freely each credential of an approved move may open.
+  private var arriving: [Peer: [String: Limits]] = [:]
   /// Entries released by an approved move, as they were then.
   private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Entries that an approved backup may still open, as they were then.
@@ -242,6 +244,7 @@ package final class Service: @unchecked Sendable {
     refuse(peer)
     added[peer] = nil
     leftover[peer] = nil
+    arriving[peer] = nil
     moving[peer] = nil
     exporting[peer] = nil
     changes[peer] = nil
@@ -604,6 +607,8 @@ package final class Service: @unchecked Sendable {
         logRejected(request, "failed", uid: peer.uid)
         throw error
       }
+      let approved = arriving[peer]?[name]
+      let limits = approved.map { limits?.stricter($0) ?? $0 } ?? limits
       return try logged(request, uid: peer.uid) {
         try add(
           name, value: value, description: description, rule: rule, username: username, limits: limits,
@@ -619,9 +624,11 @@ package final class Service: @unchecked Sendable {
     case .verify(let name, let value, let key) where leftover[peer]?[name] != nil:
       let known = leftover[peer]
       leftover[peer]?[name] = nil
-      guard try unchanged(name, in: known, uid: peer.uid).open(with: key).hasSameBytes(as: value) else {
-        throw Failure.differ(name)
+      let entry = try unchanged(name, in: known, uid: peer.uid)
+      guard let approved = arriving[peer]?[name], entry.limits.tightens(approved) else {
+        throw Denied("\(name) opens more freely than you approved")
       }
+      guard try entry.open(with: key).hasSameBytes(as: value) else { throw Failure.differ(name) }
       return .done
     case .verify(let name, let value, let key):
       let entry = try unchanged(name, in: added[peer], uid: peer.uid)
@@ -669,6 +676,10 @@ package final class Service: @unchecked Sendable {
     if case .deleteDamaged(let id) = request {
       guard id.wholeMatch(of: #/[0-9a-f]{64}|[0-9a-f]{32}/#) != nil else { throw Failure("Unknown entry") }
       return
+    }
+    if case .moveIn(let names, let limits) = request {
+      guard names.count == limits.count else { throw Failure("Unsupported message") }
+      try limits.forEach(check)
     }
     let names = request.names
     guard (1...64).contains(names.count), Set(names).count == names.count else {
@@ -733,13 +744,16 @@ package final class Service: @unchecked Sendable {
     // v0.7.0 and its files have no kinds.
     if try vault.isSealed(uid: uid) {
       details.kind = Kind(rule: rule)
-      let normal = try vault.defaultLimits(uid: uid)
-      details.limits =
-        production(name) || details.kind == .code ? .strictest : limits?.stricter(normal) ?? normal
+      details.limits = details.kind == .code ? .strictest : try newLimits(name, limits, uid: uid)
     }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
       name: name, uid: uid, replacing: false)
+  }
+
+  private func newLimits(_ name: String, _ limits: Limits?, uid: UserID) throws -> Limits {
+    let normal = try vault.defaultLimits(uid: uid)
+    return production(name) ? .strictest : limits?.stricter(normal) ?? normal
   }
 
   private func check(
@@ -844,7 +858,7 @@ package final class Service: @unchecked Sendable {
           guard !all.entries.isEmpty || isEnough else { throw Failure("No isolated credentials to back up") }
           names = all.entries.map(\.name)
         }
-        if case .moveIn(let all) = request {
+        if case .moveIn(let all, _) = request {
           try vault.checkModern(uid: peer.uid)
           names = try all.filter { try vault.contains($0, uid: peer.uid) }
         }
@@ -980,6 +994,12 @@ package final class Service: @unchecked Sendable {
   /// What an approval, or using an entry without one, depends on.
   private func limits(_ request: ServiceRequest, entries: [Vault.Entry], uid: UserID) throws -> [Limits] {
     if case .setDefault = request { return [try vault.defaultLimits(uid: uid)] }
+    if case .moveIn(let names, let limits) = request {
+      let copies = Set(entries.map(\.details.name))
+      return try zip(names, limits).map { name, limits in
+        try copies.contains(name) ? limits : newLimits(name, limits, uid: uid)
+      }
+    }
     return request.dependsOnLimits ? entries.map(\.limits) : []
   }
 
@@ -1273,7 +1293,8 @@ package final class Service: @unchecked Sendable {
           uptime() + Self.moveSeconds
         )
       }
-      if case .moveIn = request {
+      if case .moveIn(let names, _) = request {
+        arriving[peer, default: [:]].merge(zip(names, waiting.limits)) { $1 }
         leftover[peer] = Dictionary(
           uniqueKeysWithValues: zip(waiting.entries.map(\.details.name), waiting.fingerprints))
       }
@@ -1582,7 +1603,7 @@ extension ServiceRequest {
       .lock:
       return []
     case .allow(let rule): return [rule.name]
-    case .read(let names, _), .moveIn(let names): return names
+    case .read(let names, _), .moveIn(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
     case .renameLogin(let from, let to, let code):
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
@@ -1790,11 +1811,18 @@ extension ServiceRequest {
       case .code: return grant?.codePrompt ?? ""
       }
     case .read(_, .move): return "move \(list) to the login Keychain"
-    case .moveIn(let names):
-      guard names.count > 1 else { return "move \(list) from the login Keychain into the vault" }
+    case .moveIn(let names, _):
+      let ways: [(Mode, String)] = [(.open, "open without asking"), (.session, "ask once in each terminal")]
+      let how = ways.compactMap { mode, text in
+        let count = limits.filter { $0.mode == mode }.count
+        return count == 0 ? nil : (names.count == 1 ? "it" : "\(count) of them") + " will " + text
+      }
+      let text =
+        "move \(names.count == 1 ? list : "\(names.count) credentials") from the login Keychain into the vault"
+        + (how.isEmpty ? "" : ", where " + how.joined(separator: " and "))
       // The terminal shows the full list.
-      return "move \(names.count) credentials from the login Keychain into the vault"
-        + (list.utf8.count <= 100 ? ": \(list)" : "")
+      let isShort = names.count > 1 && list.utf8.count <= 100
+      return isShort && text.utf8.count + list.utf8.count + 2 <= maximumPrompt ? text + ": " + list : text
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"
     case .read(_, .output): return "give \(list) to another program or file"

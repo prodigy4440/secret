@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -50,8 +51,9 @@ def run(*args, steps=(), service=str(vault), ok=True, limit=15, **env):
 
 
 def isolated():
-    out = run("list")
-    return sorted(line.split()[0] for line in out.splitlines() if line.endswith("(isolated)"))
+    """Everything that the service has, also after an unfinished move."""
+    return sorted(line.split()[0] for line in run("list").splitlines()
+                  if re.search(r"\((isolated(, \w+)?|in both places)\)$", line))
 
 
 def value(name):
@@ -1101,15 +1103,6 @@ def importing():
     for steps in ([("Do you have", "\n")], [("Do you have", "no\n"), ("path", "\n")]):
         out = run("vault", "import", "--apply", steps=steps, ok=False, FIXTURE_DENY="1")
         assert "Cancelled" in out and "rompt: " not in out, out
-    # One that changes its rule after the preview is not moved as if it had none.
-    def protect(_):
-        entries = json.loads(store.read_text())
-        entries["app/key"]["rule"] = "touch"
-        store.write_text(json.dumps(entries))
-        return "yes\n"
-    assert "changed" in run("vault", "import", "--apply", steps=[("Do you have", protect)], ok=False)
-    assert isolated() == [] and list(grants.glob("*.json"))
-    store.write_text(before[0])
     file = work / "import.backup"
     refused = run("vault", "import", "--apply", steps=[("Do you have", "no\n"), ("path", f"{file}\n")], ok=False)
     assert "bad name" in refused and isolated() == [], refused
@@ -1119,8 +1112,8 @@ def importing():
     store.write_text(json.dumps({**entries, "big": {"value": "v" * 9000, "description": "", "rule": ""}}))
     out = run("vault", "import", "--apply", steps=BACKED_UP)
     assert out.count("rompt: ") == 1, out
-    assert ("Service prompt: move 5 credentials from the login Keychain into the vault: "
-            "app/key, app/prod/key, app/touch, big, github/token") in out, out
+    assert ("Service prompt: move 5 credentials from the login Keychain into the vault, "
+            "where 2 of them will ask once in each terminal: app/key, app/prod/key, app/touch, big, github/token") in out, out
     assert "big: Expected 1" in out and "Moved 4 credentials into the vault" in out, out
     assert "value-" not in out and "tok_" not in out
     for hint in ("secret access allow codex app/key --expires 36h", str(work),
@@ -1215,6 +1208,7 @@ def interrupted_imports():
                 assert out.count("rompt: ") == 1, (where, out)
             else:
                 assert "Nothing to import" in run("vault", "import", "--apply")
+            assert not (work / "audit" / "moving" / "unfinished").exists(), where
             assert login() == {} and json.loads(run("access", "list")) == [], where
             assert json.loads(run("list", "--json")) == sorted(start), where
             assert "Mode session" in run("info", "app/a") and "Mode ask\n" in run("info", "app/prod/b"), where
@@ -1261,8 +1255,53 @@ def import_in_groups():
     assert "Moved 0 of 6, then stopped at many/064" in out and "run the command again" in out, out
     run("delete", "many/064", "--yes", "--from", "service")
     run("vault", "import", "--apply", steps=BACKED_UP + keeping(), limit=60)
-    assert login() == {} and json.loads(run("list", "--json")) == list(many)
+    assert login() == {} and json.loads(run("list", "--json")) == list(many) == isolated()
     assert value("many/000") == "value-0" and value("many/069") == "value-69"
+
+
+def later_groups():
+    """What one group could not do is said for all of them."""
+    if not SEALED:
+        return
+    many = {f"many/{number:03}": (f"value-{number}", "", "") for number in range(70)}
+    reset()
+    put(**many)
+    out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False, limit=60, FIXTURE_SERVICE_DENY="move 6 credentials")
+    assert "Moved 64 of 70, then stopped: Authentication failed" in out and "Nothing was moved" not in out, out
+    assert set(login()) == set(list(many)[64:]) and isolated() == list(many)[:64]
+    reset()
+    put(**many)
+    out = run("vault", "import", "--apply", steps=BACKED_UP, limit=60, FIXTURE_FAIL_READ="many/065")
+    assert "Moved 69 credentials" in out and "many/065: Simulated refusal" in out, out
+    assert "Nothing was moved" not in out and list(login()) == ["many/065"] and len(isolated()) == 69
+
+
+def approved_modes():
+    if not SEALED:
+        return
+    reset()
+    run("vault", "default", "open", steps=[("Type open", "open\n")])
+    put(a=("value-a", "", ""), b=("value-b", "", ""), c=("value-c", "", "touch"))
+    out = run("move", "a", "--to", "service", steps=YES)
+    assert "Service prompt: move a from the login Keychain into the vault, where it will open without asking\n" in out.replace("\r", ""), out
+    put(b=("value-b", "", ""), c=("value-c", "", "touch"))
+    out = run("vault", "import", "--apply", steps=BACKED_UP + keeping())
+    assert "into the vault, where 1 of them will open without asking: b, c" in out, out
+    assert "Mode open" in run("info", "b") and "Mode ask\n" in run("info", "c")
+    # A copy that opens more freely than its original may now.
+    for command in ("move", "import"):
+        for step in (None, "verified"):
+            reset()
+            run("vault", "default", "session")
+            put(x=("value-x", "", ""))
+            run("move", "x", "--to", "service", steps=YES, ok=False, FIXTURE_STOP_MOVE="saved")
+            assert "Mode session" in run("info", "x")
+            put(x=("value-x", "", "touch"))
+            args = ["move", "x", "--to", "service"] if command == "move" else ["vault", "import", "--apply"]
+            steps = YES if command == "move" else BACKED_UP + ([] if step else keeping())
+            out = run(*args, steps=steps, ok=not step, **({"FIXTURE_STOP_MOVE": step} if step else {}))
+            assert "x  ask\n" in out and "will ask once" not in out and "Mode ask\n" in run("info", "x"), out
+            assert bool(login()) == bool(step)
 
 
 def imports_keep_what_differs():
@@ -1277,20 +1316,34 @@ def imports_keep_what_differs():
         entries = json.loads(store.read_text())
         entries["x"][("value", "description", "rule")[field]] = other
         store.write_text(json.dumps(entries))
-        out = run("vault", "import", "--apply", steps=BACKED_UP, ok=field != 0)
-        assert "differ" in out and "value-" not in out, out
-        assert "x" in login() and "both places" in run("list"), out
+        out = run("vault", "import", "--apply", steps=BACKED_UP)
+        assert "x: The two copies of x differ" in out and "value-" not in out and "Moved 1 credential " in out, out
+        assert list(login()) == ["x"] and "both places" in run("list") and isolated() == ["x", "y"], out
     reset()
     put(x=("before", "", ""))
-    out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False, FIXTURE_CHANGE_MOVE="x")
-    assert "changed" in out and login()["x"][0] == "after"
+    out = run("vault", "import", "--apply", steps=BACKED_UP, FIXTURE_CHANGE_MOVE="x")
+    assert "x: The two copies of x differ" in out and "Moved 0 credentials" in out and login()["x"][0] == "after", out
+    # One that changes its rule after the preview is not moved as if it had none.
+    reset()
+    put(x=("value-x", "", ""), y=("value-y", "", ""))
+
+    def protect(_):
+        put(x=("value-x", "", "touch"), y=("value-y", "", ""))
+        return "yes\n"
+    out = run("vault", "import", "--apply", steps=[("Do you have", protect)])
+    assert "x: It has changed" in out and list(login()) == ["x"] and isolated() == ["y"], out
+    # Nobody approved.
+    out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False, FIXTURE_SERVICE_DENY="1")
+    assert "Moved" not in out and list(login()) == ["x"], out
     # The same name in two keychains, and one whose copy is damaged.
     reset()
     put(x=("v", "", ""), y=("v", "", ""))
     assert "x: " in run("vault", "import", FIXTURE_TWICE="x").split("These stay")[1]
     # macOS did not let it be read.
-    out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False, FIXTURE_FAIL_READ="y")
-    assert set(login()) == {"x", "y"} and isolated() == [] and "Simulated refusal" in out, out
+    out = run("vault", "import", "--apply", steps=BACKED_UP, FIXTURE_FAIL_READ="y")
+    assert list(login()) == ["y"] and isolated() == ["x"] and "y: Simulated refusal" in out, out
+    reset()
+    put(x=("v", "", ""), y=("v", "", ""))
     run("move", "x", "--to", "service", steps=YES, ok=False, FIXTURE_STOP_MOVE="saved")
     file = damage("x")
     assert f"damaged:{file.stem}" in run("vault", "import").split("These stay")[1]
@@ -1298,7 +1351,8 @@ def imports_keep_what_differs():
     grants.mkdir(parents=True, exist_ok=True)
     (grants / "bad.json").write_text("junk")
     out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False)
-    assert "bad.json" in out and "y" in login() and isolated() == [], out
+    assert "bad.json" in out and "rompt: " not in out and "Moved" not in out, out
+    assert "y" in login() and isolated() == [], out
     (grants / "bad.json").unlink()
 
 
@@ -1373,16 +1427,86 @@ def ending_access():
         store.write_text(json.dumps(old))
         run("rename", "x", "z", service=service)
         assert names() == ["locked", "other"]
+        # Nothing ends if the new name is taken.
+        run("rename", "locked", "other", service=service, ok=False)
+        run("generate", "other", "--keychain", service=service, ok=False)
+        assert names() == ["locked", "other"]
     # An approval that is still open for the old entry does not count for a new one.
     process, _ = start("access", "allow", "codex", "z", service="none", FIXTURE_PROMPT_SECONDS="4")
     time.sleep(1)
     run("delete", "z", "--yes", service=None)
     out = process.communicate("", timeout=20)[0]
     assert process.returncode and "revoked" in out and names() == ["locked", "other"], out
-    # Access that cannot be read could belong to it.
-    (grants / "bad.json").write_text("junk")
-    assert "bad.json" in run("delete", "other", "--yes", service=None, ok=False) and "other" in login()
-    (grants / "bad.json").unlink()
+    put(z=("v", "", ""))
+    process, _ = start("access", "allow", "codex", "z", service="none", FIXTURE_PROMPT_SECONDS="4")
+    time.sleep(1)
+    run("delete", "z", "--yes", "--from", "keychain")
+    out = process.communicate("", timeout=20)[0]
+    assert process.returncode and "revoked" in out and names() == ["locked", "other"], out
+
+
+def old_access_and_new_entries():
+    """Access that outlived its entry, as v0.7.0 and Keychain Access leave it, never works for a new one."""
+    names = lambda: sorted(rule["name"] for rule in json.loads(run("access", "list", service=None)))
+    file, env = work / "old.backup", work / "old.env"
+    env.write_text("KEY=value\n")
+    for service in ("broken", None, str(vault)):
+        reset()
+        shutil.rmtree(work / "audit", ignore_errors=True)
+        file.unlink(missing_ok=True)
+        put(old__KEY=("v", "", ""))
+        run("backup", str(file), "--keychain", steps=twice, service=service)
+        ways = [(["generate", "old/KEY", "--keychain"], []),
+                (["set", "old/KEY", "--keychain"], [(HIDDEN, "v\n")]),
+                (["add", "old/KEY", "--keychain"], [("description", "\n"), (HIDDEN, "v\n")]),
+                (["import", str(env), "old", "--apply", "--keychain"], []),
+                (["restore", str(file), "--apply", "--keychain"], first),
+                (["move", "old/KEY", "--to", "keychain"], [])]
+        for args, steps in ways:
+            if service == "broken" and args[0] in ("restore", "move") or service is None and args[0] == "move":
+                continue
+            reset()
+            put(old__KEY=("v", "", ""), other=("v", "", ""))
+            for name in ("old/KEY", "other"):
+                run("access", "allow", "codex", name, service=None)
+            put(other=("v", "", ""))
+            if args[0] == "move":
+                run("generate", "old/KEY")
+            assert names() == ["old/KEY", "other"], args
+            out = run(*args, steps=steps, service=service)
+            assert "old/KEY" in login() and names() == ["other"], (service, args, out)
+            run("access", "revoke", "--all", service=None)
+
+
+def unreadable_access():
+    """One bad file does not hold up everything, unless it could allow access to the new name."""
+    names = lambda: sorted(rule["name"] for rule in json.loads(run("access", "list", service=None)))
+    for service in (None, str(vault)):
+        reset()
+        shutil.rmtree(work / "audit", ignore_errors=True)
+        put(x=("v", "", ""), y=("v", "", ""), z=("v", "", ""))
+        for name in "xyz":
+            run("access", "allow", "codex", name, service=None)
+        bad = grants / "bad.json"
+        bad.write_text("junk")
+        out = run("delete", "x", "--yes", service=service)
+        assert "Removed agent access" in out and str(bad) in out and "x" not in login(), out
+        assert str(bad) in run("rename", "y", "y2", service=service) and "y2" in login()
+        bad.unlink()
+        assert names() == ["z"]
+        newer = lambda grant: json.dumps({"version": 3, "grant": grant})
+        for content in (newer({"name": "new"}), newer({"names": ["a"]}), None):
+            bad.write_text(content or "junk")
+            bad.chmod(0o600 if content else 0)
+            for args in (["rename", "z", "new"], ["generate", "new", "--keychain"]):
+                out = run(*args, service=service, ok=False)
+                assert str(bad) in out and "new" not in login() and "Removed" not in out, (content, out)
+            bad.unlink()
+            assert names() == ["z"]
+        bad.write_text(newer({"name": "another"}))
+        run("rename", "z", "new", service=service)
+        bad.unlink()
+        assert names() == [] and "new" in login()
 
 
 def help_is_unchanged():
@@ -1396,7 +1520,8 @@ def help_is_unchanged():
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
-              imports_keep_what_differs, setting_up, ending_access, help_is_unchanged,
+              later_groups, approved_modes, imports_keep_what_differs, setting_up, ending_access,
+              old_access_and_new_entries, unreadable_access, help_is_unchanged,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,

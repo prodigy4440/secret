@@ -226,7 +226,7 @@ package enum Installer {
       try say("ready")
       var line = readLine()
       // A passphrase is set up here, because no other administrator's half can run at the same time.
-      while let code = line, code.hasPrefix("confirm ") {
+      if let code = line, code.hasPrefix("confirm ") {
         try confirm(String(code.dropFirst(8)), uid: uid)
         try say("confirmed")
         line = readLine()

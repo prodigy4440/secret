@@ -8,7 +8,7 @@ import VaultTesting
 final class MoveInTests: ServiceTestCase {
   override var sealing: Bool { true }
 
-  private let two = ServiceRequest.moveIn(names: ["app/key", "app/new"])
+  private let two = ServiceRequest.moveIn(names: ["app/key", "app/new"], limits: [.strictest, .strictest])
 
   /// What the client does to compare a copy that an interrupted move left.
   private func compare(_ value: String, from peer: Peer? = nil) throws -> ServiceMessage {
@@ -19,7 +19,8 @@ final class MoveInTests: ServiceTestCase {
 
   func testThePromptSaysHowMany() throws {
     XCTAssertEqual(
-      try challenge(.moveIn(names: ["app/key"])).text, "move app/key from the login Keychain into the vault")
+      try challenge(.moveIn(names: ["app/key"], limits: [.strictest])).text,
+      "move app/key from the login Keychain into the vault")
     _ = try send(.cancel)
     XCTAssertEqual(
       try challenge(two).text,
@@ -27,9 +28,68 @@ final class MoveInTests: ServiceTestCase {
     _ = try send(.cancel)
     let many = (10..<74).map { "some/long/name/for/a/credential/\($0)" }
     XCTAssertEqual(
-      try challenge(.moveIn(names: many)).text, "move 64 credentials from the login Keychain into the vault")
+      try challenge(.moveIn(names: many, limits: many.map { _ in .strictest })).text,
+      "move 64 credentials from the login Keychain into the vault")
     assertFailed(
-      try send(.request(.moveIn(names: many + ["more"])), from: Peer(uid: 501, connection: UUID())), "64")
+      try send(
+        .request(.moveIn(names: many + ["more"], limits: (0..<65).map { _ in .strictest })),
+        from: Peer(uid: 501, connection: UUID())), "64")
+  }
+
+  func testThePromptSaysHowTheyWillOpen() throws {
+    let session = Limits(mode: .session, minutes: 15)
+    let open = Limits(mode: .open)
+    XCTAssertEqual(try approve(.setDefault(open)), .done)
+    func text(_ names: [String], _ limits: [Limits]) throws -> String {
+      // Many refusals within a minute pause every prompt.
+      defer {
+        _ = try? send(.cancel)
+        now += 60
+      }
+      return try challenge(.moveIn(names: names, limits: limits)).text
+    }
+    let start = "from the login Keychain into the vault, where"
+    XCTAssertEqual(try text(["a"], [open]), "move a \(start) it will open without asking")
+    XCTAssertEqual(try text(["a"], [session]), "move a \(start) it will ask once in each terminal")
+    XCTAssertEqual(
+      try text(["a", "b", "c", "d"], [open, session, open, .strictest]),
+      "move 4 credentials \(start) 2 of them will open without asking and 1 of them will ask once in each "
+        + "terminal: a, b, c, d")
+    // The service decides, not the client.
+    XCTAssertEqual(try text(["app/prod/a"], [open]), "move app/prod/a from the login Keychain into the vault")
+    let long = (10..<74).map { "some/long/name/\($0)" }
+    XCTAssertTrue(try text(long, long.map { _ in open }).hasSuffix("64 of them will open without asking"))
+    XCTAssertEqual(try send(.request(.setDefault(session))), .done)
+    XCTAssertEqual(try text(["a"], [open]), "move a \(start) it will ask once in each terminal")
+    for limits in [[], [open, open], [Limits(mode: .session)], [Limits(mode: .open, minutes: 5)]] {
+      assertFailed(try send(.request(.moveIn(names: ["a"], limits: limits))))
+    }
+  }
+
+  func testNothingIsAddedWithMoreThanWasApproved() throws {
+    let open = Limits(mode: .open)
+    XCTAssertEqual(try approve(.setDefault(open)), .done)
+    XCTAssertEqual(try approve(.moveIn(names: ["a", "b"], limits: [.strictest, open])), .done)
+    // The next group does not end what was said about this one.
+    XCTAssertEqual(try approve(.moveIn(names: ["c"], limits: [open])), .done)
+    for (name, limits) in [("a", open), ("b", open), ("c", nil)] {
+      let new = ServiceRequest.add(
+        name: name, value: "v", description: "", rule: "touch", limits: limits)
+      XCTAssertEqual(try send(.request(new)), .done)
+    }
+    XCTAssertEqual(
+      try ["a", "b", "c"].map { try vault.entry($0, uid: 501).limits.mode }, [.ask, .open, .open])
+  }
+
+  func testACopyThatOpensMoreFreelyIsNotEnough() throws {
+    XCTAssertEqual(try approve(.setDefault(Limits(mode: .open))), .done)
+    try add("app/key")
+    XCTAssertEqual(try vault.entry("app/key", uid: 501).limits.mode, .open)
+    XCTAssertEqual(try approve(two), .done)
+    assertDenied(try compare("value-one"), "more freely")
+    XCTAssertEqual(try approve(two), .done)
+    XCTAssertEqual(try send(.request(.limit(name: "app/key", to: .strictest))), .done)
+    XCTAssertEqual(try compare("value-one"), .done)
   }
 
   func testItChangesNothingByItself() throws {
@@ -67,7 +127,7 @@ final class MoveInTests: ServiceTestCase {
     assertDenied(try send(.request(two)), "authenticator code")
     try add("app/key")
     try Data("damaged".utf8).save(to: entryFile("app/key"))
-    assertFailed(try send(.request(.moveIn(names: ["app/key"]))))
+    assertFailed(try send(.request(.moveIn(names: ["app/key"], limits: [.strictest]))))
   }
 
   /// The first backup on a Mac with only a passphrase is made before anything is in the vault.
@@ -82,7 +142,7 @@ final class MoveInTests: ServiceTestCase {
 
 final class PlainMoveInTests: ServiceTestCase {
   func testTheFilesOfTheOldVersionHaveNoSuchApproval() throws {
-    assertFailed(try send(.request(.moveIn(names: ["app/key"]))), "encrypted vault")
+    assertFailed(try send(.request(.moveIn(names: ["app/key"], limits: [.strictest]))), "encrypted vault")
     assertFailed(try send(.request(.export(login: 3, production: false, path: "/tmp/a"))), "No isolated")
   }
 }

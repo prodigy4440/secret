@@ -131,6 +131,14 @@ package enum GrantFormat {
     return try JSONEncoder().encode(Envelope(version: 2, grant: rule))
   }
 
+  /// Whether a file that cannot be used now could still allow access to `name`, for example with a newer
+  /// version of this program.
+  package static func couldAllow(_ name: String, _ data: Data) -> Bool {
+    guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+    let grant = json["grant"] as? [String: Any] ?? json
+    return (grant["name"] as? String).map { $0 == name } ?? true
+  }
+
   package static func decode(_ data: Data) throws -> AccessRule {
     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
       throw Failure("Expected a grant")

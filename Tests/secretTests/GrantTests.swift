@@ -38,6 +38,14 @@ final class GrantTests: XCTestCase {
     XCTAssertThrowsError(try file.matching(.codex, project, now: start))
   }
 
+  func testWhichUnreadableFilesCouldAllowAccess() {
+    for (text, expected) in [
+      ("junk", false), ("", false), ("[]", false), (#"{"version":2,"grant":{"name":"a""#, false),
+      (#"{"version":3,"grant":{"name":"a"}}"#, true), (#"{"version":3,"grant":{"name":"b"}}"#, false),
+      (#"{"name":"a","new":1}"#, true), (#"{"name":"b"}"#, false), (#"{"version":3,"names":["b"]}"#, true),
+    ] { XCTAssertEqual(GrantFormat.couldAllow("a", Data(text.utf8)), expected, text) }
+  }
+
   func testTheCommandThatAllowsTheSameAgain() throws {
     func command(_ kind: AccessRule.Kind, minutes: Int = 0, hours: Double = 24, fields: String? = nil) throws
       -> String?

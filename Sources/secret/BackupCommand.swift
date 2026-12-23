@@ -160,10 +160,13 @@ extension Places {
         try store.audit.begin("restore", entry.name, native: false)
         if entry.isolated && !toLogin {
           try addChecked(entry)
-        } else if try !store.create(entry) {
-          print("Skipped \(entry.name), which appeared during the restore")
-          store.audit.finish("skipped")
-          continue
+        } else {
+          try freeName(entry.name)
+          guard try store.create(entry) else {
+            print("Skipped \(entry.name), which appeared during the restore")
+            store.audit.finish("skipped")
+            continue
+          }
         }
         restored += 1
         store.audit.finish("success")

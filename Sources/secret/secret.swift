@@ -192,6 +192,7 @@ struct CLI {
       let length = args.count == 3 ? Int(args[2]) ?? 0 : 32
       let value = try password(length: length)
       _ = try store.authorize(name, "generate", creating: true)
+      try places.freeName(name)
       try store.save(name, value, replace: false)
       print("Saved \(name)")
     case ("edit", 4) where args[2] == "--description":
@@ -262,8 +263,7 @@ struct CLI {
       try validate(args[2])
       _ = try store.authorize(name, "rename", force: production(args[2]), detail: args[2])
       try store.audit.begin("rename-to", args[2], native: store.native)
-      // A taken name is refused below, and then nothing may end.
-      if try !store.names().contains(args[2]) { try places.endAccess(to: [name, args[2]]) }
+      try places.freeName(args[2], renaming: name)
       try store.update(name, [kSecAttrAccount as String: args[2]])
     case ("copy", 2), ("pick", 1...2):
       let entry = args[0] == "copy" ? name : try pick(store.names(), query: name)
@@ -283,6 +283,7 @@ struct CLI {
       }
       for (key, value) in rows {
         _ = try store.authorize(key, "import", creating: true)
+        try places.freeName(key)
         try store.save(key, value, replace: false)
         store.audit.finish("success")
       }
@@ -305,6 +306,7 @@ struct CLI {
       let value = try hiddenValue()
       let exists = try store.names().contains(name)
       _ = try store.authorize(name, "set", creating: !exists)
+      try places.freeName(name)
       try store.save(name, value, replace: exists, description: args.count == 4 ? args[3] : nil)
       print("Saved \(name)")
     case ("get", 2):
@@ -312,7 +314,7 @@ struct CLI {
       print(try store.read(name))
     case ("delete", 3) where args.last == "--yes":
       _ = try store.authorize(name, "delete")
-      try places.endAccess(to: [name])
+      try places.endAccess(to: name)
       try store.delete(name)
     default: throw Failure(usage)
     }

@@ -274,12 +274,18 @@ enum ServiceCommand {
     guard enrolled else {
       guard Platform.hasChip else {
         try createVault()
-        return try checkApproval()
+        try checkApproval()
+        return finishSetup()
       }
       let hasTouchID = Platform.hasTouchID
-      try sendKeys(EnclaveKeys.create(touchID: hasTouchID))
-      if chosen == .passphrase || !hasTouchID { try addPassphrase() }
-      return try checkApproval()
+      let ways =
+        try chosen == nil
+        ? chooseWays() : (touchID: hasTouchID, passphrase: chosen == .passphrase || !hasTouchID)
+      try sendKeys(EnclaveKeys.create(touchID: ways.touchID))
+      // `chooseWays` has already warned about using both.
+      if ways.passphrase { try addPassphrase(besides: chosen == .passphrase && hasTouchID) }
+      try checkApproval()
+      return finishSetup()
     }
     let reply = try client.send(.request(.ways))
     if case .failed(let text, _) = reply { throw Failure(text) }

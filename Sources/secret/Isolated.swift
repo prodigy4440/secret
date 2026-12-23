@@ -471,8 +471,11 @@ final class Places {
   /// Agents were allowed to use it under the weaker protection. With `helping`, first says how to allow
   /// it again, so that an interruption cannot lose that.
   func removeAccess(_ name: String, helping: Bool = false) throws {
-    let access = AccessFile()
-    for rule in try access.rules() where rule.name == name {
+    try remove(AccessFile().rules().filter { $0.name == name }, helping: helping)
+  }
+
+  private func remove(_ rules: [AccessRule], helping: Bool = false) throws {
+    for rule in rules {
       if helping, let command = rule.command {
         let folder = rule.workspace.path
         print(
@@ -480,18 +483,46 @@ final class Places {
         )
         print("  " + command)
       }
-      try FileManager.default.removeItem(at: access.file(rule.id))
-      print("Removed agent access \(rule.id) (\(rule.agent.rawValue)) to \(name)")
+      try FileManager.default.removeItem(at: AccessFile().file(rule.id))
+      print("Removed agent access \(rule.id) (\(rule.agent.rawValue)) to \(rule.name)")
     }
   }
 
-  /// For a login entry that is deleted or renamed. Its access would work again with the next one of this
-  /// name.
-  func endAccess(to names: [String]) throws {
+  /// For a login entry that is deleted. Its access would work again with the next one of this name.
+  func endAccess(to name: String) throws {
     guard !store.native else { return }
+    let damaged = try end([name])
+    warn(damaged)
+  }
+
+  /// Just before a login entry gets a free name, by creating it or by renaming `old`. An older version or
+  /// Keychain Access may have left access to that name.
+  func freeName(_ name: String, renaming old: String? = nil) throws {
+    // A taken name is refused later, and then nothing may end.
+    guard !store.native, try !store.names().contains(name) else { return }
+    let access = AccessFile()
+    if let file = try access.readable().damaged.first(where: { access.couldAllow(name, $0) }) {
+      throw Failure(
+        "This grant cannot be read, but could allow access to \(name) later. Update secret, or remove the "
+          + "file: \(file.path)")
+    }
+    let damaged = try end([name] + (old.map { [$0] } ?? []))
+    if old != nil { warn(damaged) }
+  }
+
+  private func end(_ names: [String]) throws -> [URL] {
     // A sandbox can forbid this file. Then only an approval that is open right now could still count.
     try? AccessFile().dropOpenApprovals()
-    for name in names { try removeAccess(name) }
+    let (rules, damaged) = try AccessFile().readable()
+    try remove(rules.filter { names.contains($0.name) })
+    return damaged
+  }
+
+  private func warn(_ damaged: [URL]) {
+    guard !damaged.isEmpty else { return }
+    note(
+      "Damaged grants cannot be used, but were not removed: "
+        + damaged.map(\.path).joined(separator: ", "))
   }
 
   /// Without the service, unfinished moves are only known by a mark.
@@ -561,7 +592,7 @@ final class Places {
       switch args[4] {
       case "login":
         _ = try store.authorize(args[1], "delete")
-        try removeAccess(args[1])
+        try endAccess(to: args[1])
         try store.delete(args[1])
       case "service": try endingAccess(to: [args[1]]) { try change(.delete(name: args[1])) }
       default: throw Failure(usage)

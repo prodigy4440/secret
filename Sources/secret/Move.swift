@@ -57,11 +57,16 @@ struct Move {
     }
   }
 
+  /// An entry that cannot be moved, but does not stop the others.
+  struct Staying: Error { let reason: String }
+
   /// Runs `work` for each name, and says how far it got if one fails. `done` were moved before, of
-  /// `total`.
+  /// `total`. Returns those that stay.
+  @discardableResult
   func each(_ names: [String], after done: Int = 0, of total: Int? = nil, _ work: (String) throws -> Void)
-    throws
+    throws -> [Problem]
   {
+    var staying: [Problem] = []
     if Platform.sealing { try Unfinished.add(nil) }
     try Platform.reached(.marked)
     for (index, name) in names.enumerated() {
@@ -73,9 +78,12 @@ struct Move {
         try work(name)
         Unfinished.remove(name)
         store.audit.finish("success")
+      } catch let error as Staying {
+        staying.append(Problem(name: name, reason: error.reason))
+        continue
       } catch {
         let message =
-          "Moved \(done + index) of \(total ?? names.count), then stopped at \(name): \(error). "
+          "Moved \(done + index - staying.count) of \(total ?? names.count), then stopped at \(name): \(error). "
           + "No credential was lost." + (Platform.sealing ? " To continue, run the command again." : "")
         if error is Denied { throw Denied(message) }
         throw Failure(message)
@@ -83,6 +91,7 @@ struct Move {
       print("Moved \(name)")
     }
     if Platform.sealing { places.forgetFinishedMoves() }
+    return staying
   }
 
   // MARK: To the service
@@ -205,6 +214,7 @@ struct Move {
       if !login.contains(name) {
         let copy = BackupEntry(
           name: name, value: value, description: entry.description, rule: entry.rule)
+        try places.freeName(name)
         guard try store.create(copy) else {
           throw Failure("An entry with this name appeared in the login Keychain")
         }
