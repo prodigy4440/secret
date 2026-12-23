@@ -1994,7 +1994,8 @@ extension ServiceRequest {
     case .forgetOld:
       // As many as fit. The command lists all of them.
       var shown: [String] = []
-      for name in leftBehind where shown.count == 0 || shown.joined().utf8.count + name.utf8.count <= 80 {
+      for name in leftBehind
+      where shown.count == 0 || (shown + [name]).joined(separator: ", ").utf8.count <= 80 {
         shown.append(name)
       }
       let more = leftBehind.count - shown.count

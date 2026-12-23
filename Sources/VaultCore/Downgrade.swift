@@ -262,13 +262,17 @@ extension Vault {
     guard let vault = try open(uid) else { return [] }
     let changed = try onlyInOldFiles(vault, uid)
     guard let old = aside(uid), old.isUnlocked else { return changed }
-    let now = Set(try vault.all().items.map(\.details.name))
+    let now = try vault.all().items.map(\.details)
     let decoys = try old.decoysSetAside()
     let aside = try old.oldDamagedEntries().filter { $0.reason == .setAside && !decoys.contains($0.id) }
       .map { $0.name ?? $0.id }
     let items = try old.all().items.filter { $0.details.kind != .decoy }
-    return Set((items.map(\.details.name) + aside).filter { !now.contains($0) } + changed)
-      .sorted()
+    // A new one with the same name is not the same credential. Only a new one has another date.
+    let gone = items.map(\.details).filter { old in
+      !now.contains { $0.name == old.name && $0.created == old.created }
+    }
+    let lost = aside.filter { name in !now.contains { $0.name == name } }
+    return Set(gone.map(\.name) + lost + changed).sorted()
   }
 
   /// Names of older copies that are not also in the vault. Every change here removes the older copy, so
@@ -302,6 +306,15 @@ extension Vault {
         "Only the older files have the current version of \(names.joined(separator: ", ")). Restore what "
           + "you need from a backup or save it again. Then run secret vault forget-old, which deletes the older "
           + "files")
+    }
+    try checkUnnamedOldFiles(vault, uid)
+  }
+
+  /// Fails if an older file cannot be read, unless it is damaged and the vault has it too.
+  func checkUnnamedOldFiles(_ vault: SealedVault, _ uid: UserID) throws {
+    guard plain.isEnrolled(uid: uid) else { return }
+    guard try !vault.all().problems.contains(where: \.isTemporary) else {
+      throw Failure("Some credentials cannot be read now. Try again")
     }
     for entry in try plain.all(uid: uid).entries {
       // Fails if one cannot be read now.
