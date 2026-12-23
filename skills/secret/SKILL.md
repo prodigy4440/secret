@@ -21,6 +21,7 @@ approval: every time, once in a terminal, or never. Never change that with secre
 secret edit --program or secret vault. If a prompt appears, let the user answer it.
 Never run secret otp or secret login. They are for signing in to sites, and entries marked (isolated, code) give sign-in codes.
 Only the user may run them.
+Never run secret decoy. If secret prints a line with ALERT, stop and tell the user what it says.
 Let the user handle every approval, and never ask for a passphrase. If access fails, stop and report the failure.
 Orca terminals can use ~/.local/bin/secret if the inherited PATH lacks it.
 

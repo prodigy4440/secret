@@ -75,6 +75,7 @@ struct Completion {
     case ("vault", 1) where args == ["import"]: return ["--apply"]
     case ("vault", 1...2) where args[0] == "default": return modes(Array(args.dropFirst()))
     case ("notices", 0): return ["--clear"]
+    case ("decoy", 0): return ["add", "clear", "list"]
     case ("validate", 0): return try profiles()
     case ("doctor", 0), ("version", 0): return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):

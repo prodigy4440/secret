@@ -556,7 +556,7 @@ final class Places {
 
   // MARK: Commands
 
-  /// Releases do not know decoys until v0.8.0 is complete.
+  /// Decoys need the encrypted vault.
   private static let commands = known.union(Platform.sealing ? ["decoy"] : [])
   private static let known: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",

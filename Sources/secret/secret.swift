@@ -36,6 +36,8 @@ let usage = """
   secret edit NAME --expires YYYY-MM-DD | none
   secret lock                            End every session and agent approval now
   secret notices [--clear]               Show uses of open credentials
+  secret decoy add [NAME] | list | clear
+                                         Made-up credentials that tell you when something asks for them
   secret move NAME... --to service|keychain Move entries in or out of the service
                                          New entries go to the service if it is installed. Add
                                          --keychain to add, set, generate or import to avoid that

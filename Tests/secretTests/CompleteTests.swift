@@ -25,7 +25,9 @@ final class CompleteTests: XCTestCase {
   }
 
   func testVault() {
-    XCTAssertTrue(Set(complete("")).isSuperset(of: ["vault", "lock", "notices"]))
+    XCTAssertTrue(Set(complete("")).isSuperset(of: ["vault", "lock", "notices", "decoy"]))
+    XCTAssertEqual(complete("decoy "), ["add", "clear", "list"])
+    XCTAssertEqual(complete("decoy add "), [])
     XCTAssertEqual(complete("vault "), ["default", "forget-old", "import"])
     XCTAssertEqual(complete("vault import "), ["--apply"])
     XCTAssertEqual(complete("vault default "), ["ask", "open", "session"])

@@ -1928,7 +1928,7 @@ def help_names_the_vault():
         out = run(*args, ok=args[0] != "service")
         assert ("vault" in out or "passphrase" in out) == SEALED, out
     help = run("help")
-    for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices"):
+    for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices", "decoy add"):
         assert f"\nsecret {command} " in help, command
 
 
