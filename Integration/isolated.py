@@ -1115,6 +1115,81 @@ def backups_keep_modes():
     assert modes() == {"a": "ask", "l": "session, 15 minutes"}, modes()
 
 
+def backups_keep_programs():
+    if PLAIN:
+        return
+    reset()
+    file = work / "programs.backup"
+    for name in ("a", "b", "c"):
+        run("set", name, steps=[(HIDDEN, f"value-{name}\n")])
+    for name, path in (("a", "/bin/sh"), ("a", "/usr/bin/env"), ("b", "/bin/ls")):
+        run("edit", name, "--program", path)
+    run("edit", "b", "--mode", "session")
+    assert "Backed up 3" in run("backup", str(file), steps=twice)
+    assert b"/bin/" not in file.read_bytes()
+    restore = ["restore", str(file)]
+    limited = {"a": '(isolated, ask, only with "/bin/sh", "/usr/bin/env")',
+               "b": '(isolated, session, 15 minutes, only with "/bin/ls")', "c": "(isolated, ask)"}
+
+    def start(name, program="/bin/sh", **more):
+        return run("run", "--env", f"V={name}", "--", program, "-c", 'echo "<$V>"', **more)
+    reset()
+    out = run(*restore, steps=first)
+    for name, text in limited.items():
+        assert f"new     {name} {text}\n" in out, out
+    # It stops right after saving the first one, which already has its limit.
+    run(*restore, "--apply", steps=first, ok=False, FIXTURE_STOP_MOVE="saved")
+    assert isolated_names() == ["a"] and "Programs /bin/sh, /usr/bin/env\n" in run("info", "a")
+    assert "can be used only by" in run("get", "a", ok=False)
+    assert "<value-a>" in start("a")
+    out = run(*restore, "--apply", steps=first)
+    assert "exists  a\n" in out and "Restored 2 of 2" in out and "In the file" not in out, out
+    # The approval of the mode keeps the programs.
+    assert "change b from ask to session, 15 minutes" in out, out
+    info = run("info", "b")
+    assert "Mode session, 15 minutes\n" in info and "Programs /bin/ls\n" in info, info
+    assert "value-b" not in start("b", ok=False)
+    assert "Programs" not in run("info", "c") and "value-c" in run("get", "c")
+
+    # What exists is never changed, only named.
+    run("edit", "c", "--program", "/bin/ls")
+    run("edit", "a", "--program", "any")
+    out = run(*restore, "--apply", steps=first)
+    assert "Nothing to restore" in out and "Service prompt" not in out, out
+    assert ("run secret edit a --program '/bin/sh', then secret edit a --program '/usr/bin/env'\n") in out, out
+    assert 'Now: ask, only with "/bin/ls", no expiry date. ' in out, out
+    assert "run secret edit c --program any\n" in out and out.count("In the file") == 2, out
+    assert "can be used only by" in run("get", "c", ok=False)
+
+    # With damaged settings, the list saved with the value stays.
+    reset()
+    run(*restore, "--apply", steps=first)
+    for note in vault.glob("users/*/vault/notes/*"):
+        note.write_text("junk")
+    damaged = work / "damaged.backup"
+    out = run("backup", str(damaged), steps=twice)
+    assert "Service prompt: LIMITS AND PROGRAMS UNKNOWN: Export all 3" in out, out
+    assert "The settings of a are damaged" in out and "certain programs may be lost" in out, out
+    out = run("restore", str(damaged), steps=first)
+    assert "exists  a\n" in out, out
+    reset()
+    out = run("restore", str(damaged), "--apply", steps=first)
+    assert f"new     a {limited['a']}\n" in out and 'b (isolated, ask, only with "/bin/ls")' in out, out
+    assert "Programs /bin/sh, /usr/bin/env\n" in run("info", "a")
+
+    # Every program could ask for it in the login Keychain.
+    reset()
+    out = run(*restore, "--apply", "--keychain", steps=first)
+    for name in ("a", "b"):
+        assert f"skipped {name}. It is limited to certain programs" in out, out
+    assert set(login()) == {"c"} and "2 credentials left out" in out, out
+    # With only a passphrase.
+    reset()
+    only = {"FIXTURE_NO_TOUCH": "1", "FIXTURE_PASSPHRASE": "a made-up passphrase"}
+    assert "Restored 3 of 3" in run(*restore, "--apply", steps=first, **only)
+    assert "<value-a>" in start("a", **only) and "Programs /bin/ls\n" in run("info", "b", **only)
+
+
 def interrupted_restores():
     if PLAIN:
         return
@@ -1332,6 +1407,22 @@ def importing():
     assert "Moved 0 credentials" in out, out
     put()
     assert "Nothing to import" in run("vault", "import") and "Nothing to import" in run("vault", "import", "--apply")
+
+
+def imports_keep_programs():
+    if not SEALED:
+        return
+    for apply in (["move", "x", "--to", "service"], ["vault", "import", "--apply"]):
+        reset()
+        run("set", "x", steps=[(HIDDEN, "value-x\n")])
+        run("edit", "x", "--program", "/bin/sh")
+        # As an interrupted move leaves it, when the copy was limited since.
+        put(x=("value-x", "", ""), y=("value-y", "", ""))
+        out = run(*apply, steps=YES if apply[0] == "move" else BACKED_UP + keeping())
+        assert 'x  ask, only with "/bin/sh"\n' in out and "Moved x" in out, out
+        assert "x" not in login() and "Programs /bin/sh\n" in run("info", "x")
+        assert "can be used only by" in run("get", "x", ok=False) and value("x") == "value-x"
+    assert "Programs" not in run("info", "y") and "value-y" in run("get", "y")
 
 
 def import_offers_a_backup():
@@ -1822,10 +1913,6 @@ def allowed_programs():
     out = process.communicate(timeout=20)[0]
     assert process.returncode != 0 and "changed after it was checked" in out and "<" not in out, out
 
-    # A backup would lose the limit.
-    out = run("backup", "limited.backup", ok=False)
-    assert "app/a is limited to certain programs" in out and not (work / "limited.backup").exists(), out
-
     # Without the limit, everything works as before.
     run("edit", "app/a", "--program", "any", ok=False, **denied)
     out = run("edit", "app/a", "--program", "any")
@@ -1863,7 +1950,7 @@ def allowed_programs():
 
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
-              importing, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
+              importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
               later_groups, approved_modes, imports_keep_what_differs, setting_up, ending_access,
               old_access_and_new_entries, unreadable_access, help_is_unchanged,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
@@ -1871,7 +1958,7 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
-              backing_up_logins, backups_keep_modes, interrupted_restores,
+              backing_up_logins, backups_keep_modes, backups_keep_programs, interrupted_restores,
               modes_and_notices, allowed_programs):
     try:
         check()

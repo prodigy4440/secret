@@ -46,7 +46,7 @@ extension Places {
       var saved = BackupEntry(
         name: entry.name, value: try export(entry.name), description: entry.description,
         rule: entry.rule, isolated: true, username: entry.username)
-      saved.limits = entry.mode.map { Limits(mode: $0, minutes: entry.minutes) }
+      saved.limits = entry.limits
       if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
       saved.expires = entry.expires
       return saved
@@ -65,7 +65,8 @@ extension Places {
     }
     for entry in isolated where entry.mode != nil && entry.since == nil {
       note(
-        "The settings of \(entry.name) are damaged. After a restore it asks every time and has no expiry date"
+        "The settings of \(entry.name) are damaged. After a restore it asks every time and has no expiry date, "
+          + "and a limit to certain programs may be lost"
       )
     }
     let included = isolated.isEmpty ? "" : " (\(isolated.count) isolated)"
@@ -93,11 +94,10 @@ extension Places {
       throw Failure("Nothing was backed up. \(problem(entry))")
     }
     for entry in damaged { note("Not in this backup: \(problem(entry))") }
-    if let limited = found.first(where: { $0.programs != nil }) {
+    if let limited = found.first(where: { $0.programs?.isEmpty == true }) {
       throw Failure(
-        "Nothing was backed up. \(limited.name) is limited to certain programs, which a backup cannot keep "
-          + "yet. To include it, first run secret edit \(limited.name) --program any. "
-          + "Add --keychain to back up only the login Keychain")
+        "Nothing was backed up. \(limited.name) allows no program, because its settings do not fit together. "
+          + "Choose again, with secret edit \(limited.name) --program PATH")
     }
     if let both = found.first(where: { login.contains($0.name) }) {
       throw Failure(
@@ -172,6 +172,12 @@ extension Places {
       } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
         skipped.append(entry)
+      } else if toLogin, entry.limits?.programs != nil {
+        // There, every program could ask for it.
+        print(
+          "skipped \(entry.name). It is limited to certain programs, which the login Keychain cannot do. "
+            + "Restore it without --keychain")
+        unfit += 1
       } else if toVault, let reason = Self.vaultRefuses(entry) {
         print("skipped \(entry.name). \(reason)")
         unfit += 1
@@ -292,7 +298,9 @@ extension Places {
 
   /// The service asks, and names the old and the new mode.
   private func loosen(_ name: String, to limits: Limits) -> Bool {
-    do { try change(.limit(name: name, to: limits)) } catch {
+    do {
+      try change(.limit(name: name, to: Limits(mode: limits.mode, minutes: limits.minutes)))
+    } catch {
       note("\(name) was restored, but asks more often than before. \(error)")
       return false
     }
@@ -311,19 +319,34 @@ extension Places {
   /// A restore may have stopped before everything was applied, or the user changed it since.
   private func difference(_ saved: BackupEntry) -> String? {
     guard saved.limits != nil, let wanted = saved.inVault(normal: .strictest).limits,
-      let live = try? entry(saved.name), let mode = live.mode
+      let live = try? entry(saved.name), let now = live.limits
     else { return nil }
-    let now = Limits(mode: mode, minutes: live.minutes)
-    var commands: [String] = []
-    if wanted != now || live.since == nil { commands.append(wanted.options) }
+    var commands = Self.programs(from: now.programs, to: wanted.programs)
+    // Changing the programs also repairs damaged settings.
+    if (wanted.mode, wanted.minutes) != (now.mode, now.minutes) || (live.since == nil && commands.isEmpty) {
+      commands.append(wanted.options)
+    }
     if saved.expires != live.expires { commands.append("--expires \(saved.expires ?? "none")") }
     guard !commands.isEmpty else { return nil }
     let text = { (limits: Limits, date: String?) in
-      limits.text + (date.map { ", expires \($0)" } ?? ", no expiry date")
+      limits.fullText + (date.map { ", expires \($0)" } ?? ", no expiry date")
     }
     return "        In the file: \(text(wanted, saved.expires)). Now: \(text(now, live.expires)). "
       + "To use the file's, run "
       + commands.map { "secret edit \(saved.name) \($0)" }.joined(separator: ", then ")
+  }
+
+  /// Options of `secret edit`. A program that was updated since, or is another version on this Mac, has
+  /// another identity, but is the same one for the user.
+  private static func programs(from old: [Program]?, to new: [Program]?) -> [String] {
+    func has(_ list: [Program], _ program: Program) -> Bool {
+      list.contains { $0.identity == program.identity || $0.path == program.path }
+    }
+    guard let new else { return old == nil ? [] : ["--program any"] }
+    let tooMany = old.map { $0.contains { !has(new, $0) } } ?? false
+    let missing = tooMany ? new : new.filter { !has(old ?? [], $0) }
+    return (tooMany ? ["--program any"] : [])
+      + missing.map { "--program '" + $0.path.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
   }
 
   private func defaultLimits(applying: Bool) throws -> Limits {

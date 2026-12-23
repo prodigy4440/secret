@@ -333,8 +333,7 @@ final class ProgramTests: ServiceTestCase {
     XCTAssertGreaterThan(pages, 1)
   }
 
-  /// A backup has no place for the list yet.
-  func testALimitedCredentialIsNotBackedUp() throws {
+  func testABackupSaysWhatChangedMeanwhile() throws {
     try add("a")
     try add("app/key")
     let export = ServiceRequest.export(login: 0, production: false, path: "/b")
@@ -342,17 +341,122 @@ final class ProgramTests: ServiceTestCase {
     let other = Peer(uid: alice.uid, connection: UUID())
     XCTAssertEqual(try send(.request(allow(make)), from: other), .done)
     assertDenied(try send(.proof(proof(asked, export))), "changed")
-    assertDenied(try send(.request(export)), "app/key")
-    XCTAssertEqual(try approve(allow(nil)), .done)
     XCTAssertEqual(try approve(export), .done)
-    // Also between the approval and the value.
-    XCTAssertEqual(try send(.request(allow(make)), from: other), .done)
-    assertDenied(try send(.request(.exportValue(name: "app/key", key: Data(count: 32)))), "app/key")
-
+    // A list that nothing meets cannot be kept, and must not be left out.
+    XCTAssertEqual(try approve(allow(tool)), .done)
+    try setPrograms([shell])
+    assertDenied(try send(.request(export)), "app/key allows no program")
     XCTAssertEqual(try approve(allow(nil)), .done)
     try Disk.remove(note("a"))
     try restart()
     XCTAssertTrue(try question(export).hasPrefix(unknown + "Export all 2"))
+  }
+
+  // MARK: Adding
+
+  private func adding(
+    _ name: String, _ programs: [Program]?, _ mode: Limits = .strictest, rule: String = "touch",
+    value: String = "value-one"
+  ) -> ServiceRequest {
+    .add(
+      name: name, value: value, description: "", rule: rule,
+      limits: Limits(mode: mode.mode, minutes: mode.minutes, programs: programs))
+  }
+
+  /// What a restore relies on.
+  func testANewCredentialKeepsItsPrograms() throws {
+    for name in ["app/key", "app/prod/key"] {
+      XCTAssertEqual(try send(.request(adding(name, [make, tool]))), .done)
+      XCTAssertEqual(try programs(name), [make, tool])
+      assertDenied(try send(.request(read(name))))
+      now += 61
+      XCTAssertEqual(try approve(run(tool, name)), .values(["value-one"]))
+      // Both places have them.
+      let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+      let saved = try sealed.credential(name)
+      XCTAssertEqual(saved.details.programs, [make, tool])
+      XCTAssertEqual(saved.note?.programs, [make, tool])
+    }
+    XCTAssertEqual(try send(.request(adding("app/token", [make], rule: "https://a.example/me"))), .done)
+    XCTAssertEqual(try programs("app/token"), [make])
+    // Whatever the default is, and without a list there is still none.
+    XCTAssertEqual(try approve(.setDefault(Limits(mode: .open))), .done)
+    XCTAssertEqual(try send(.request(adding("app/open", [make], Limits(mode: .open)))), .done)
+    XCTAssertEqual(try programs("app/open"), [make])
+    XCTAssertEqual(try send(.request(adding("app/none", nil))), .done)
+    XCTAssertNil(try programs("app/none"))
+    XCTAssertNil(try XCTUnwrap(vault.sealed(alice.uid)).credential("app/none").details.programs)
+    // It is never a way to change one that exists.
+    assertFailed(try send(.request(adding("app/key", nil))), "already exists")
+    XCTAssertEqual(try programs("app/key"), [make, tool])
+  }
+
+  func testBadProgramsAreNotAdded() throws {
+    for bad in [
+      [], Array(repeating: make, count: 21), [Program(path: "make", identity: "a")],
+      [make, Program(path: "/a\nb", identity: "a")], [Program(path: "/a", identity: "")],
+    ] {
+      assertFailed(try send(.request(adding("app/key", bad))))
+      assertFailed(
+        try send(.request(.moveIn(names: ["app/key"], limits: [Limits(mode: .ask, programs: bad)]))))
+    }
+    XCTAssertEqual(try names(), [])
+  }
+
+  func testAnInterruptionNeverAddsItWithoutItsPrograms() throws {
+    struct Crash: Error {}
+    var added = 0
+    for crash in 1...4 {
+      let name = "app/key\(crash)"
+      var left = crash
+      vault.reached = { _ in
+        left -= 1
+        if left == 0 { throw Crash() }
+      }
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
+      assertFailed(try send(.request(adding(name, [make]))))
+      try restart()
+      guard try names().contains(name) else { continue }
+      added += 1
+      XCTAssertEqual(try programs(name), [make])
+      assertDenied(try send(.request(read(name))), "can be used only by")
+      now += 61
+    }
+    XCTAssertGreaterThan(added, 0)
+  }
+
+  /// A copy that an interrupted move left may have been limited since.
+  func testMovingInKeepsThePrograms() throws {
+    let limited = Limits(mode: .ask, programs: [make])
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    func compare(_ approved: [Limits]) throws -> ServiceMessage {
+      XCTAssertEqual(try approve(.moveIn(names: ["app/key", "app/new"], limits: approved)), .done)
+      guard case .lock(let lock, _) = try send(.request(.reopen(name: "app/key"))) else {
+        throw Failure("No lock")
+      }
+      return try send(.request(.verify(name: "app/key", value: "value-one", key: keys.open(lock))))
+    }
+    XCTAssertEqual(try compare([limited, limited]), .done)
+    XCTAssertEqual(try programs(), [make])
+    // What was approved for a new one counts, whatever the client adds.
+    assertDenied(try send(.request(adding("app/new", [tool]))), "app/new")
+    XCTAssertEqual(try names(), ["app/key"])
+    XCTAssertEqual(try send(.request(adding("app/new", nil))), .done)
+    XCTAssertEqual(try programs("app/new"), [make])
+    // Loosened after the user saw the list.
+    XCTAssertEqual(try approve(allow(nil)), .done)
+    XCTAssertEqual(try approve(.delete(name: "app/new")), .done)
+    assertDenied(try compare([limited, limited]), "more freely")
+  }
+
+  func testMovingInSaysThatLimitsOfACopyAreUnknown() throws {
+    try add("app/key")
+    try Disk.remove(note("app/key"))
+    try restart()
+    let names = ["app/key"] + (0..<9).map { "app/long-name-\($0)" }
+    let request = ServiceRequest.moveIn(names: names, limits: names.map { _ in Limits(mode: .open) })
+    XCTAssertTrue(try question(request).hasPrefix(unknown + "move 10 credentials"))
   }
 
   private func setPrograms(_ programs: [Program], of name: String = "app/key") throws {
@@ -624,6 +728,10 @@ final class NoProgramsTests: ServiceTestCase {
     for request: ServiceRequest in [
       .allowProgram(name: "app/key", program: program), .allowProgram(name: "app/key", program: nil),
     ] { assertFailed(try send(.request(request)), "encrypted vault") }
+    let limits = Limits(mode: .ask, programs: [program])
+    let new = ServiceRequest.add(name: "b", value: "v", description: "", rule: "touch", limits: limits)
+    assertFailed(try send(.request(new)), "encrypted vault")
+    XCTAssertEqual(try names(), ["app/key"])
     let run = ServiceRequest.read(names: ["app/key"], purpose: .run(program: "make"))
     XCTAssertFalse(String(decoding: try Wire.encode(run), as: UTF8.self).contains("identity"))
     XCTAssertEqual(try approve(run), .values(["value-one"]))

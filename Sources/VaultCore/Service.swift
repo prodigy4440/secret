@@ -627,7 +627,13 @@ package final class Service: @unchecked Sendable {
       }
     case .add(let name, let value, let description, let rule, let username, let limits, let expires):
       do {
-        if let limits { try check(limits) }
+        if let limits {
+          try checkNew(limits)
+          if limits.programs != nil { try vault.checkModern(uid: peer.uid) }
+        }
+        if let approved = arriving[peer]?[name], limits?.stricter(approved).programs?.isEmpty == true {
+          throw Denied("You approved other programs for \(name)")
+        }
         if let expires {
           try vault.checkModern(uid: peer.uid)
           guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01, or none") }
@@ -672,9 +678,7 @@ package final class Service: @unchecked Sendable {
       return .done
     case .exportValue(let name, let key):
       let entry = try allowed(request, uid: peer.uid) {
-        let entry = try unchanged(name, in: exported(peer), uid: peer.uid)
-        try checkBackup([entry])
-        return entry
+        try unchanged(name, in: exported(peer), uid: peer.uid)
       }
       return try logged(request, uid: peer.uid) {
         let value = try entry.open(with: vault.entryKeys([key], for: [entry], uid: peer.uid)[0])
@@ -714,7 +718,7 @@ package final class Service: @unchecked Sendable {
     }
     if case .moveIn(let names, let limits) = request {
       guard names.count == limits.count else { throw Failure("Unsupported message") }
-      try limits.forEach(check)
+      try limits.forEach(checkNew)
     }
     let names = request.names
     guard (1...64).contains(names.count), Set(names).count == names.count else {
@@ -780,7 +784,8 @@ package final class Service: @unchecked Sendable {
     // v0.7.0 and its files have no kinds.
     if try vault.isSealed(uid: uid) {
       details.kind = Kind(rule: rule)
-      details.limits = details.kind == .code ? .strictest : try newLimits(name, limits, uid: uid)
+      details.limits = try newLimits(name, limits, uid: uid)
+      if details.kind == .code { (details.mode, details.minutes) = (.ask, nil) }
     }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
@@ -789,7 +794,9 @@ package final class Service: @unchecked Sendable {
 
   private func newLimits(_ name: String, _ limits: Limits?, uid: UserID) throws -> Limits {
     let normal = try vault.defaultLimits(uid: uid)
-    return production(name) ? .strictest : limits?.stricter(normal) ?? normal
+    var new = limits?.stricter(normal) ?? normal
+    if production(name) { (new.mode, new.minutes) = (.ask, nil) }
+    return new
   }
 
   private func check(
@@ -817,15 +824,13 @@ package final class Service: @unchecked Sendable {
     try limits.check()
   }
 
-  /// A backup has no place for the programs, so restoring it would allow every program.
+  /// Nothing may be left out without a word.
   private func checkBackup(_ entries: [Vault.Entry]) throws {
     if let entry = entries.first(where: { $0.details.kind == .decoy }) {
       throw Failure("\(entry.details.name) needs a newer version of secret")
     }
-    guard let name = entries.first(where: { $0.limits.programs != nil })?.details.name else { return }
-    throw Denied(
-      "\(name) is limited to certain programs, which a backup cannot keep yet. To include it, first run "
-        + "secret edit \(name) --program any")
+    // A backup has no way to say that no program is allowed.
+    try checkPrograms(entries.filter { $0.limits.programs?.isEmpty == true })
   }
 
   private func check(_ limits: Limits, for entry: Vault.Entry) throws {
@@ -1732,9 +1737,9 @@ extension ServiceRequest {
 
   var dependsOnLimits: Bool {
     switch self {
-    // After a move or a restored backup, every program can use it. Agents and codes always ask, but the
-    // prompt has to say if the limits are unknown.
-    case .limit, .allowProgram, .read(_, .move), .export, .code, .use: return true
+    // After a move out, every program can use it. Agents and codes always ask, but the prompt
+    // has to say if the limits are unknown.
+    case .limit, .allowProgram, .read(_, .move), .moveIn, .export, .code, .use: return true
     default: return use?.followsMode == true
     }
   }
@@ -1928,9 +1933,10 @@ extension ServiceRequest {
       let text =
         "move \(names.count == 1 ? list : "\(names.count) credentials") from the login Keychain into the vault"
         + (how.isEmpty ? "" : ", where " + how.joined(separator: " and "))
-      // The terminal shows the full list.
-      let isShort = names.count > 1 && list.utf8.count <= 100
-      return isShort && text.utf8.count + list.utf8.count + 2 <= maximumPrompt ? text + ": " + list : text
+      // The terminal shows the full list. If something is unknown, the prompt starts with that.
+      let isShort = names.count > 1 && list.utf8.count <= (isIncomplete ? 40 : 100)
+      return isShort && text.utf8.count + list.utf8.count + (isIncomplete ? 40 : 2) <= maximumPrompt
+        ? text + ": " + list : text
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"
     case .read(_, .output): return "give \(list) to another program or file"

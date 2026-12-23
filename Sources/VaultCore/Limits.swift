@@ -61,6 +61,13 @@ package struct Limits: Codable, Equatable {
     }
   }
 
+  /// For the user's own terminal.
+  package var fullText: String {
+    guard let programs else { return text }
+    return text + (programs.isEmpty ? ", with no program" : ", only with ")
+      + programs.map(\.quotedPath).joined(separator: ", ")
+  }
+
   package func check() throws {
     guard (mode == .session) == (minutes != nil), minutes.map(Self.minutes.contains) ?? true,
       programs.map({ (1...Program.maximum).contains($0.count) }) ?? true

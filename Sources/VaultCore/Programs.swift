@@ -34,6 +34,26 @@ extension Program {
     }
   }
 
+  /// Nothing in a path can end the quotes. In the middle of a long one, some is left out, but its start and
+  /// its file name stay.
+  package var quotedPath: String {
+    func shorten(_ text: Substring.UnicodeScalarView, _ start: Int, _ end: Int) -> String {
+      text.count <= start + end
+        ? String(text) : String(text.prefix(start)) + "…" + String(text.suffix(end))
+    }
+    var shown = String(path)
+    if path.unicodeScalars.count > 160 {
+      let name = path.lastIndex(of: "/") ?? path.startIndex
+      shown = shorten(path[..<name].unicodeScalars, 60, 0) + shorten(path[name...].unicodeScalars, 50, 49)
+    }
+    var result = ""
+    for scalar in shown.unicodeScalars {
+      if scalar == "\\" || scalar != "'" && scalar.properties.isQuotationMark { result += "\\" }
+      result.unicodeScalars.append(scalar)
+    }
+    return "\"\(result)\""
+  }
+
   package func check() throws {
     guard path.hasPrefix("/"), path.utf8.count <= 1024, !hasHiddenText(path), !identity.isEmpty,
       identity.utf8.count <= 2048, !hasHiddenText(identity)
@@ -70,6 +90,12 @@ extension Service {
     guard entry.allowing(program).programs?.count ?? 0 <= Program.maximum else {
       throw Failure("\(name) can have up to \(Program.maximum) programs")
     }
+  }
+
+  /// What a client says about a new credential.
+  func checkNew(_ limits: Limits) throws {
+    try limits.check()
+    try limits.programs?.forEach { try $0.check() }
   }
 
   /// Without `program`, the value would go somewhere else. Without its note, nobody knows all limits of
@@ -121,7 +147,7 @@ extension ServiceRequest {
       "let \(name) \(what)" + (program.survivesUpdates ? " and its updates" : ", exactly as it is now")
       + (program.runsOthers ? ", which can run any other program or script" : "")
       + (others.isEmpty ? "" : ", besides \(others.count) other\(others.count == 1 ? "" : "s")")
-      + ": \(quoted(program.path))"
+      + ": \(program.quotedPath)"
     guard !others.isEmpty else { return text }
     return text + ". The other\(others.count == 1 ? "" : "s"): " + paths(others, besides: text)
   }
@@ -129,32 +155,12 @@ extension ServiceRequest {
   /// As many as fit in the prompt with the other text.
   static func paths(_ programs: [Program], besides text: String) -> String {
     var room = 4096 - text.utf8.count - 200
-    let shown = programs.map { quoted($0.path) }.prefix { path in
+    let shown = programs.map(\.quotedPath).prefix { path in
       room -= path.utf8.count + 2
       return room >= 0
     }
     let more = programs.count - shown.count
     return shown.joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
-  }
-
-  /// Nothing in a path can end the quotes. In the middle of a long one, some is left out, but its start and
-  /// its file name stay.
-  private static func quoted(_ path: String) -> String {
-    func shorten(_ text: Substring.UnicodeScalarView, _ start: Int, _ end: Int) -> String {
-      text.count <= start + end
-        ? String(text) : String(text.prefix(start)) + "…" + String(text.suffix(end))
-    }
-    var shown = String(path)
-    if path.unicodeScalars.count > 160 {
-      let name = path.lastIndex(of: "/") ?? path.startIndex
-      shown = shorten(path[..<name].unicodeScalars, 60, 0) + shorten(path[name...].unicodeScalars, 50, 49)
-    }
-    var result = ""
-    for scalar in shown.unicodeScalars {
-      if scalar == "\\" || scalar != "'" && scalar.properties.isQuotationMark { result += "\\" }
-      result.unicodeScalars.append(scalar)
-    }
-    return "\"\(result)\""
   }
 }
 

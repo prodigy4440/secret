@@ -2,6 +2,11 @@ import Foundation
 import VaultCore
 import VaultMac
 
+extension IsolatedEntry {
+  /// Nil without the encrypted vault.
+  var limits: Limits? { mode.map { Limits(mode: $0, minutes: minutes, programs: programs) } }
+}
+
 extension Limits {
   /// As `secret edit` takes them.
   var options: String {
@@ -96,14 +101,14 @@ extension Places {
   // MARK: Showing
 
   func showDetails(_ entry: IsolatedEntry) {
-    guard let mode = entry.mode else { return }
+    guard let limits = entry.limits else { return }
     guard let since = entry.since else {
       print(
         "Mode ask, because its settings are damaged. Its limits and programs are unknown. Choose again, with")
       print("secret edit \(entry.name) " + Vault.repair(entry.kind))
       return
     }
-    print("Mode", Limits(mode: mode, minutes: entry.minutes).text)
+    print("Mode", limits.text)
     if let programs = entry.programs {
       print(
         "Programs",

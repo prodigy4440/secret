@@ -302,13 +302,17 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
 | `kind` | 4 | As in the vault. Required, and must agree with `rule` |
 | `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
 | `minutes` | 4 | 5 to 480. Only with `session`, and required there |
-| `programs` | 4 | 1 to 20 objects with `path` and `identity`, only with the place `service`. If it is missing, every program |
+| `programs` | 4 | 1 to 20 [programs](#credential) with `path` and `identity`, only with the place `service`. If it is missing, every program |
 | `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
 
 - In version 4, optional fields without a value are left out. A file with a repeated field is refused.
-- **Allowed programs and decoys cannot be used yet.** A version that does not have them refuses a file with
-  `programs` or the kind `decoy`, and names the credential. It does the same for a field, kind or mode that
-  it does not know. Nothing of such a file is restored. It also refuses to back up such a credential.
+- **Decoys cannot be used yet.** A version that does not have them refuses a file with the kind `decoy`, and
+  names the credential. It does the same for a field, kind or mode that it does not know. Nothing of such a
+  file is restored. It also refuses to back up such a credential.
+- A credential whose two lists of programs share none cannot be backed up, because an empty list is not
+  allowed in the file. The user has to choose again first.
+- If the settings of a credential are damaged, the prompt for the backup says that limits are unknown. The
+  file has the mode `ask` and the programs that were saved with the value, if there are any.
 - Agent access, history and last use are not in a backup.
 - Until v0.8.0 is complete, releases write versions 1 to 3 as v0.7.0 does, and refuse version 4.
 
@@ -321,14 +325,22 @@ With the encrypted vault, everything goes there. These decide how each credentia
 3. Without a mode, it asks every time if its place was `service` or it has a `rule`. Only the rest gets the
    user's default.
 
-The preview shows the result for each one. If any would be `open`, the user must also type `open`. If the
+The `programs` in the file always stay, also with a production name. They are saved together with the
+credential, in both places, so it never exists without them, even if the restore stops halfway. Without
+`programs`, every program can use it.
+
+The preview shows the result for each one, with its programs. If any would be `open`, the user must also type `open`. If the
 file allows more than the user's default, the credential is first saved with the stricter of both. The
 service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
 are, and each is named with the command that changes it. The expiry date is saved together with the
 credential.
 
-A credential that exists is never changed. If its mode or expiry date differs from the file, for example
+A credential that exists is never changed. If its mode, programs or expiry date differ from the file, for example
 after a restore that was interrupted, both are shown with the command to use the file's.
 
+A program is the same one here if its `identity` or its `path` is the same, because an update can
+change the identity.
+
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
-dates are left out and listed.
+dates are left out and listed. A credential with `programs` is skipped there, because every program could
+ask for it.

@@ -71,6 +71,17 @@ final class PassphraseServiceTests: ServiceTestCase {
     XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
   }
 
+  func testAPassphraseApprovesPrograms() throws {
+    try usePassphrase()
+    let make = Program(path: "/opt/bin/make", identity: "m"), tool = Program(path: "/opt/tool", identity: "t")
+    XCTAssertEqual(try send(.request(.allowProgram(name: "app/key", program: make))), .done)
+    let run = ServiceRequest.read(names: ["app/key"], purpose: .run(program: "tool", identity: "t"))
+    assertDenied(try send(.request(run)), "/opt/bin/make")
+    XCTAssertEqual(
+      try send(typed(right, challenge(.allowProgram(name: "app/key", program: tool)))), .done)
+    XCTAssertEqual(try send(typed(right, challenge(run))), .values(["value-one"]))
+  }
+
   func testWithoutAPassphraseNoneIsAccepted() throws {
     assertDenied(try type(right))
     assertDenied(try type(""))

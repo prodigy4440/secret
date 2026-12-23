@@ -30,7 +30,12 @@ final class VectorTests: XCTestCase {
     var session = BackupEntry(
       name: "app/dev/key", value: "made-up välue", description: "note ✓", rule: "touch", isolated: true,
       username: "zoé")
-    session.limits = Limits(mode: .session, minutes: 60)
+    session.limits = Limits(
+      mode: .session, minutes: 60,
+      programs: [
+        Program(path: "/opt/made-up", identity: "made-up identity"),
+        Program(path: #"/opt/made up "é""#, identity: #"identifier "made-up" and anchor apple"#),
+      ])
     session.expires = "2027-03-01"
     var open = BackupEntry(
       name: "app/token", value: "made_up", description: "", rule: "https://example.invalid", isolated: true)
