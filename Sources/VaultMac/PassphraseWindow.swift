@@ -5,6 +5,8 @@ import VaultCore
 /// The only place where the vault's passphrase is typed. In a terminal, another program could start
 /// `secret` and type for the user.
 package enum PassphraseWindow {
+  static let noDesktop = "A passphrase needs a logged-in desktop session"
+
   /// Asks for the passphrase that approves `text`.
   static func ask(
     _ text: String, note: String?, seconds: TimeInterval, cancellation: Cancellation? = nil
@@ -34,7 +36,7 @@ package enum PassphraseWindow {
     // Over SSH or without a desktop nobody could see the window.
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
       session[kCGSessionOnConsoleKey as String] as? Bool == true
-    else { throw Denied("A passphrase needs a logged-in desktop session") }
+    else { throw Denied(noDesktop) }
     func ask() -> Result<Data, Error> {
       MainActor.assumeIsolated {
         let input = PassphraseInput(isNew: isNew, text: text, note: note)
