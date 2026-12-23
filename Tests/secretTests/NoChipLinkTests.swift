@@ -103,6 +103,16 @@ final class NoChipLinkTests: XCTestCase {
     XCTAssertEqual(windows, 3)
   }
 
+  func testWithoutADesktopNothingWasRefused() throws {
+    for _ in 0..<5 {
+      let client = client()
+      client.askPassphrase = { _ in throw Denied(ServiceClient.noDesktop) }
+      XCTAssertThrowsError(try client.send(list)) {
+        XCTAssertEqual(($0 as? Denied)?.description, ServiceClient.noDesktop)
+      }
+    }
+  }
+
   func testTabCompletionNeverOpensAWindow() throws {
     let client = client()
     client.asks = false

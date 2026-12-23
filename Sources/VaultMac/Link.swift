@@ -162,6 +162,7 @@ package final class ServiceClient {
   var askPassphrase: (_ note: String?) throws -> Data = {
     try PassphraseWindow.ask("open your vault", note: $0, seconds: 180)
   }
+  static let noDesktop = "A passphrase needs a logged-in desktop session"
   /// When that window last did not help. One command asks the service several things, and must not open
   /// it again for each of them.
   private var refused: TimeInterval?
@@ -229,7 +230,8 @@ package final class ServiceClient {
       let typed: Data
       do { typed = try askPassphrase(note) } catch {
         refused = clock()
-        _ = try? exchange(.notTyped)
+        // Nobody closed a window that could not open.
+        if (error as? Denied)?.description != Self.noDesktop { _ = try? exchange(.notTyped) }
         throw error
       }
       reply = try exchange(.unlock(typed))
