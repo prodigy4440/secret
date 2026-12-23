@@ -150,7 +150,9 @@ extension Vault {
   /// v0.7.0 has run beside this vault, for example because this version did not start any more. What it
   /// removed cannot be told from what was never there, so access ends and the user has to know.
   func noticeOldVersion(_ vault: SealedVault, _ uid: UserID) throws {
-    guard plain.isEnrolled(uid: uid), !plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return }
+    guard !isArriving(vault), plain.isEnrolled(uid: uid), !plain.isPrepared(uid: uid),
+      plain.hasStarted(uid: uid)
+    else { return }
     try vault.deleteAllGrants()
     let known = try vault.unresolved().attempts
     for attempt in try plain.unresolved(uid: uid) where !known.contains(attempt) {
@@ -161,6 +163,14 @@ extension Vault {
       "\(date) WARNING: v0.7.0 was started, so all agent access ended. Changes made with it are not here"
     ])
     try plain.markStart(uid: uid)
+  }
+
+  /// Before anything about access. A problem with one file must not keep the user from the credentials,
+  /// but access that ended with v0.7.0 must not go on either.
+  func checkNoticed(_ vault: SealedVault, _ uid: UserID) throws {
+    do { try noticeOldVersion(vault, uid) } catch {
+      throw Failure("Agent access is off, because v0.7.0 was started and this cannot be saved. \(error)")
+    }
   }
 
   private func free(_ name: String, _ uid: UserID) -> URL {
@@ -183,6 +193,8 @@ extension Vault {
       guard other != uid, !plain.isPrepared(uid: other) else { return false }
       return plain.files.exists(plain.user(other).appendingPathComponent(Self.sealedName))
     }
+    // Preparing replaces the older files.
+    if !plain.isPrepared(uid: uid) { try checkOldFiles(vault, uid) }
     return DowngradePlan(
       isPrepared: plain.isPrepared(uid: uid), left: try sorted(vault).left, others: others)
   }
@@ -203,6 +215,7 @@ extension Vault {
     guard let vault = try open(uid) else { throw Failure("This version uses the files of v0.7.0") }
     guard !isArriving(vault) else { throw Failure("The update of the service is not finished") }
     guard !plain.isPrepared(uid: uid) else { throw Failure("This is already prepared") }
+    try checkOldFiles(vault, uid)
     try plain.prepare(
       sorted(vault).entries, keys: keys(uid: uid), unresolved: vault.unresolved().attempts,
       history: history(uid: uid).suffixOfLines(plain.historyLimit), uid: uid)
@@ -217,30 +230,55 @@ extension Vault {
   /// changed although nothing was prepared for it.
   func namesLeftBehind(uid: UserID) throws -> [String] {
     guard let vault = try open(uid) else { return [] }
-    let changed = (try? changedByOldVersion(vault, uid)) ?? []
+    let changed = try onlyInOldFiles(vault, uid)
     guard let old = aside(uid), old.isUnlocked else { return changed }
     let now = Set(try vault.all().items.map(\.details.name))
     return try Set(old.all().items.map(\.details.name).filter { !now.contains($0) } + changed).sorted()
   }
 
-  /// Every change here also removes the older copy, so a copy that differs comes from v0.7.0. Fails if
-  /// they cannot all be compared.
-  func changedByOldVersion(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
+  /// Names of older copies that are not also in the vault. Every change here removes the older copy, so
+  /// v0.7.0 has changed or added them, or the vault's own is damaged. What cannot be compared now is not
+  /// named.
+  private func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
     guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
     let all = try vault.all()
-    let old = try plain.all(uid: uid)
-    // The older copy could be the only good one.
-    guard old.damaged.isEmpty,
-      !all.problems.contains(where: { problem in
-        problem.reason == .unreadable
-          || (problem.name.map { name in old.entries.contains { $0.name == name } } ?? true)
-      })
-    else { throw Failure("The older files cannot be compared") }
-    return try old.entries.map(\.name).filter { name in
-      let new = all.items.first { $0.details.name == name }
-      return try new.map { try vault.credential(id: $0.id).stored != plain.entry(name, uid: uid).stored }
-        ?? true
+    let unreadable = all.problems.filter { $0.reason == .unreadable }.compactMap(\.name)
+    let known = Dictionary(uniqueKeysWithValues: all.items.map { ($0.details.name, $0.id) })
+    return try plain.all(uid: uid).entries.map(\.name).filter { name in
+      guard !unreadable.contains(name) else { return false }
+      guard let id = known[name] else { return true }
+      guard let new = try? vault.credential(id: id), let old = try? plain.entry(name, uid: uid) else {
+        return false
+      }
+      return new.stored != old.stored
     }.sorted()
+  }
+
+  /// Fails unless the vault has everything that the older files have, so that they can be deleted.
+  func checkOldFiles(_ vault: SealedVault, _ uid: UserID) throws {
+    guard plain.isEnrolled(uid: uid) else { return }
+    let names = try onlyInOldFiles(vault, uid)
+    guard names.isEmpty else {
+      throw Failure(
+        "Only the older files have the current version of \(names.joined(separator: ", ")). Save what you "
+          + "need again. Then run secret vault forget-old, which deletes the older files")
+    }
+    for problem in try vault.all().problems where problem.reason == .unreadable {
+      throw Failure("Some credentials cannot be read now. Try again")
+    }
+    for entry in try plain.all(uid: uid).entries {
+      // Fails if one cannot be read now.
+      _ = try plain.entry(entry.name, uid: uid)
+    }
+    for entry in try plain.all(uid: uid).damaged {
+      let content = plain.files.salvage(plain.file(id: entry.id, uid: uid), limit: Wire.limit)
+      // It is also empty if it cannot be opened now.
+      guard !content.isEmpty, vault.keepsDamaged("entry-" + entry.id, content) else {
+        throw Failure(
+          "An older file is damaged and is not in the vault. To delete the older files, run secret vault "
+            + "forget-old")
+      }
+    }
   }
 }
 
