@@ -21,7 +21,11 @@ package final class SealedVault {
   }
   /// A credential that cannot be used.
   package struct Problem: Equatable {
-    package enum Reason: Equatable { case damaged, newer, repeated }
+    package enum Reason: Equatable {
+      case damaged, newer, repeated
+      /// Perhaps only for now, so it must not be treated as damaged.
+      case unreadable
+    }
     package let id: String
     /// From its note, or from the record if only the name is the problem.
     package let name: String?
@@ -47,7 +51,7 @@ package final class SealedVault {
   private var cache: [String: Cached] = [:]
   /// For tests.
   private(set) var recordsRead = 0
-  var historyLimit = 4_194_304
+  var historyLimit = 1_048_576
   var maximumUnresolved = 1000
 
   private static let settingsID = String(repeating: "0", count: 32)
@@ -88,39 +92,64 @@ package final class SealedVault {
   package func locks() throws -> [IndexKey] {
     try files.checkFolder(folder)
     var newer = false
+    var problem: Error?
     var found: [IndexKey] = []
     for copy in keyFiles {
       do {
         let key = try IndexKey(file: read(copy))
         if !found.contains(key) { found.append(key) }
-      } catch is NeedsNewerVersion { newer = true } catch {}
+      } catch is NeedsNewerVersion { newer = true } catch is Damaged {} catch {
+        if files.exists(copy) { problem = error }
+      }
     }
     if found.isEmpty, newer { throw NeedsNewerVersion() }
+    if found.isEmpty, let problem { throw problem }
     guard !found.isEmpty else {
       throw Failure("The key of the vault is damaged. Restore your credentials from a backup")
     }
     return found
   }
 
-  /// `derived` is what the chip made from `lock`. Repairs a damaged copy of the key file.
+  /// `derived` is what the chip made from `lock`. If this fails, try the next lock. Repairs a damaged
+  /// copy of the key file.
   package func unlock(_ lock: IndexKey, with derived: Data) throws {
     let key = try lock.open(with: derived)
     for folder in [records, notes] { try files.checkFolder(folder) }
-    try repair(with: lock)
+    guard try opensSomething(key) else { throw Failure("This key belongs to another vault") }
     self.key = key
+    // One good copy is enough. The next start tries again.
+    try? repair(with: lock)
+  }
+
+  /// Whether a key fits what is in this vault. A new vault has nothing to compare it with.
+  private func opensSomething(_ key: SymmetricKey) throws -> Bool {
+    var found = false
+    for (folder, kinds) in [(notes, [.note]), (records, [.credential, .grant, .unresolved])]
+      as [(URL, [Record.Kind])]
+    {
+      for id in try ids(in: folder) {
+        found = true
+        guard let data = try? read(folder.appendingPathComponent(id)) else { continue }
+        if kinds.contains(where: { (try? Record.open(data, $0, id: id, key: key)) != nil }) { return true }
+      }
+    }
+    return !found
   }
 
   /// Replaces a damaged copy with the one that has just opened the vault. A copy that belongs to
   /// another vault or needs a newer version stays, because it could be the only one of its kind.
   private func repair(with lock: IndexKey) throws {
-    func content(_ file: URL) throws -> Data? {
+    var unreadable: Set<URL> = []
+    let copies = keyFiles.map { file -> Data? in
       guard files.exists(file) else { return nil }
-      do { return try read(file) } catch is Damaged { return nil }
+      do { return try read(file) } catch {
+        if !(error is Damaged) { unreadable.insert(file) }
+        return nil
+      }
     }
-    let copies = try keyFiles.map(content)
     guard let good = copies.first(where: { $0.flatMap { try? IndexKey(file: $0) } == lock }) ?? nil
     else { return }
-    for (file, content) in zip(keyFiles, copies) where content != good {
+    for (file, content) in zip(keyFiles, copies) where content != good && !unreadable.contains(file) {
       if let content {
         do { guard try IndexKey(file: content).id == lock.id else { continue } } catch is NeedsNewerVersion {
           continue
@@ -145,6 +174,7 @@ package final class SealedVault {
   package func settings() throws -> Settings {
     let key = try opened()
     do {
+      guard files.exists(settingsFile) else { throw Damaged() }
       return try Settings.decode(
         Record.open(read(settingsFile), .settings, id: Self.settingsID, key: key))
     } catch is Damaged {
@@ -179,7 +209,14 @@ package final class SealedVault {
       recordsRead += 1
       do {
         let data = try read(records.appendingPathComponent(id))
-        guard try Record.split(data).line.kind == .credential else { continue }
+        switch try Record.split(data).line.kind {
+        case .credential: break
+        // `grants` and `unresolved` check these. With a note, it was a credential.
+        case .grant, .unresolved:
+          if noteState == nil { continue }
+          throw Damaged()
+        case .key, .settings, .note, .history, .last: throw Damaged()
+        }
         let found = try load(id, data: data, key: key)
         let item = Item(id: id, details: found.details, limits: found.limits, note: found.note)
         items.append(item)
@@ -188,6 +225,9 @@ package final class SealedVault {
         problems.append(Problem(id: id, name: (try? note(id))?.name, reason: .damaged))
       } catch is NeedsNewerVersion {
         problems.append(Problem(id: id, name: (try? note(id))?.name, reason: .newer))
+      } catch {
+        // Its own problem, so that a bad place on the disk does not hold up the others.
+        problems.append(Problem(id: id, name: (try? note(id))?.name, reason: .unreadable))
       }
     }
     cache = current
@@ -205,6 +245,7 @@ package final class SealedVault {
       switch problem.reason {
       case .damaged: throw Failure("\(name) is damaged")
       case .newer: throw Failure("\(name) needs a newer version of secret")
+      case .unreadable: throw Failure("\(name) cannot be read now. Try again")
       case .repeated: throw Failure("Two credentials have the name \(name), so neither can be used")
       }
     }
@@ -216,10 +257,9 @@ package final class SealedVault {
 
   package func credential(id: String) throws -> Credential {
     let key = try opened()
-    guard Record.isID(id), files.exists(records.appendingPathComponent(id)) else {
-      throw Failure("Unknown entry")
-    }
-    do { return try load(id, data: read(records.appendingPathComponent(id)), key: key) } catch is Damaged {
+    let file = try file(id, in: records)
+    guard files.exists(file) else { throw Failure("Unknown entry") }
+    do { return try load(id, data: read(file), key: key) } catch is Damaged {
       throw Failure("This entry is damaged")
     } catch is NeedsNewerVersion {
       throw Failure("This entry needs a newer version of secret")
@@ -243,9 +283,8 @@ package final class SealedVault {
   @discardableResult
   package func add(_ value: String, details: StoredEntry.Details, for recipient: Data) throws -> String {
     try checkFree(details.name)
-    try details.limits.check()
     let id = Record.newID()
-    try write(StoredEntry(value, details: details, for: recipient), id: id, replacing: false)
+    try write(entry(value, details: details, for: recipient), id: id, replacing: false)
     try save(Note(name: details.name, limits: details.limits), id: id)
     return id
   }
@@ -256,17 +295,33 @@ package final class SealedVault {
   ) throws {
     let old = try credential(id: id)
     if old.details.name != details.name { try checkFree(details.name) }
-    try details.limits.check()
-    try write(StoredEntry(value, details: details, for: recipient), id: id, replacing: true)
+    // An agent was allowed to use the old name.
+    if old.details.name != details.name { try deleteGrants(of: id) }
+    try write(entry(value, details: details, for: recipient), id: id, replacing: true)
     var note = old.note ?? Note(name: details.name, limits: details.limits)
     note.name = details.name
     note.limits = details.limits
     try save(note, id: id)
   }
 
+  /// The kind follows the rule, which can change.
+  private func entry(_ value: String, details: StoredEntry.Details, for recipient: Data) throws
+    -> StoredEntry
+  {
+    var details = details
+    if let kind = details.kind, kind != .decoy { details.kind = Kind(rule: details.rule) }
+    return try StoredEntry(value, details: details, for: recipient)
+  }
+
   private func write(_ entry: StoredEntry, id: String, replacing: Bool) throws {
+    let content = try Record.encode(entry)
+    let data = try Record.seal(content, .credential, id: id, key: opened())
+    // What cannot be read again must never replace a good value.
+    guard data.count <= Wire.limit, (try? StoredEntry.decode(content, uid: uid)) != nil else {
+      throw Failure("This credential cannot be saved")
+    }
     try write(
-      Record.seal(Record.encode(entry), .credential, id: id, key: opened()),
+      data,
       to: records.appendingPathComponent(id), replacing: replacing)
   }
 
@@ -276,11 +331,15 @@ package final class SealedVault {
     guard !all.items.contains(where: { $0.details.name == name }),
       !all.problems.contains(where: { $0.name == name })
     else { throw Failure("\(name) already exists") }
+    guard !all.problems.contains(where: { $0.name == nil && $0.reason == .unreadable }) else {
+      throw Failure("A credential cannot be read now, so its name is not known. Try again")
+    }
   }
 
   /// Removes the credential and the access that agents have to it, then its note.
   package func delete(_ id: String) throws {
-    for grant in try grants().grants where grant.credential == id { try deleteRecord(grant.id) }
+    _ = try file(id, in: records)
+    try deleteGrants(of: id)
     try reached(.deleting)
     try deleteRecord(id)
     try reached(.deleted)
@@ -288,8 +347,13 @@ package final class SealedVault {
     try files.flush(notes)
   }
 
+  private func deleteGrants(of id: String) throws {
+    for grant in try grants().grants where grant.credential == id { try deleteRecord(grant.id) }
+  }
+
   private func deleteRecord(_ id: String) throws {
-    do { try files.delete(records.appendingPathComponent(id)) } catch {
+    let file = try file(id, in: records)
+    do { try files.delete(file) } catch {
       throw Failure("Cannot delete the entry")
     }
     try files.flush(records)
@@ -305,7 +369,7 @@ package final class SealedVault {
 
   /// Throws `Damaged` if it is missing, because every credential has one.
   package func note(_ id: String) throws -> Note {
-    let file = notes.appendingPathComponent(id)
+    let file = try file(id, in: notes)
     guard files.exists(file) else { throw Damaged() }
     return try Note.decode(Record.open(read(file), .note, id: id, key: opened()))
   }
@@ -314,7 +378,7 @@ package final class SealedVault {
     try note.limits.check()
     try write(
       Record.seal(Record.encode(note), .note, id: id, key: opened()),
-      to: notes.appendingPathComponent(id), replacing: true)
+      to: file(id, in: notes), replacing: true)
   }
 
   // MARK: Grants and changes with an unknown result
@@ -383,13 +447,13 @@ package final class SealedVault {
   @discardableResult
   package func remember(_ attempt: String, created: Int = StoredEntry.Details.now()) throws -> [String] {
     let old = try attempts().saved
-    let removed = old.prefix(max(0, old.count - maximumUnresolved + 1))
-    for one in removed { try deleteRecord(one.id) }
     let id = Record.newID()
     try write(
       Record.seal(
         Record.encode(SavedAttempt(attempt: attempt, created: created)), .unresolved, id: id,
         key: opened()), to: records.appendingPathComponent(id), replacing: false)
+    let removed = old.prefix(max(0, old.count - maximumUnresolved + 1))
+    for one in removed { try deleteRecord(one.id) }
     return removed.map(\.attempt)
   }
 
@@ -430,6 +494,12 @@ package final class SealedVault {
     for id in try ids(in: notes) where !known.contains(id) {
       try? files.delete(notes.appendingPathComponent(id))
     }
+  }
+
+  /// Refuses an ID that could lead out of the folder.
+  private func file(_ id: String, in folder: URL) throws -> URL {
+    guard Record.isID(id) else { throw Failure("Unknown entry") }
+    return folder.appendingPathComponent(id)
   }
 
   private func ids(in folder: URL) throws -> [String] {
