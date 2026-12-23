@@ -12,24 +12,34 @@ import Foundation
 enum Derivation {
   static func key(_ password: [UInt8], salt: Data, rounds: Int) throws -> Data {
     #if canImport(CommonCrypto)
-      var password = password.map { CChar(bitPattern: $0) }
-      defer {
-        password.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
-      }
       var key = Data(count: 32)
       let status = key.withUnsafeMutableBytes { key in
         salt.withUnsafeBytes { salt in
-          CCKeyDerivationPBKDF(
-            CCPBKDFAlgorithm(kCCPBKDF2), password, password.count,
-            salt.bindMemory(to: UInt8.self).baseAddress, salt.count,
-            CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(rounds),
-            key.bindMemory(to: UInt8.self).baseAddress, key.count)
+          // Used in place, so that no second copy of the password is left behind.
+          password.withUnsafeBytes { password in
+            CCKeyDerivationPBKDF(
+              CCPBKDFAlgorithm(kCCPBKDF2), password.bindMemory(to: CChar.self).baseAddress,
+              password.count, salt.bindMemory(to: UInt8.self).baseAddress, salt.count,
+              CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(rounds),
+              key.bindMemory(to: UInt8.self).baseAddress, key.count)
+          }
         }
       }
       guard status == kCCSuccess else { throw Failure("Cannot derive the backup key") }
       return key
     #else
       return portable(password, salt: salt, rounds: rounds)
+    #endif
+  }
+
+  /// Overwrites a password that is no longer needed.
+  static func clear(_ password: inout [UInt8]) {
+    #if canImport(CommonCrypto)
+      password.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    #else
+      // The compiler may leave this out. Linux and Windows need a system call here before they
+      // open real backups.
+      for index in password.indices { password[index] = 0 }
     #endif
   }
 

@@ -18,6 +18,13 @@ final class DerivationTests: XCTestCase {
     }
   }
 
+  func testClearingOverwritesEveryByte() {
+    var password = Array("made-up password".utf8)
+    let count = password.count
+    Derivation.clear(&password)
+    XCTAssertEqual(password, Array(repeating: 0, count: count))
+  }
+
   func testBothVersionsAgree() throws {
     for length in [0, 1, 12, 63, 64, 65, 1024] {
       let password = (0..<length).map { UInt8($0 % 251) }

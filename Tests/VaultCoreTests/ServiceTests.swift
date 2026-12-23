@@ -246,6 +246,30 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertEqual(try approve(read("c")), .values(["new"]))
   }
 
+  /// The padded file would still be a correct entry, so only its size can be the reason.
+  func testOversizedEntryIsDamaged() throws {
+    try add("a", "value-a")
+    let file = try Data(disk: entryFile("a"))
+    func pad(to size: Int) throws {
+      try (file + Data(repeating: 32, count: size - file.count)).save(to: entryFile("a"))
+    }
+    try pad(to: Wire.limit)
+    XCTAssertEqual(try approve(read("a")), .values(["value-a"]))
+    try pad(to: Wire.limit + 1)
+    assertFailed(try send(.request(read("a"))), "damaged")
+  }
+
+  func testHistoryThatOthersCanReadIsRefused() throws {
+    try add("a", "value-a")
+    let log = root.appendingPathComponent("users/501/history.log")
+    let before = try Data(disk: log)
+    Disk.setMode(log, 0o644)
+    assertFailed(try send(.request(read("a"))))
+    XCTAssertEqual(try Data(disk: log), before)
+    Disk.setMode(log, 0o600)
+    XCTAssertEqual(try approve(read("a")), .values(["value-a"]))
+  }
+
   func testRotateNoticesAChangedRule() throws {
     try add("github/token", "tok_1", rule: "https://a.example/me")
     try changeDetails("github/token", #"https:\/\/a.example\/me"#, "touch")

@@ -105,7 +105,9 @@ package enum Backup {
   }
 
   package static func key(_ passphrase: String, salt: Data, rounds: Int) throws -> Data {
-    try Derivation.key(normalized(passphrase), salt: salt, rounds: rounds)
+    var password = normalized(passphrase)
+    defer { Derivation.clear(&password) }
+    return try Derivation.key(password, salt: salt, rounds: rounds)
   }
 
   package static func seal(_ entries: [BackupEntry], passphrase: String, rounds: Int = 600_000) throws
