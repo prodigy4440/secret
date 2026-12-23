@@ -114,9 +114,29 @@ final class MemoryFiles: Files, @unchecked Sendable {
 
   func rename(_ file: URL, to new: URL) throws {
     try lock.withLock {
-      guard let item = items[path(file)] else { throw Failure("Cannot open the service history") }
-      items[path(file)] = nil
-      items[path(new)] = item
+      let (old, new) = (path(file), path(new))
+      guard let item = items[old] else { throw Failure("Cannot open the service history") }
+      guard item.data != nil || items[new] == nil else { throw Failure("Cannot replace a folder") }
+      for (path, item) in items where path == old || path.hasPrefix(old + "/") {
+        items[path] = nil
+        items[new + path.dropFirst(old.count)] = item
+      }
+    }
+  }
+
+  func place(_ data: Data, to file: URL) throws {
+    try write(data, to: file, replacing: true) { _ in }
+  }
+  func sync(_ folder: URL) throws { try flush(folder) }
+  func salvage(_ file: URL, limit: Int) -> Data {
+    lock.withLock { items[path(file)]?.data?.prefix(limit) ?? Data() }
+  }
+  func removeFolder(_ folder: URL) throws {
+    try lock.withLock {
+      let path = path(folder)
+      guard let item = items[path], item.data == nil, !items.keys.contains(where: { parent($0) == path })
+      else { throw Failure("Cannot delete a service folder") }
+      items[path] = nil
     }
   }
 

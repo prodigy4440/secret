@@ -290,6 +290,8 @@ package enum Installer {
         to: record + ".new")
       try write(launchFile(), to: launchPath + ".new")
       undo.add { try start() }
+      // Vaults that the new version prepared beside the old files. The old version ignores them.
+      undo.add { try removeArriving() }
       try stop()
       try Platform.reached(.folder)
       for path in paths {
@@ -339,7 +341,17 @@ package enum Installer {
   /// Replaces the Touch ID key, or sets up another user of this Mac.
   package static func enroll() throws {
     let uid = try caller()
-    try storeKeys(receiveKeys(), uid: uid)
+    guard let line = readLine(), line.utf8.count < 16_384 else { throw Failure("Setup was interrupted") }
+    if line.hasPrefix("confirm ") {
+      // Only the service can open the user's vault, and it knows what the user has proposed.
+      let message = ClientMessage.confirm(uid: uid, code: String(line.dropFirst(8)))
+      let reply = try ServiceClient.installed().send(message)
+      if case .failed(let text, _) = reply { throw Failure(text) }
+      guard reply == .done else { throw Failure("Unexpected answer from the service") }
+    } else {
+      guard let keys = Data(base64Encoded: line) else { throw Failure("Setup was interrupted") }
+      try storeKeys(keys, uid: uid)
+    }
   }
 
   /// Not examined here, because root should not parse what a user sends.
@@ -365,6 +377,7 @@ package enum Installer {
       UserKeys.self, from: FileHandle.standardInput.readToEnd() ?? Data())
     // The service may be writing right now, so leave its temporary files alone.
     let vault = try Vault(root: URL(fileURLWithPath: data), cleaning: false)
+    guard try !vault.isSealed(uid: uid) else { throw Failure("Run secret service enroll again") }
     if vault.isEnrolled(uid: uid) {
       try vault.replaceSigning(keys.signing, handle: keys.signingHandle, uid: uid)
     } else {
@@ -428,8 +441,24 @@ package enum Installer {
       return try FileManager.default.contentsOfDirectory(atPath: path)
     }
     let users = data + "/users"
-    return try list(users).reduce(0) {
-      $0 + (try list(users + "/" + $1 + "/entries").filter { $0.hasSuffix(".json") }.count)
+    return try list(users).reduce(0) { count, user in
+      let folder = users + "/" + user
+      // The older files are only what is left of the same credentials.
+      if exists(folder + "/vault") {
+        let vault = SealedVault(
+          folder: URL(fileURLWithPath: folder + "/vault"), files: DiskFiles(owner: nil), uid: 0)
+        return count + (try vault.count())
+      }
+      return count + (try list(folder + "/entries").filter { $0.hasSuffix(".json") }.count)
+    }
+  }
+
+  private static func removeArriving() throws {
+    let users = data + "/users"
+    guard exists(users) else { return }
+    for user in try FileManager.default.contentsOfDirectory(atPath: users) {
+      let folder = users + "/" + user + "/" + Vault.arrivingName
+      if exists(folder) { try FileManager.default.removeItem(atPath: folder) }
     }
   }
 

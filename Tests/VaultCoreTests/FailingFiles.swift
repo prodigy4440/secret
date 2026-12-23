@@ -42,6 +42,19 @@ final class FailingFiles: Files, @unchecked Sendable {
     try change()
     try files.write(data, to: file, replacing: replacing, reached: reached)
   }
+  func place(_ data: Data, to file: URL) throws {
+    try change()
+    try files.place(data, to: file)
+  }
+  func sync(_ folder: URL) throws {
+    try change()
+    try files.sync(folder)
+  }
+  func salvage(_ file: URL, limit: Int) -> Data { files.salvage(file, limit: limit) }
+  func removeFolder(_ folder: URL) throws {
+    try change()
+    try files.removeFolder(folder)
+  }
   func append(_ data: Data, to file: URL) throws {
     // A full disk can take a part of it.
     if left == 0 { try? files.append(data.prefix(data.count / 2), to: file) }

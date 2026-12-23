@@ -47,8 +47,10 @@ package struct Settings: Codable, Equatable {
   package var signingHandle: Data
   package var mode: Mode
   package var minutes: Int?
+  /// Whole milliseconds since 1970 when this vault replaced the files of v0.7.0.
+  package var moved: Int?
 
-  static let fields: Set = ["minutes", "mode", "signing", "signingHandle"]
+  static let fields: Set = ["minutes", "mode", "moved", "signing", "signingHandle"]
 
   package init(signing: Data, signingHandle: Data, limits: Limits = .strictest) {
     self.signing = signing
@@ -124,6 +126,11 @@ extension StoredEntry.Details {
     "created", "description", "kind", "minutes", "mode", "modified", "name", "programs", "revision",
     "rule", "uid", "username",
   ]
+
+  /// The kind depends on the rule, which can change.
+  mutating func followRule() {
+    if let kind, kind != .decoy { self.kind = Kind(rule: rule) }
+  }
 
   /// Without a mode, as in v0.7.0, an approval every time.
   package var limits: Limits {

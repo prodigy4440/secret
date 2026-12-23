@@ -96,10 +96,15 @@ extension Service {
 
   /// Removes an entry. A later entry with the same name must not inherit its grants.
   func remove(id: String, uid: UserID) throws {
-    for rule in try vault.grants(uid: uid, complete: true).rules where Vault.id(rule.name) == id {
+    try endGrants(id: id, uid: uid)
+    try vault.delete(id: id, uid: uid)
+  }
+
+  func endGrants(id: String, uid: UserID) throws {
+    for rule in try vault.grants(uid: uid, complete: true).rules
+    where try vault.isEntry(id, named: rule.name, uid: uid) {
       _ = try revoke(.one(rule.id), uid: uid)
     }
-    try vault.delete(id: id, uid: uid)
   }
 
   // MARK: Checks

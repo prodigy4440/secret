@@ -38,7 +38,11 @@ enum ServiceCommand {
     guard geteuid() == record.account, CodeHash.isRunning(record) else {
       throw Failure("Only macOS starts the service. See secret service status")
     }
-    let vault = try Vault(root: URL(fileURLWithPath: Installer.data))
+    let vault = try Vault(
+      root: URL(fileURLWithPath: Installer.data), sealing: Platform.sealing,
+      isUpdating: { Installer.exists(Installer.program + ".old") })
+    // Before the first answer, because an update counts what this version can read.
+    vault.prepare()
     let host = ServiceHost(
       service: Service(vault: vault), listener: NSXPCListener(machServiceName: Installer.label),
       requirement: record.requirement)
@@ -152,19 +156,41 @@ enum ServiceCommand {
 
   /// The user's half of an update. Only this one can see the credentials as their owner.
   private static func confirm(entries: Int) throws {
-    guard case .status(let now, _, let found) = try ServiceClient.installed().send(.status),
-      now == version
+    let client = try ServiceClient.installed()
+    guard case .status(let now, let enrolled, let found) = try client.send(.status), now == version
     else { throw Failure("Unexpected answer from the service") }
     guard found >= entries else { throw Failure("Some of your isolated credentials are missing") }
+    guard enrolled else { return }
+    // Opens a new vault with this Mac's chip, which only the user's own half can do.
+    switch try client.send(.request(.list(after: ""))) {
+    case .entries: return
+    case .failed(let text, _): throw Failure(text)
+    default: throw Failure("Unexpected answer from the service")
+    }
   }
 
   private static func enroll() throws {
     try checkUser()
-    _ = try ServiceClient.installed()
+    let client = try ServiceClient.installed()
+    guard case .status(_, let enrolled, _) = try client.send(.status) else {
+      throw Failure("Unexpected answer from the service")
+    }
     try Platform.check()
     print("This creates a new Touch ID key. Your isolated credentials stay readable.")
+    var line: String?
+    if enrolled, Platform.sealing {
+      let key = try EnclaveKeys.createSigning()
+      let reply = try client.send(.request(.propose(.signing(key: key.key, handle: key.handle))))
+      if case .failed(let text, _) = reply { throw Failure(text) }
+      guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+      line = "confirm \(code)\n"
+    }
     let admin = try administrator("enroll")
-    try send(EnclaveKeys.create(), to: admin)
+    if let line {
+      try? admin.input.write(contentsOf: Data(line.utf8))
+    } else {
+      try send(EnclaveKeys.create(), to: admin)
+    }
     guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
     print("Approve Touch ID to check it.")
     try approve()

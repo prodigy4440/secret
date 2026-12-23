@@ -27,6 +27,10 @@ package enum Platform {
     return try ServiceClient.installed(seconds: seconds)
   }
 
+  /// Releases keep the files of v0.7.0 until v0.8.0 is complete, because the new format can still
+  /// change.
+  package static let sealing = false
+
   /// The CI build stops here to test that every stage can be undone.
   static func reached(_ stage: Installer.Stage) throws {}
 }
@@ -43,7 +47,7 @@ package enum EnclaveKeys {
   }
 
   /// Also used alone after fingerprints change. The unlocking key must then stay the same.
-  static func createSigning() throws -> (key: Data, handle: Data) {
+  package static func createSigning() throws -> (key: Data, handle: Data) {
     guard SecureEnclave.isAvailable,
       let fingerprint = SecAccessControlCreateWithFlags(
         nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
@@ -76,9 +80,11 @@ package enum EnclaveKeys {
   }
 
   /// Needs no fingerprint, so changing enrolled fingerprints never makes entries unreadable.
-  package static func unlock(_ lock: Data, handle: Data) throws -> Data {
+  package static func unlock(_ lock: Data, handle: Data, for purpose: Lock.Purpose = .entry) throws
+    -> Data
+  {
     let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle)
-    return try Lock.key(key.publicKey, lock: lock) {
+    return try Lock.key(key.publicKey, lock: lock, for: purpose) {
       try key.sharedSecretFromKeyAgreement(with: $0)
     }
   }
