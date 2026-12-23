@@ -141,13 +141,10 @@ package struct Vault: Sendable {
         }
         try arrive(uid)
       } else {
-        do { try noticeOldVersion(vault, uid) } catch {
-          // Otherwise access that ended there would go on here.
-          vault.lock()
-          throw error
-        }
+        // If this fails, access stays off until it succeeds.
+        try? noticeOldVersion(vault, uid)
         try? vault.clean()
-        if (try? changedByOldVersion(vault, uid)) == [] { forgetOldAfterAWhile(uid) }
+        forgetOldAfterAWhile(uid)
       }
       return
     }
@@ -187,7 +184,8 @@ package struct Vault: Sendable {
   private func forgetOldAfterAWhile(_ uid: UserID) {
     // An update counts these files before and after.
     guard !isUpdating(), let vault = try? open(uid), let moved = try? vault.settings().moved,
-      StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds
+      StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds,
+      (try? checkOldFiles(vault, uid)) != nil
     else { return }
     try? forgetOld(uid: uid)
   }
@@ -270,14 +268,10 @@ package struct Vault: Sendable {
   func delete(id: String, uid: UserID) throws {
     guard let vault = try open(uid) else { return try plain.delete(id: id, uid: uid) }
     let file = try vault.resolve(id)
-    let name = vault.name(of: file)
-    if let name { try dropOld(name, uid) }
+    // Without a name, nobody can tell which older copy belongs to it. Those are named as left behind.
+    if let name = vault.name(of: file) { try dropOld(name, uid) }
     if case .old(let id) = file, plain.contains(id: id, uid: uid) { try plain.delete(id: id, uid: uid) }
     try vault.delete(file)
-    // Its older copy, if there is one, is now the only one that belongs to nothing here.
-    if name == nil, let left = try? changedByOldVersion(vault, uid) {
-      for name in left where try !vault.contains(name) { try dropOld(name, uid) }
-    }
   }
 
   /// Whether an entry, named as in `delete`, has this name.
@@ -370,6 +364,7 @@ package struct Vault: Sendable {
   /// a grant may only be unreadable for now.
   func grants(uid: UserID, complete: Bool = false) throws -> (rules: [AccessRule], damaged: [String]) {
     guard let vault = try open(uid) else { return try plain.grants(uid: uid, complete: complete) }
+    try checkNoticed(vault, uid)
     let all = try vault.grants(complete: complete)
     let found = try vault.all()
     let names = Dictionary(uniqueKeysWithValues: found.items.map { ($0.id, $0.details.name) })
@@ -384,6 +379,7 @@ package struct Vault: Sendable {
 
   package func save(_ rule: AccessRule, uid: UserID) throws {
     guard let vault = try open(uid) else { return try plain.save(rule, uid: uid) }
+    try checkNoticed(vault, uid)
     try vault.save(rule, credential: vault.credential(rule.name).id)
   }
 
@@ -407,6 +403,8 @@ package struct Vault: Sendable {
   /// Whether something is damaged that could be a warning about any change.
   func hasDamagedWarnings(uid: UserID) throws -> Bool {
     guard let vault = try open(uid) else { return false }
+    // Until then, warnings of v0.7.0 could be missing here.
+    guard (try? checkNoticed(vault, uid)) != nil else { return true }
     // Revoking all access sets aside what could have been access. Entries of v0.7.0 have longer IDs.
     return try vault.all().problems.contains { $0.name == nil }
       || vault.oldDamagedEntries().contains { $0.id.count == 32 }

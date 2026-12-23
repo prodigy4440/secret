@@ -528,6 +528,10 @@ package final class SealedVault {
     try write(content, to: damagedFolder.appendingPathComponent(name), replacing: false)
   }
 
+  func keepsDamaged(_ name: String, _ content: Data) -> Bool {
+    (try? read(damagedFolder.appendingPathComponent(name))) == content
+  }
+
   func oldDamagedEntries() throws -> [DamagedEntry] {
     guard files.exists(damagedFolder) else { return [] }
     try files.checkFolder(damagedFolder)
