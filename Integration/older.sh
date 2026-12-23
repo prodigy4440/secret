@@ -8,7 +8,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git rev-parse -q --verify refs/tags/v0.7.0 >/dev/null || git fetch -q --depth 1 origin refs/tags/v0.7.0:refs/tags/v0.7.0
 mkdir "$work/source"
-git archive v0.7.0 | tar -x -C "$work/source"
+# Not through a pipe, because tar can stop reading before git has written the end.
+git archive -o "$work/source.tar" v0.7.0
+tar -xf "$work/source.tar" -C "$work/source"
 # Its own command line would start instead of the test.
 sed -i '' 's/^@main$//' "$work/source/Sources/secret/secret.swift"
 cp Integration/older.swift "$work/source/Integration/main.swift"
