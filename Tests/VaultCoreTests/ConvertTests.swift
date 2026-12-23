@@ -946,6 +946,34 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
   }
 
+  func testAnOlderCopyGoesOnlyWithItsOwnCredential() throws {
+    for name in ["a", "b"] { try put(name, "one") }
+    var vault = try start()
+    _ = try names()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    try startOld().delete(id: Vault.id("b"), uid: alice.uid)
+    vault = try start()
+    _ = try names()
+    // Not prepared, so only its files have this one.
+    try addWithOldVersion("c")
+    vault = try start()
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b", "c"]))
+    for name in ["b", "c"] {
+      let add = ServiceRequest.add(name: name, value: "other", description: "", rule: "touch")
+      XCTAssertEqual(try send(.request(add)), .done)
+    }
+    XCTAssertEqual(try approve(.describe(name: "c", text: "hi")), .done)
+    XCTAssertTrue(Disk.exists(plainFile("c")))
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b", "c"]))
+    // Nobody can tell whether a damaged one is the same as the older one.
+    let record = try record(of: "b", vault)
+    try Data("x".utf8).save(to: record)
+    try start()
+    let id = try XCTUnwrap(damaged().first?.id)
+    XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done)
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b", "c"]))
+  }
+
   func testWhatTheOldVersionCannotUseIsNamed() throws {
     try put("a", "one")
     try put("b", "two")

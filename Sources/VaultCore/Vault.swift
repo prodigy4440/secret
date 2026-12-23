@@ -366,18 +366,21 @@ package struct Vault: Sendable {
   }
 
   /// A changed or deleted credential must not come back with the old files.
-  /// Another credential with this name, which was `created` at another time, stays. Nobody was asked
-  /// about it.
+  /// Another credential with this name, which was `created` at another time, stays, and so does every
+  /// copy if the time is not known. Nobody was asked about those, and `namesLeftBehind` names them.
   private func dropOld(_ name: String, created: Int?, _ uid: UserID) throws {
     guard !plain.isPrepared(uid: uid) else { throw Failure("This is ready to go back to v0.7.0") }
-    if plain.contains(name, uid: uid) { try plain.delete(id: Self.id(name), uid: uid) }
+    let copy = try? plain.entry(name, uid: uid)
+    if let created, copy?.details.created == created { try plain.delete(id: Self.id(name), uid: uid) }
     for rule in (try? plain.grants(uid: uid).rules) ?? [] where rule.name == name {
       try plain.deleteGrant(rule.id.uuidString, uid: uid)
     }
     // A problem with the vault that v0.7.0 replaced must not keep anyone from the one in use.
-    guard let aside = aside(uid), aside.isUnlocked, let items = try? aside.all().items else { return }
+    guard let created, let aside = aside(uid), aside.isUnlocked, let items = try? aside.all().items else {
+      return
+    }
     for item in items
-    where item.details.name == name && item.details.created == created ?? item.details.created {
+    where item.details.name == name && item.details.created == created {
       try aside.delete(.record(item.id))
     }
   }

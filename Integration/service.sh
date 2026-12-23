@@ -66,7 +66,9 @@ variant blind VaultCore/PlainVault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=
 # Released versions, for the updates that people will really do.
 released() { # name, tag
   mkdir "$work/$1.src"
-  git archive "$2" | tar -x -C "$work/$1.src"
+  # Not through a pipe, because tar can stop reading before git has written the end.
+  git archive -o "$work/$1.tar" "$2"
+  tar -xf "$work/$1.tar" -C "$work/$1.src"
   "$work/$1.src/Integration/build.sh" "$work/$1" "$work/$1.src"
 }
 released released v0.6.0 & jobs+=($!)

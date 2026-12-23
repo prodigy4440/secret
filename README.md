@@ -130,7 +130,7 @@ secret service downgrade      # Shows what changes, then prepares your credentia
 
 New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. To stay after all, run `secret service downgrade --cancel` before the second step. v0.7.0 refuses to start on the vault without this preparation.
 
-After you return to v0.8.0, the vault from before is kept too, still encrypted. It stays if it could have the only copy of a credential, for example one that you deleted with v0.7.0. If you went back more than once, a credential that you delete can also remain in the oldest of these. Run `secret vault forget-old` to remove every copy.
+After you return to v0.8.0, the vault from before is kept too, still encrypted. It stays if it could have the only copy of a credential, for example one that you deleted with v0.7.0. If you went back more than once, a credential that you delete can also remain in the oldest of these. The same goes for an older credential with the same name as a new one. Run `secret vault forget-old` to remove every copy.
 
 Versions before v0.7.0 do not know logins and codes. Do not go back that far while you have any.
 
