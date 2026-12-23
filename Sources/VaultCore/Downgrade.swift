@@ -204,13 +204,17 @@ extension Vault {
 
   private func sorted(_ vault: SealedVault) throws -> (entries: [StoredEntry], left: [String]) {
     let all = try vault.all()
-    guard !all.problems.contains(where: { $0.reason == .unreadable }) else {
+    guard !all.problems.contains(where: { $0.isTemporary }) else {
       throw Failure("Some credentials cannot be read now. Try again")
     }
     // v0.7.0 would show a decoy as a real credential.
     let useful = all.items.filter { $0.details.kind != .decoy }
     let decoys = all.items.filter { $0.details.kind == .decoy }.map(\.details.name)
-    let damaged = all.problems.map { $0.name ?? $0.id } + (try vault.oldDamagedEntries().map(\.id))
+    let damaged =
+      all.problems.map { $0.name ?? $0.id }
+      + (try vault.oldDamagedEntries().map {
+        $0.reason == .setAside ? $0.name ?? $0.id : $0.id
+      })
     return (try useful.map { try vault.credential(id: $0.id).stored }, (decoys + damaged).sorted())
   }
 
@@ -225,6 +229,8 @@ extension Vault {
       history: history(uid: uid).suffixOfLines(plain.historyLimit), uid: uid)
   }
 
+  func isPrepared(uid: UserID) -> Bool { plain.isPrepared(uid: uid) }
+
   func cancelDowngrade(uid: UserID) throws {
     guard plain.isPrepared(uid: uid) else { throw Failure("Nothing was prepared") }
     try plain.cancelPrepared(uid: uid)
@@ -237,7 +243,9 @@ extension Vault {
     let changed = try onlyInOldFiles(vault, uid)
     guard let old = aside(uid), old.isUnlocked else { return changed }
     let now = Set(try vault.all().items.map(\.details.name))
-    return try Set(old.all().items.map(\.details.name).filter { !now.contains($0) } + changed).sorted()
+    let aside = try old.oldDamagedEntries().filter { $0.reason == .setAside }.map { $0.name ?? $0.id }
+    return try Set((old.all().items.map(\.details.name) + aside).filter { !now.contains($0) } + changed)
+      .sorted()
   }
 
   /// Names of older copies that are not also in the vault. Every change here removes the older copy, so
@@ -246,7 +254,7 @@ extension Vault {
   private func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
     guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
     let all = try vault.all()
-    let unreadable = all.problems.filter { $0.reason == .unreadable }.map(\.name)
+    let unreadable = all.problems.filter(\.isTemporary).map(\.name)
     let known = Dictionary(uniqueKeysWithValues: all.items.map { ($0.details.name, $0.id) })
     return try plain.all(uid: uid).entries.map(\.name).filter { name in
       guard !unreadable.contains(name) else { return false }
@@ -262,7 +270,7 @@ extension Vault {
   /// Fails unless the vault has everything that the older files have, so that they can be deleted.
   func checkOldFiles(_ vault: SealedVault, _ uid: UserID) throws {
     guard plain.isEnrolled(uid: uid) else { return }
-    guard try !vault.all().problems.contains(where: { $0.reason == .unreadable }) else {
+    guard try !vault.all().problems.contains(where: \.isTemporary) else {
       throw Failure("Some credentials cannot be read now. Try again")
     }
     let names = try onlyInOldFiles(vault, uid)

@@ -140,7 +140,8 @@ deleted or gets another name.
 
 A use without an approval, or a change that needs none, is one entry each, up to 1,000 lines a day. After
 that, equal ones are counted, and one entry such as `times/57 run open app/dev/key success` stands for all
-of them. Otherwise a program could push out the older history.
+of them. Otherwise a program could push out the older history. These entries are written once an hour, so
+if the service stops, up to an hour of them can be missing. `uses` in the notes is always up to date.
 
 A part is a readable line of type `history`, then one line for each entry. Each of these is a box in
 Base64, with the part's own readable line as the authenticated data. Empty lines mean nothing.
@@ -189,7 +190,8 @@ copy, or removed all of it.
 `vault/damaged/` has the damaged files of v0.7.0, unchanged: `entry-ID`, `grant-ID` and `history.log`. A
 record that cannot be read, when all agent access is removed or the user sets it aside, also moves there
 as `entry-ID`, because it could be a credential. Its ID has 32 digits, and its note stays. When it can be
-read again, it returns to `records/`, unless its name is taken. A note that was set aside is `note-ID`.
+read again, it returns to `records/` with the mode `ask`, unless its name is taken. An agent's access is
+deleted instead. A note that was set aside is `note-ID`.
 
 ## Rules for readers
 

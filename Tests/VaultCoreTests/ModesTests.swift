@@ -279,9 +279,7 @@ final class ModesTests: ServiceTestCase {
     }
     // An approval is always written down.
     try approve(read("app/other"))
-    // Looking at it writes down what was only counted.
-    _ = try send(.request(.history(skip: 0)))
-    let text = try history()
+    let text = try shownHistory()
     let lines = text.split(separator: "\n")
     XCTAssertLessThan(lines.count - before, 1200)
     XCTAssertTrue(text.contains("show app/other success"))
@@ -294,6 +292,51 @@ final class ModesTests: ServiceTestCase {
     }
     XCTAssertEqual(uses, 1500)
     XCTAssertEqual(try notices().first?.count, 1500)
+
+    // Neither looking at it nor cancelling writes anything more.
+    for _ in 0..<200 {
+      _ = try send(.request(make))
+      _ = try send(.cancel)
+      _ = try send(.request(.history(skip: 0)))
+      assertFailed(try send(.request(.cancelDowngrade)))
+    }
+    XCTAssertLessThan(try history().split(separator: "\n").count - lines.count, 80)
+  }
+
+  func testCountedUsesKeepTheirName() throws {
+    let names = (0..<25).map { "app/n\($0)" }
+    for name in names + ["app/key"] {
+      try add(name)
+      try set(name, open)
+    }
+    for _ in 0..<1000 { _ = try use(read("app/n0")) }
+    for name in names {
+      for _ in 0..<3 {
+        _ = try send(.request(read(name)))
+        _ = try send(.cancel)
+      }
+    }
+    _ = try use(read("app/key"))
+    let shown = try shownHistory()
+    XCTAssertTrue(shown.contains("times/1 show open app/key success"), shown.suffix(900) + "")
+    XCTAssertFalse(try history().contains("times/1 show open app/key success"), "only shown")
+    // A new day, and nothing but a list.
+    now += 86_400
+    _ = try self.names()
+    XCTAssertTrue(try history().contains("times/1 show open app/key success"))
+    let again = try shownHistory().components(separatedBy: "times/1 show open app/key success")
+    XCTAssertEqual(again.count, 2, "shown once")
+  }
+  /// What the user sees, which can be several pages.
+  private func shownHistory() throws -> String {
+    var data = Data()
+    while true {
+      guard case .history(let page, let more) = try send(.request(.history(skip: data.count))) else {
+        throw Failure("No history")
+      }
+      data += page
+      guard more else { return String(decoding: data, as: UTF8.self) }
+    }
   }
 
   func testNewCredentialsCanBeStricterThanTheDefault() throws {

@@ -130,7 +130,10 @@ final class Places {
 
   /// v0.7.0's files are named after the entry. Encrypted ones are not, but their notes know the name.
   func damagedID(_ name: String) throws -> String? {
-    try load().damaged.first { $0.id == Vault.id(name) || $0.name == name }?.id
+    // What was set aside leaves its name free.
+    try load().damaged.first {
+      ($0.id == Vault.id(name) || $0.name == name) && $0.reason != .setAside
+    }?.id
   }
 
   /// Where to look for `name`. An entry in both places comes from an interrupted move, and using
@@ -210,6 +213,7 @@ final class Places {
     case .setAside:
       return "Isolated credential \(name) was set aside, and could still be good. It comes back by itself "
         + "when it can be read again after a restart, unless another one has its name. "
+        + "Then it asks every time, and agents have no access to it. "
         + "Delete it for good with secret delete damaged:\(entry.id) --yes"
     case .repeated:
       return "Two isolated credentials have the name \(name), so neither can be used until one is deleted "

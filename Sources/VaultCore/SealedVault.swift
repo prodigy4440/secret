@@ -32,6 +32,8 @@ package final class SealedVault {
     /// From its note, or from the record if only the name is the problem.
     package let name: String?
     package let reason: Reason
+    /// It could be gone in a moment.
+    var isTemporary: Bool { reason == .unreadable || reason == .settings }
   }
   /// A credential in a list, without its encrypted value.
   package struct Item {
@@ -461,9 +463,10 @@ package final class SealedVault {
 
   /// For a file that stays unreadable, which would block backups and more. Its content does not matter
   /// here, so nobody can tell what it was. It is kept and allows nothing. If it can be read again, it
-  /// comes back by itself.
+  /// comes back by itself, but without the access that agents had.
   func setAside(_ id: String) throws {
     let file = try file(id, in: records)
+    for grant in try grants().grants where grant.credential == id { try deleteRecord(grant.id) }
     try files.makeFolder(damagedFolder)
     try files.rename(file, to: damagedFolder.appendingPathComponent("entry-" + id))
     try files.flush(damagedFolder)
@@ -479,19 +482,45 @@ package final class SealedVault {
     try files.flush(notes)
   }
 
-  /// Brings back credentials that were set aside and can be read again, unless their name is taken.
+  /// Brings back what was set aside and can be read again. A credential comes back only if its name is
+  /// free, and then asks every time. An agent's access was meant to end, so it is deleted.
   func takeBack() throws {
-    let key = try opened()
     for id in try setAsideIDs() {
-      guard let details = try? details(id, in: damagedFolder, key: key),
-        (try? checkFree(details.name)) != nil
-      else { continue }
-      try files.rename(
-        damagedFolder.appendingPathComponent("entry-" + id), to: records.appendingPathComponent(id))
+      let file = damagedFolder.appendingPathComponent("entry-" + id)
+      switch try? kindOfSetAside(id) {
+      case .credential:
+        guard let name = try? details(id, in: damagedFolder, key: opened()).name,
+          (try? checkFree(name)) != nil
+        else { continue }
+        try deleteGrants(of: id)
+        if var note = try readableNote(id), note.limits != .strictest {
+          note.limits = .strictest
+          try save(note, id: id)
+        }
+      case .unresolved: break
+      case .grant:
+        try files.delete(file)
+        try files.flush(damagedFolder)
+        continue
+      default: continue
+      }
+      try files.rename(file, to: records.appendingPathComponent(id))
       try files.flush(records)
       try files.flush(damagedFolder)
     }
   }
+
+  /// Throws `Damaged` if it is nothing that this vault wrote.
+  private func kindOfSetAside(_ id: String) throws -> Record.Kind {
+    let data = try read(damagedFolder.appendingPathComponent("entry-" + id))
+    let kind = try Record.split(data).line.kind
+    guard [.credential, .grant, .unresolved].contains(kind) else { throw Damaged() }
+    _ = try Record.open(data, kind, id: id, key: opened())
+    return kind
+  }
+
+  /// Whether something in it could still be good. Needs no key.
+  func hasSetAside() -> Bool { (try? setAsideIDs().isEmpty) != true }
 
   /// Files of this vault. Those of v0.7.0 have longer names.
   private func setAsideIDs() throws -> [String] {
@@ -624,11 +653,11 @@ package final class SealedVault {
   }
 
   private func setAsideEntry(_ id: String) throws -> DamagedEntry {
-    let key = try opened()
     let name = (try? note(id))?.name
     do {
-      let details = try details(id, in: damagedFolder, key: key)
-      return DamagedEntry(id: id, name: details.name, reason: .setAside)
+      let isCredential = try kindOfSetAside(id) == .credential
+      let details = isCredential ? try details(id, in: damagedFolder, key: opened()) : nil
+      return DamagedEntry(id: id, name: details?.name ?? name, reason: .setAside)
     } catch is Damaged {
       return DamagedEntry(id: id, name: name)
     } catch {

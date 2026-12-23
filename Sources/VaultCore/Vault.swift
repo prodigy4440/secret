@@ -186,7 +186,12 @@ package struct Vault: Sendable {
     // An update counts these files before and after.
     guard !isUpdating(), let vault = try? open(uid), let moved = try? vault.settings().moved,
       StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds,
-      (try? checkOldFiles(vault, uid)) != nil
+      (try? checkOldFiles(vault, uid)) != nil,
+      let replaced = try? plain.files.list(plain.user(uid)).filter({ $0.hasPrefix(Self.asideName) }),
+      // Those can have a credential that nobody could read so far. Only the user decides about it.
+      !replaced.contains(where: {
+        SealedVault(folder: folder($0, uid), files: plain.files, uid: uid).hasSetAside()
+      })
     else { return }
     try? forgetOld(uid: uid)
   }
@@ -310,7 +315,10 @@ package struct Vault: Sendable {
       try dropOld(old ?? name, uid)
       try vault.replace(id, with: entry, limits: limits)
     } else {
-      try vault.add(entry, like: old.map { try vault.credential($0).note } ?? nil, limits: limits)
+      let note = try old.map { try vault.credential($0).note } ?? nil
+      // A copy of a credential whose settings are lost must not be looser than it was.
+      let limits = limits ?? (old != nil && note == nil ? .strictest : nil)
+      try vault.add(entry, like: note, limits: limits)
     }
   }
 
