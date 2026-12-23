@@ -10,7 +10,20 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-universal
+          path: dist/
+          if-no-files-found: error
+  tests:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -20,16 +33,7 @@ jobs:
       - run: ./format.sh --check
       - run: ./check.sh
       - run: ./integration.sh
-        timeout-minutes: 4
-      - run: ./package.sh
-      - name: Check the macOS behaviour the isolated service relies on
-        run: |
-          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
-          Integration/platform.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
-        timeout-minutes: 4
-      - name: Install, update and remove the isolated service on this disposable Mac
-        run: Integration/service.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
-        timeout-minutes: 8
+        timeout-minutes: 6
       - name: Check what the vault design relies on
         run: |
           Integration/older.sh
@@ -38,11 +42,26 @@ jobs:
           swift build -c release
           .build/release/portable check sample.json
         timeout-minutes: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  installed:
+    # Uses the same files that a release would publish.
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-universal
           path: dist/
-          if-no-files-found: error
+      - run: tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+      - name: Check the macOS behaviour the isolated service relies on
+        run: Integration/platform.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
+        timeout-minutes: 4
+      - name: Install, update and remove the isolated service on this disposable Mac
+        run: Integration/service.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
+        timeout-minutes: 15
   portable:
     strategy:
       fail-fast: false
@@ -72,3 +91,13 @@ jobs:
         working-directory: .
       - run: swift build -c release
       - run: .build/release/portable check sample.json
+  # The rule for main asks for this one, so it fails unless everything passed.
+  verify:
+    if: always()
+    needs: [package, tests, installed, portable]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: '[[ "$RESULTS" == "success success success success" ]]'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

@@ -19,6 +19,8 @@ package struct Vault: Sendable {
     let lock = NSLock()
     var users: [UserID: SealedVault] = [:]
     var aside: [UserID: SealedVault] = [:]
+    /// History lines from while a vault was locked.
+    var unwritten: [UserID: [String]] = [:]
   }
   var plain: PlainVault
   private let known = Known()
@@ -134,17 +136,34 @@ package struct Vault: Sendable {
   func passphraseLock(uid: UserID) throws -> PassphraseLock? { try sealed(uid)?.passphraseLock() }
   func hasChip(uid: UserID) throws -> Bool { try passphraseLock(uid: uid) == nil }
 
+  /// A new vault must not hide or replace anything.
+  func checkCanCreate(uid: UserID) throws {
+    guard !isEnrolled(uid: uid) else { throw Failure("There is a vault already") }
+    guard plain.files.exists(plain.user(uid)) else { return }
+    func names(_ name: String) throws -> [String] {
+      let folder = folder(name, uid)
+      return plain.files.exists(folder) ? try plain.files.list(folder) : []
+    }
+    let new = try names(Self.arrivingName)
+    // An interrupted attempt wrote the lock first.
+    let isOurs = !new.contains { $0.hasPrefix("key") } || new.contains { $0.hasPrefix("lock") }
+    guard isOurs, try names("entries").isEmpty, try names("damaged").isEmpty,
+      try plain.files.list(plain.user(uid)).allSatisfy({ !$0.hasPrefix(Self.asideName) })
+    else { throw Failure("Files of an earlier vault are still there, so no new one was made") }
+  }
+
   /// For somebody who has nothing here yet. Made completely under another name first.
   func create(_ lock: PassphraseLock, uid: UserID) throws {
-    guard !isEnrolled(uid: uid) else { throw Failure("There is a vault already") }
+    try checkCanCreate(uid: uid)
     try known.lock.withLock {
       let new = folder(Self.arrivingName, uid)
       if plain.files.exists(new) { try plain.files.removeAll(new) }
       try plain.files.makeFolder(plain.user(uid))
+      try plain.files.makeFolder(new)
       let vault = SealedVault(folder: new, files: plain.files, uid: uid)
+      guard try vault.save(lock) else { throw Failure("Cannot save a service file") }
       try vault.create(
         unlocking: lock.unlocking, handle: Data(), settings: Settings(signing: nil, signingHandle: nil))
-      try vault.save(lock)
       try plain.files.sync(new)
       try plain.files.rename(new, to: folder(Self.sealedName, uid))
       try plain.files.flush(plain.user(uid))
@@ -152,11 +171,12 @@ package struct Vault: Sendable {
     }
   }
 
-  func replace(_ lock: PassphraseLock, uid: UserID) throws {
+  /// Returns whether both copies were saved. The new passphrase counts in any case.
+  func replace(_ lock: PassphraseLock, uid: UserID) throws -> Bool {
     guard let vault = try open(uid), let old = try vault.passphraseLock(), old.unlocking == lock.unlocking,
       old.number < lock.number
     else { throw Failure("The passphrase was changed. Try again") }
-    try vault.save(lock)
+    return try vault.save(lock)
   }
 
   func unlock(_ lock: PassphraseLock, with key: P256.KeyAgreement.PrivateKey, uid: UserID) throws {
@@ -165,6 +185,24 @@ package struct Vault: Sendable {
     try vault.unlock(lock, with: key)
     try? vault.takeBack()
     try? vault.clean()
+    let lines = known.lock.withLock { known.unwritten.removeValue(forKey: uid) } ?? []
+    if !lines.isEmpty { try? vault.record(lines) }
+  }
+
+  /// For what happens while the vault may be locked. Then it is written after the next unlock, unless the
+  /// service ends before.
+  func recordAnyway(_ action: String, _ names: [String], _ result: String, uid: UserID) {
+    do { try record(action, names, result, uid: uid) } catch is Locked {
+      known.lock.withLock {
+        let lines = known.unwritten[uid, default: []] + Self.lines(action, names, result)
+        known.unwritten[uid] = lines.suffix(200)
+      }
+    } catch {}
+  }
+
+  private static func lines(_ action: String, _ names: [String], _ result: String) -> [String] {
+    let date = ISO8601DateFormatter().string(from: Date())
+    return names.map { "\(date) \(action) \($0) \(result)" }
   }
 
   /// The key that opens everything, for a new passphrase.
@@ -172,7 +210,8 @@ package struct Vault: Sendable {
 
   /// Without a chip, the service opens entries itself, and the client sends nothing.
   func entryKeys(_ given: [Data], for entries: [Entry], uid: UserID) throws -> [Data] {
-    guard let vault = try open(uid), vault.software != nil else { return given }
+    // An export opens its entries one by one afterwards.
+    guard !given.isEmpty, let vault = try open(uid), vault.software != nil else { return given }
     return try entries.map { try vault.entryKey($0.stored.lock)! }
   }
 
@@ -611,8 +650,7 @@ package struct Vault: Sendable {
     } else if plain.isPrepared(uid: uid) {
       try plain.recordPrepared(action, names, result, uid: uid)
     }
-    let date = ISO8601DateFormatter().string(from: Date())
-    try vault.record(names.map { "\(date) \(action) \($0) \(result)" })
+    try vault.record(Self.lines(action, names, result))
   }
 
   package func history(uid: UserID) throws -> Data {

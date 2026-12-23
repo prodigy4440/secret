@@ -91,7 +91,9 @@ package final class SealedVault {
     try files.makeFolder(notes)
     // Empty folders are what an interrupted attempt leaves. Anything else could belong to a vault.
     let content = try [folder, records, notes].flatMap { try files.list($0) }
-    guard content.allSatisfy({ ["records", "notes"].contains($0) || $0.hasPrefix(".tmp-") }) else {
+    guard
+      content.allSatisfy({ ["records", "notes", "lock", "lock.copy"].contains($0) || $0.hasPrefix(".tmp-") })
+    else {
       throw Failure("There is a vault already")
     }
     let (file, key) = try IndexKey.create(unlocking: unlocking, handle: handle)
@@ -143,26 +145,40 @@ package final class SealedVault {
 
   // MARK: Without a security chip
 
-  /// The newest one that can be read, or nil if a chip opens this vault.
+  /// The newest undamaged one for the key of this vault, or nil if a chip opens it. An older one counts
+  /// only if the newest is damaged, because then the older passphrase is better than none.
   func passphraseLock() throws -> PassphraseLock? {
     guard lockFiles.contains(where: files.exists) else { return nil }
+    let keys = try locks().map(\.unlocking)
     let found = try lockFiles.compactMap { file -> PassphraseLock? in
       do { return try PassphraseLock(file: read(file)) } catch is Damaged { return nil } catch {
         if files.exists(file) { throw error }
         return nil
       }
     }
-    guard let newest = found.max(by: { $0.number < $1.number }) else {
+    guard let newest = found.filter({ keys.contains($0.unlocking) }).max(by: { $0.number < $1.number }) else {
       throw Failure("The key of the vault is damaged. Restore your credentials from a backup")
     }
     return newest
   }
 
-  /// One file after the other, so that one of them is always complete.
-  func save(_ lock: PassphraseLock) throws {
-    for file in lockFiles where (try? read(file)) != lock.file {
-      try write(lock.file, to: file, replacing: true)
+  /// One file after the other, so that one of them is always complete. Fails only if nothing was changed,
+  /// because one new file already counts. Returns whether both are there.
+  @discardableResult
+  func save(_ lock: PassphraseLock) throws -> Bool {
+    var saved = 0
+    for file in lockFiles {
+      do {
+        if (try? read(file)) != lock.file { try write(lock.file, to: file, replacing: true) }
+      } catch {
+        guard (try? read(file)) == lock.file else {
+          if saved == 0 { throw error }
+          continue
+        }
+      }
+      saved += 1
     }
+    return saved == lockFiles.count
   }
 
   func unlock(_ lock: PassphraseLock, with private: P256.KeyAgreement.PrivateKey) throws {

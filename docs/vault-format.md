@@ -85,10 +85,12 @@ by the service, and `handle` in the key file is empty. The fields of its line ar
 | `public` | `U`, in Base64 |
 | `salt` | 16 random bytes for Argon2id, in Base64 |
 
-Its box holds the private key as 32 bytes. The box's key is HKDF-SHA256 of the result of Argon2id, without a
+After the box follows the SHA-256 of everything before it, 32 bytes. It protects nothing, but tells damage
+from a wrong passphrase. The box holds the private key as 32 bytes. The box's key is HKDF-SHA256 of the result of Argon2id, without a
 salt, with the info `local.secret.passphrase.lock.v1`. A new passphrase encrypts the same private key again
-and writes `lock` and then `lock.copy`. If the two differ, the one with the higher `number` counts, and it
-replaces the other after it was opened. Each has its own random `id`.
+and writes `lock` and then `lock.copy`. Of those that are not damaged and
+whose `public` is also in the key file, the one with the higher `number` counts, and it replaces the other
+after it was opened. Each has its own random `id`.
 
 ## Contents
 

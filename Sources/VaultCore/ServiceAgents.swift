@@ -202,7 +202,10 @@ extension Service {
 
   private func finished(_ waiting: Pending, _ audit: String, uid: UserID) {
     running[uid] = running[uid].flatMap { $0 > 1 ? $0 - 1 : nil }
-    try? record(waiting, audit, uid: uid)
+    do { try record(waiting, audit, uid: uid) } catch is Locked {
+      vault.recordAnyway(
+        waiting.request.action(waiting.grant), waiting.entries.map(\.details.name), audit, uid: uid)
+    } catch {}
   }
 
   private func read(
