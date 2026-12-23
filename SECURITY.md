@@ -14,6 +14,6 @@ Only the [latest release](https://github.com/prodigy4440/secret/releases/latest)
 
 ## What counts
 
-The README lists [what the isolated service protects against](README.md#what-it-protects) and what remains possible. A way around something it calls blocked is a security problem. So is anything that shows a credential, or uses one without the approval it needs.
+The README lists [what the vault protects against](README.md#what-it-protects) and what remains possible. A way around something it calls blocked is a security problem. So is anything that shows a credential, or uses one without the approval it needs.
 
 If you have shared a real credential by accident, replace it at its provider first.

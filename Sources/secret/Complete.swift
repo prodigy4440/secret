@@ -62,25 +62,38 @@ struct Completion {
       }
     case ("login", 2):
       return ["add": ["--generate"], "delete": ["--yes"], "edit": ["--username"]][args[0]] ?? []
-    case ("service", 0): return ["check", "enroll", "install", "status", "uninstall", "update"]
+    case ("service", 0):
+      return ["check", "downgrade", "enroll", "install", "status", "uninstall", "update"]
+    case ("service", 1) where args == ["downgrade"]: return ["--cancel"]
+    case ("service", 1) where args == ["enroll"]:
+      return ["--passphrase", "--remove-passphrase", "--remove-touch-id", "--touch-id"]
     case ("move", _):
       if args.last == "--to" { return ["keychain", "service"] }
       if args.contains("--to") { return [] }
       return try safeNames().filter { !args.contains($0) } + (args.isEmpty ? [] : ["--to"])
-    case ("vault", 0) where Platform.sealing: return ["default", "import"]
-    case ("vault", 1) where Platform.sealing && args == ["import"]: return ["--apply"]
+    case ("vault", 0): return ["default", "forget-old", "import"]
+    case ("vault", 1) where args == ["import"]: return ["--apply"]
+    case ("vault", 1...2) where args[0] == "default": return modes(Array(args.dropFirst()))
+    case ("notices", 0): return ["--clear"]
     case ("validate", 0): return try profiles()
     case ("doctor", 0), ("version", 0): return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):
       return args == ["--json"] ? [] : ["--json"]
     case ("delete", 1), ("unprotect", 1): return ["--yes"]
-    case ("set", 1), ("edit", 1): return ["--description"]
+    case ("set", 1): return ["--description"]
+    case ("edit", 1): return ["--description", "--expires", "--mode"]
+    case ("edit", 2) where args[1] == "--expires": return ["none"]
+    case ("edit", 2...3) where args[1] == "--mode": return modes(Array(args.dropFirst(2)))
     case ("get", 0), ("copy", 0), ("info", 0), ("rotate", 0), ("set", 0), ("edit", 0),
       ("delete", 0), ("protect", 0), ("unprotect", 0), ("broker", 0), ("exists", 0),
       ("rename", 0), ("list", 0), ("pick", 0):
       return try safeNames()
     default: return []
     }
+  }
+
+  private func modes(_ args: [String]) -> [String] {
+    args.isEmpty ? ["ask", "open", "session"] : args == ["session"] ? ["--minutes"] : []
   }
 
   /// `run` and `init` take KEY=NAME pairs. After `--` the shell completes the user's own command.

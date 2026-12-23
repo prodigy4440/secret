@@ -763,7 +763,7 @@ def refused_setup_keys():
     assert set(login()) == {"taken"}
 
 
-USER = "Username (optional, visible without Touch ID): "
+USER = "Username (optional, visible without an approval): "
 PASSWORD = "Password: "
 OPTIONAL = "Setup key for codes (optional, Return to skip): "
 
@@ -1719,19 +1719,20 @@ def unreadable_access():
         assert names() == [] and "new" in login()
 
 
-def help_is_unchanged():
-    for args in (["help"], ["__complete", "vault", ""], ["doctor"], ["service", "other"]):
+def help_names_the_vault():
+    for args in (["doctor"], ["service", "other"]):
         out = run(*args, ok=args[0] != "service")
-        assert ("vault" in out or "passphrase" in out) == (SEALED and args[0] != "") or args[0] == "__complete", out
-    assert run("__complete", "vault", "").split() == (["default", "import"] if SEALED else [])
-    assert run("__complete", "vault", "import", "").split() == (["--apply"] if SEALED else [])
+        assert ("vault" in out or "passphrase" in out) == SEALED, out
+    help = run("help")
+    for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices"):
+        assert f"  secret {command} " in help, command
 
 
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
               later_groups, approved_modes, imports_keep_what_differs, setting_up, ending_access,
-              old_access_and_new_entries, unreadable_access, help_is_unchanged,
+              old_access_and_new_entries, unreadable_access, help_names_the_vault,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,

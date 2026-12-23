@@ -84,17 +84,17 @@ Optional follow-up: decode a user-selected local QR image for services that prov
 
 Design: `docs/superpowers/specs/2026-12-23-vault-design.md`.
 
-- [ ] Confirm the new platform assumptions with permanent automated and live checks
-- [ ] Separate the shared vault, rules and backup code from the macOS parts, and test it on macOS, Linux and Windows
-- [ ] Keep credentials, agent access, history, last use and expiry dates in one encrypted, documented format, with room for SSH keys, certificates and website addresses
-- [ ] Encrypt names, descriptions, agent access and history, not only values
-- [ ] Let the user choose for each credential, and as a default, whether to approve every time, once per terminal session, or not at all
-- [ ] End sessions when the screen locks, the Mac sleeps or `secret lock` runs
-- [ ] Add a passphrase for Macs without Touch ID or without a security chip
-- [ ] Limit a credential to chosen programs, report uses of open credentials, and add decoy credentials
-- [ ] Move credentials from the login Keychain and from v0.7.0 without losing one, and keep a way back
-- [ ] End agent access when any credential is deleted or renamed
-- [ ] Back up modes and expiry dates, and publish build attestations with each release
+- [x] Confirm the new platform assumptions with permanent automated and live checks
+- [x] Separate the shared vault, rules and backup code from the macOS parts, and test it on macOS, Linux and Windows
+- [x] Keep credentials, agent access, history, last use and expiry dates in one encrypted, documented format, with room for SSH keys, certificates and website addresses
+- [x] Encrypt names, descriptions, agent access and history, not only values
+- [x] Let the user choose for each credential, and as a default, whether to approve every time, once per terminal session, or not at all
+- [x] End sessions when the screen locks, the Mac sleeps or `secret lock` runs
+- [x] Add a passphrase for Macs without Touch ID or without a security chip
+- [x] Limit a credential to chosen programs, report uses of open credentials, and add decoy credentials
+- [x] Move credentials from the login Keychain and from v0.7.0 without losing one, and keep a way back
+- [x] End agent access when any credential is deleted or renamed
+- [x] Back up modes and expiry dates, and publish build attestations with each release
 
 ## v0.8.1 — Safer execution and credential review
 

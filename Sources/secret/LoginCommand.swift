@@ -106,7 +106,7 @@ extension Places {
     let login = Login(name: name)
     try checkFree(login)
     // Everything is asked and checked before anything is saved.
-    print("Username (optional, visible without Touch ID): ", terminator: "")
+    print("Username (optional, visible without an approval): ", terminator: "")
     fflush(stdout)
     guard let username = readLine() else { throw Failure("Cancelled") }
     guard !moreTextFollows() else {

@@ -280,7 +280,6 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
   `programs` or the kind `decoy`, and names the credential. It does the same for a field, kind or mode that
   it does not know. Nothing of such a file is restored. It also refuses to back up such a credential.
 - Agent access, history and last use are not in a backup.
-- Until v0.8.0 is complete, releases write versions 1 to 3 as v0.7.0 does, and refuse version 4.
 
 ### Restoring
 

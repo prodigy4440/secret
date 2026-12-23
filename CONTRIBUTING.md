@@ -48,7 +48,7 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 | `Tests/secretTests` | Unit tests of the macOS parts |
 | `Integration` | Tests of the complete program, and live checks |
 | `skills/secret/SKILL.md` | The guide that agents read |
-| `docs/vault-format.md` | Every byte of the new vault, with test vectors. Not used by releases yet |
+| `docs/vault-format.md` | Every byte of the vault and of backups, with test vectors |
 | `docs/superpowers/specs` | Designs, including the service's threat model |
 
 Some files to start with:
@@ -60,16 +60,16 @@ Some files to start with:
 | `VaultMac/Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
 | `VaultCore/Service.swift`, `ServiceAgents.swift` | The service: approvals and agent access |
 | `VaultCore/Vault.swift` | What the service stores, in either of the two forms below |
-| `VaultCore/PlainVault.swift` | The files of v0.7.0, which releases still use |
-| `VaultCore/Convert.swift`, `Downgrade.swift` | From those files to the encrypted vault, and back. Only in test builds for now |
-| `VaultCore/SealedVault.swift`, `Record.swift`, `Contents.swift`, `SealedHistory.swift` | The encrypted vault of v0.8.0 |
+| `VaultCore/PlainVault.swift` | The files of v0.7.0, for updating and going back |
+| `VaultCore/Convert.swift`, `Downgrade.swift` | From those files to the encrypted vault, and back |
+| `VaultCore/SealedVault.swift`, `Record.swift`, `Contents.swift`, `SealedHistory.swift` | The encrypted vault |
 | `VaultCore/Files.swift`, `VaultMac/DiskFiles.swift` | How the service reads and writes its files |
 | `VaultMac/Install.swift`, `secret/ServiceCommand.swift` | Install, update and remove the service |
 | `secret/Isolated.swift`, `Move.swift`, `BackupCommand.swift` | Commands that work with both places |
 | `VaultCore/Limits.swift`, `secret/Modes.swift` | How often a credential asks, its dates and the notices |
 | `secret/MCP.swift` | Agent access through MCP |
 
-Read the [service design](docs/superpowers/specs/2026-12-22-isolated-service-design.md) before you change the service.
+Read the [service design](docs/superpowers/specs/2026-12-22-isolated-service-design.md) and the [vault design](docs/superpowers/specs/2026-12-23-vault-design.md) before you change the service.
 
 ## Make a change
 

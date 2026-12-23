@@ -869,7 +869,7 @@ class ServiceAgentTests: ServiceTestCase {
     XCTAssertEqual(
       try challenge(.allow(good)).text,
       "Allow claude to ask for sign-in codes of site/otp, which it will see, in /tmp/project until "
-        + "\(good.expires!.formatted(.iso8601)). Touch ID every time")
+        + "\(good.expires!.formatted(.iso8601)). Asks every time")
   }
 
   func testHistoryArrivesInFull() throws {

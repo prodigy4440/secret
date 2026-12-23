@@ -39,7 +39,7 @@ assert "is an authenticator code" in run("get", "check/otp", ok=False)
 assert "cannot leave the service" in run("move", "check/otp", "--to", "login", ok=False)
 run("delete", "check/otp", "--yes")
 
-run("login", "add", "check", steps=[("Touch ID): ", "made-up\n"), ("Password: ", "made-up-value\n"),
+run("login", "add", "check", steps=[("approval): ", "made-up\n"), ("Password: ", "made-up-value\n"),
                                     ("skip): ", SEED + "\n")])
 assert "check  made-up  (code)" in run("login", "list")
 for option in ("--password", "--otp"):

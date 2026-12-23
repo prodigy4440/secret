@@ -24,6 +24,23 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("--native ge"), ["generate", "get"])
   }
 
+  func testVault() {
+    XCTAssertTrue(Set(complete("")).isSuperset(of: ["vault", "lock", "notices"]))
+    XCTAssertEqual(complete("vault "), ["default", "forget-old", "import"])
+    XCTAssertEqual(complete("vault import "), ["--apply"])
+    XCTAssertEqual(complete("vault default "), ["ask", "open", "session"])
+    XCTAssertEqual(complete("vault default session "), ["--minutes"])
+    XCTAssertEqual(complete("vault default ask "), [])
+    XCTAssertEqual(complete("notices "), ["--clear"])
+    XCTAssertEqual(complete("lock "), [])
+    XCTAssertEqual(complete("set app/dev/key "), ["--description"])
+    XCTAssertEqual(complete("edit app/dev/key --"), ["--description", "--expires", "--mode"])
+    XCTAssertEqual(complete("edit app/dev/key --mode "), ["ask", "open", "session"])
+    XCTAssertEqual(complete("edit app/dev/key --mode session "), ["--minutes"])
+    XCTAssertEqual(complete("edit app/dev/key --mode open "), [])
+    XCTAssertEqual(complete("edit app/dev/key --expires "), ["none"])
+  }
+
   func testNamesSkipShellSyntax() {
     XCTAssertEqual(complete("get "), ["app/dev/key", "app/prod/key", "github/token"])
     for command in [
@@ -111,7 +128,11 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("restore f --login "), ["--apply"])
     XCTAssertEqual(complete("restore f --keychain "), ["--apply"])
     XCTAssertEqual(
-      complete("service "), ["check", "enroll", "install", "status", "uninstall", "update"])
+      complete("service "),
+      ["check", "downgrade", "enroll", "install", "status", "uninstall", "update"])
+    XCTAssertEqual(complete("service downgrade "), ["--cancel"])
+    XCTAssertEqual(
+      complete("service enroll --remove"), ["--remove-passphrase", "--remove-touch-id"])
     XCTAssertEqual(complete("service install "), [])
     XCTAssertEqual(complete("mo"), ["move"])
     XCTAssertEqual(complete("move "), complete("get "))

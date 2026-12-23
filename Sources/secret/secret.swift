@@ -24,7 +24,16 @@ let usage = """
   secret rotate NAME                   Replace an existing value with hidden input
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
-                                         Keep credentials away from other programs
+                                         Keep credentials in an encrypted vault, away from other programs
+  secret service downgrade [--cancel]    Prepare the way back to v0.7.0
+  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default
+  secret vault default [ask | session [--minutes N] | open]
+                                         How often new credentials ask for approval
+  secret vault forget-old                Delete the older files that an update left behind
+  secret edit NAME --mode ask | session [--minutes N] | open
+  secret edit NAME --expires YYYY-MM-DD | none
+  secret lock                            End every session and agent approval now
+  secret notices [--clear]               Show uses of open credentials
   secret move NAME... --to service|keychain Move entries in or out of the service
                                          New entries go to the service if it is installed. Add
                                          --keychain to add, set, generate or import to avoid that
@@ -33,7 +42,7 @@ let usage = """
   secret otp NAME [--copy]               Show or copy the current code. Needs the service
   secret login add NAME [--generate]     Save a username, password and optional code together
   secret login list | NAME               Show usernames and what is saved. Needs the service
-  secret login NAME --password | --otp   Copy one part after Touch ID
+  secret login NAME --password | --otp   Copy one part after your approval
   secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
@@ -52,10 +61,6 @@ let usage = """
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
   """
-  // The test build can also behave like v0.7.0.
-  + (Platform.sealing
-    ? "\n  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"
-    : "")
 
 func mappings(_ options: [String], config: () throws -> String) throws -> [String: String] {
   var result = [String: String]()
