@@ -35,9 +35,9 @@ package enum Platform {
     return try ServiceClient.installed(seconds: seconds)
   }
 
-  /// Releases keep the files of v0.7.0 until v0.8.0 is complete, because the new format can still
-  /// change.
-  package static let sealing = false
+  /// Whether credentials are kept in the encrypted vault. The test build can also keep the files of
+  /// v0.7.0, to test the change between them.
+  package static let sealing = true
 
   /// The CI build stops here to test that every stage can be undone.
   static func reached(_ stage: Installer.Stage) throws {}

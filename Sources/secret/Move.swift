@@ -82,6 +82,7 @@ struct Move {
         staying.append(Problem(name: name, reason: error.reason))
         continue
       } catch {
+        show(staying)
         let message =
           "Moved \(done + index - staying.count) of \(total ?? names.count), then stopped at \(name): \(error). "
           + "No credential was lost." + (Platform.sealing ? " To continue, run the command again." : "")

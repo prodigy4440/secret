@@ -52,7 +52,7 @@ let usage = """
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
   """
-  // Releases have no encrypted vault yet.
+  // The test build can also behave like v0.7.0.
   + (Platform.sealing
     ? "\n  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"
     : "")

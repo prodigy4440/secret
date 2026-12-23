@@ -68,7 +68,7 @@ extension Move {
     for arrival in arrivals { print("  " + arrival.text) }
   }
 
-  private func show(_ problems: [Problem]) {
+  func show(_ problems: [Problem]) {
     guard !problems.isEmpty else { return }
     print("These stay in the login Keychain:")
     for problem in problems { print("  " + problem.text) }
