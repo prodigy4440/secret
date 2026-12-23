@@ -81,8 +81,13 @@ struct Completion {
       return args == ["--json"] ? [] : ["--json"]
     case ("delete", 1), ("unprotect", 1): return ["--yes"]
     case ("set", 1): return ["--description"]
-    case ("edit", 1): return ["--description", "--expires", "--mode"]
+    case ("edit", 1): return ["--description", "--expires", "--mode", "--program"]
     case ("edit", 2) where args[1] == "--expires": return ["none"]
+    case ("edit", 2) where args[1] == "--program": return ["any"]
+    case ("edit", 3...) where args[1] == "--program":
+      // The shell knows the paths.
+      return args.last == "any" || args.last == "--only" || args.last == "--program"
+        ? [] : ["--only", "--program"]
     case ("edit", 2...3) where args[1] == "--mode": return modes(Array(args.dropFirst(2)))
     case ("get", 0), ("copy", 0), ("info", 0), ("rotate", 0), ("set", 0), ("edit", 0),
       ("delete", 0), ("protect", 0), ("unprotect", 0), ("broker", 0), ("exists", 0),

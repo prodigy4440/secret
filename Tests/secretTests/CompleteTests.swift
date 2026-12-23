@@ -34,11 +34,16 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("notices "), ["--clear"])
     XCTAssertEqual(complete("lock "), [])
     XCTAssertEqual(complete("set app/dev/key "), ["--description"])
-    XCTAssertEqual(complete("edit app/dev/key --"), ["--description", "--expires", "--mode"])
+    XCTAssertEqual(complete("edit app/dev/key --"), ["--description", "--expires", "--mode", "--program"])
     XCTAssertEqual(complete("edit app/dev/key --mode "), ["ask", "open", "session"])
     XCTAssertEqual(complete("edit app/dev/key --mode session "), ["--minutes"])
     XCTAssertEqual(complete("edit app/dev/key --mode open "), [])
     XCTAssertEqual(complete("edit app/dev/key --expires "), ["none"])
+    XCTAssertEqual(complete("edit app/dev/key --program "), ["any"])
+    XCTAssertEqual(complete("edit app/dev/key --program any "), [])
+    XCTAssertEqual(complete("edit app/dev/key --program /bin/ls "), ["--only", "--program"])
+    XCTAssertEqual(complete("edit app/dev/key --program /bin/ls --program "), [])
+    XCTAssertEqual(complete("edit app/dev/key --program /bin/ls --only "), [])
   }
 
   func testNamesSkipShellSyntax() {

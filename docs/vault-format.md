@@ -124,6 +124,32 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 `kind` must agree with `rule`: a rule that is empty or `touch` is a `password` or a `decoy`, `otp` is a
 `code`, and any other is a `broker`.
 
+A credential with `programs` can be used only by `secret run` with one of them, by `broker` and by
+agent access. A code never has them, because `run` cannot use one: adding it, and opening a backup that has
+it, are refused. Each program has:
+
+| Field | Meaning |
+|---|---|
+| `path` | Where it was when it was allowed, for people to read. At most 1,024 bytes |
+| `identity` | What the system checks, at most 2,048 bytes. Two programs are the same if this text is the same |
+
+On a Mac, `identity` is a code requirement in one of these forms:
+
+- `identifier "NAME" and anchor apple`, for a program from Apple.
+- `identifier "NAME" and anchor apple generic and certificate leaf[subject.OU] = "TEAM" and certificate
+  leaf[field.1.2.840.113635.100.6.1.13] exists`, on one line, for a program with a Developer ID.
+- `cdhash H"HASH"` for any other signed program, once for each processor type in the file, in its order
+  and joined with ` or `. After an update, it has to be allowed again.
+
+Every part of the file has to meet it. The requirement that a program brings along is never used, because
+anybody can write one. Scripts, unsigned programs, and Apple's stand-ins that only start another program,
+such as `/usr/bin/git`, have no identity.
+
+The client finds the identity before it asks for the value, and compares it again just before the start.
+The service compares it with both lists. This prevents mistakes and simple misuse. Another program of the
+same user can still replace the file in the last moment, change what the program does through its settings,
+or read what it was given.
+
 ### `note`
 
 | Field | Meaning |
@@ -135,9 +161,14 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 | `used`, `use` | When and how it was last used |
 | `uses` | Only if it was used without an approval since the user last cleared the notices. An object: `count`, the times `first` and `last`, and `use` and `program` of the last one. `program` is missing if there was none. It is what the caller said, so it can be false |
 
-**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
-smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
-none, no program is allowed. If the note is missing, damaged or too new, the credential asks every time.
+**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the smaller
+number of minutes, and only the programs whose `identity` is in both lists. If the lists share none, no
+program is allowed. If the note is missing, damaged or too new, the credential asks every time. Every
+prompt for using it then says that its limits and programs are unknown, also for codes, agents, backups, a
+move out, and a change of its mode or programs. An approval never lasts for such a credential. If the
+credential itself has `programs`, that list still counts: once the value is opened, any other use is
+refused, and the value is not released. Only a change of its mode or programs that the user approves
+writes a new note.
 A name with a `prod` or `production` part and a `code` always ask, whatever the files say.
 
 ### `settings`
@@ -272,13 +303,17 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
 | `kind` | 4 | As in the vault. Required, and must agree with `rule` |
 | `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
 | `minutes` | 4 | 5 to 480. Only with `session`, and required there |
-| `programs` | 4 | 1 to 20 objects with `path` and `identity`, only with the place `service`. If it is missing, every program |
+| `programs` | 4 | 1 to 20 [programs](#credential) with `path` and `identity`, only with the place `service`. If it is missing, every program |
 | `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
 
 - In version 4, optional fields without a value are left out. A file with a repeated field is refused.
-- **Allowed programs and decoys cannot be used yet.** A version that does not have them refuses a file with
-  `programs` or the kind `decoy`, and names the credential. It does the same for a field, kind or mode that
-  it does not know. Nothing of such a file is restored. It also refuses to back up such a credential.
+- **Decoys cannot be used yet.** A version that does not have them refuses a file with the kind `decoy`, and
+  names the credential. It does the same for a field, kind or mode that it does not know. Nothing of such a
+  file is restored. It also refuses to back up such a credential.
+- A credential whose two lists of programs share none cannot be backed up, because an empty list is not
+  allowed in the file. The user has to choose again first.
+- If the settings of a credential are damaged, the prompt for the backup says that limits are unknown. The
+  file has the mode `ask` and the programs that were saved with the value, if there are any.
 - Agent access, history and last use are not in a backup.
 
 ### Restoring
@@ -290,14 +325,24 @@ With the encrypted vault, everything goes there. These decide how each credentia
 3. Without a mode, it asks every time if its place was `service` or it has a `rule`. Only the rest gets the
    user's default.
 
-The preview shows the result for each one. If any would be `open`, the user must also type `open`. If the
-file allows more than the user's default, the credential is first saved with the stricter of both. The
-service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
-are, and each is named with the command that changes it. The expiry date is saved together with the
-credential.
+The `programs` in the file always stay, also with a production name. They are saved together with the
+credential, in both places, so it never exists without them, even if the restore stops halfway. Without
+`programs`, every program can use it.
 
-A credential that exists is never changed. If its mode or expiry date differs from the file, for example
-after a restore that was interrupted, both are shown with the command to use the file's.
+The preview shows the result for each one, with its programs, and which of them can run any other program. If
+any would be `open`, the user must also type `open`. If the file allows more than the user's default, the
+credential is first saved with the stricter of both. The service then asks for each one, with its old and
+new mode. After the first refusal, the others stay as they are, and each is named with the command that
+changes it. The expiry date is saved together with the credential.
+
+A credential that exists is never changed. If its mode, programs or expiry date differ from the file, for
+example after a restore that was interrupted, both are shown with the command to use the file's. That command
+replaces the whole list of programs at once. If the settings here are damaged, it always has the whole list.
+
+A program is the same one here if its `identity` or its `path` is the same, because an update can
+change the identity. If only the path is the same, the preview mentions it.
 
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
-dates are left out and listed.
+dates are left out and listed, and codes are skipped. A credential with `programs` loses its limit there, so
+that a Mac that cannot use the service can still get it back. The preview shows which limit is lost. Before
+anything is written, the user must type `yes`, because every program can then ask for these credentials.

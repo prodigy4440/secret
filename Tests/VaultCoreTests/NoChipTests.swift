@@ -451,4 +451,29 @@ final class NoChipTests: XCTestCase {
     XCTAssertEqual(try send(.request(.exportValue(name: "app/key", key: Data()))), .values(["value-one"]))
     XCTAssertTrue(isFailure(try send(.request(.exportValue(name: "app/key", key: Data())))), "only once")
   }
+
+  func testProgramsWorkWithAPassphrase() throws {
+    try setUpVault()
+    let make = Program(path: "/opt/bin/make", identity: "m"), tool = Program(path: "/opt/tool", identity: "t")
+    func run(_ program: Program) -> ServiceRequest {
+      .read(names: ["app/key"], purpose: .run(program: "x", identity: program.identity))
+    }
+    XCTAssertEqual(try send(.request(.allowPrograms(name: "app/key", programs: [make], only: false))), .done)
+    let adding = ServiceRequest.allowPrograms(name: "app/key", programs: [tool], only: false)
+    XCTAssertTrue(isFailure(try send(.request(run(tool))), "/opt/bin/make"))
+    XCTAssertEqual(try approve(adding), .done)
+    XCTAssertEqual(try approve(run(tool)), .values(["value-one"]))
+    XCTAssertTrue(isFailure(try send(.request(read)), "can be used only by"))
+    now += 61
+    XCTAssertEqual(try approve(.export(login: 0, production: false, path: "/made-up")), .done)
+    XCTAssertEqual(try send(.request(.exportValue(name: "app/key", key: Data()))), .values(["value-one"]))
+    // As a restore adds it.
+    let limits = Limits(mode: .ask, programs: [make])
+    XCTAssertEqual(
+      try send(.request(.add(name: "b", value: "v", description: "", rule: "touch", limits: limits))), .done)
+    XCTAssertEqual(try vault.entry("b", uid: user.uid).limits, limits)
+    XCTAssertEqual(try send(.request(.lock)), .done)
+    XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    XCTAssertEqual(try vault.entry("b", uid: user.uid).limits, limits)
+  }
 }

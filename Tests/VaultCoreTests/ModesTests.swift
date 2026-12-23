@@ -218,15 +218,28 @@ final class ModesTests: ServiceTestCase {
     try Data("{".utf8).save(to: note("app/key"))
     vault = try openVault()
     service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
-    XCTAssertEqual(
-      try isAsked(read("app/key")), "SETTINGS DAMAGED: show app/key in the terminal")
+    // Every time, and never as openly as before.
+    for _ in 0..<2 {
+      XCTAssertEqual(
+        try isAsked(read("app/key")), "LIMITS AND PROGRAMS UNKNOWN: show app/key in the terminal")
+      XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+    }
     XCTAssertNil(try listed("app/key").since)
     // Nothing that needs no approval may write a new one.
     assertFailed(try send(.request(.expire(name: "app/key", date: "2027-03-01"))), "--mode")
-    XCTAssertTrue(try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("SETTINGS DAMAGED"))
+    XCTAssertTrue(
+      try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("LIMITS AND PROGRAMS UNKNOWN: "))
     XCTAssertEqual(try approve(.limit(name: "app/key", to: .strictest)), .done)
     XCTAssertEqual(try listed("app/key").mode, .ask)
     XCTAssertNotNil(try listed("app/key").since)
+    XCTAssertEqual(try isAsked(read("app/key")), "show app/key in the terminal")
+  }
+
+  func testABrokerOnlyEntryWithoutItsNoteAsksAndSaysWhy() throws {
+    try add("github/token", "tok_123456", rule: "https://a.example/me")
+    try set("github/token", open)
+    try Disk.remove(note("github/token"))
+    XCTAssertTrue(try isAsked(.broker(name: "github/token")).hasPrefix("LIMITS AND PROGRAMS UNKNOWN: GET "))
   }
 
   func testAgentsAreAskedForAnOpenCredential() throws {
@@ -251,31 +264,15 @@ final class ModesTests: ServiceTestCase {
     XCTAssertTrue(try history().contains("broker open app/key"))
   }
 
-  func testProgramsCannotBeLimitedYet() throws {
-    try add("app/key")
-    let limits = Limits(mode: .ask, programs: [])
-    assertFailed(try send(.request(.limit(name: "app/key", to: limits))), "Unsupported")
-    assertFailed(try send(.request(.setDefault(limits))), "Unsupported")
-  }
-
   /// A backup must not leave out what only a later version can keep.
-  func testABackupRefusesProgramsAndDecoys() throws {
+  func testABackupRefusesDecoys() throws {
     let export = ServiceRequest.export(login: 0, production: false, path: "/x")
     try add("app/key")
     _ = try isAsked(export)
     let sealed = try XCTUnwrap(vault.sealed(alice.uid))
-    let program = Program(path: "/bin/made", identity: "made")
-    var note = try XCTUnwrap(sealed.credential("app/key").note)
-    note.programs = [program]
-    try sealed.save(note, id: sealed.credential("app/key").id)
-    assertFailed(try send(.request(export)), "app/key needs a newer version of secret")
-    note.programs = nil
-    try sealed.save(note, id: sealed.credential("app/key").id)
-    _ = try isAsked(export)
     var details = try sealed.credential("app/key").details
     (details.name, details.kind) = ("app/made-up", .decoy)
     try sealed.add("made up", details: details, for: vault.keys(uid: alice.uid).unlocking)
-    // The same words, so that they do not say which one is made up.
     assertFailed(try send(.request(export)), "app/made-up needs a newer version of secret")
   }
 
@@ -471,7 +468,8 @@ final class ModesTests: ServiceTestCase {
       let folder = try XCTUnwrap(vault.sealed(alice.uid)).folder
       try Disk.remove(folder.appendingPathComponent("notes/" + id))
       guard case .warning(let text, .done) = try approve(change) else { return XCTFail("\(change)") }
-      XCTAssertTrue(text.contains("settings of app/key were damaged"), text)
+      // After a rename, only the new name helps.
+      XCTAssertTrue(text.contains("settings of \(try names()[0]) were damaged"), text)
       for name in try names() { try approve(.delete(name: name)) }
     }
   }

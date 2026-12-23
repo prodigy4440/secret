@@ -711,7 +711,7 @@ final class Places {
       guard try isIsolated(name) else { break }
       try change(.describe(name: name, text: args[3]))
       return (true, args)
-    case ("edit", 4), ("edit", 6):
+    case ("edit", 4...) where args[2] == "--program" || [4, 6].contains(args.count):
       try edit(name, Array(args.dropFirst(2)))
       return (true, args)
     case ("vault", 2...):
@@ -902,14 +902,4 @@ enum Unfinished {
     try Data().write(to: file)
   }
   static func remove(_ name: String?) { try? FileManager.default.removeItem(at: file(name)) }
-}
-
-/// The program's name as the service will show it. Unusual characters become "+" and their code.
-func programLabel(_ command: String) -> String {
-  let name = command.split(separator: "/").last.map(String.init) ?? "+"
-  let shown = name.unicodeScalars.map { scalar in
-    let plain = scalar.isASCII && String(scalar).wholeMatch(of: #/[A-Za-z0-9._+-]/#) != nil
-    return plain ? String(scalar) : "+" + String(format: "%02X", scalar.value)
-  }.joined()
-  return String(shown.prefix(64))
 }

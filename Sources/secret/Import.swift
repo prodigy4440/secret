@@ -12,7 +12,7 @@ extension Move {
     let limits: Limits
 
     var text: String {
-      name + "  " + limits.text + (EntryKind(rule: rule) == .brokerOnly ? ", broker-only" : "")
+      name + "  " + limits.fullText + (EntryKind(rule: rule) == .brokerOnly ? ", broker-only" : "")
     }
   }
   struct Problem {
@@ -49,7 +49,10 @@ extension Move {
         var limits = asks ? .strictest : usual
         if let copy = copies[name] {
           try check(name, equals: copy)
-          if !asks { limits = Self.limits(of: copy) }
+          if copy.programs?.isEmpty == true {
+            throw Failure("Its copy in the vault allows no program. See secret info \(name)")
+          }
+          limits = asks ? Limits(mode: .ask, programs: copy.programs) : Self.limits(of: copy)
         }
         moving.append(Arrival(name: name, description: text, rule: rule, limits: limits))
       } catch { staying.append(Problem(name: name, reason: "\(error)")) }
@@ -58,8 +61,8 @@ extension Move {
   }
 
   private static func limits(of copy: IsolatedEntry) -> Limits {
-    // With damaged settings, it asks every time.
-    copy.since == nil ? .strictest : Limits(mode: copy.mode ?? .ask, minutes: copy.minutes)
+    // With damaged settings, it already asks every time.
+    copy.limits ?? .strictest
   }
 
   private func show(_ arrivals: [Arrival]) {
@@ -245,7 +248,9 @@ extension Move {
     let name = entry.name
     if let copy {
       // The original may have been protected since.
-      if Self.limits(of: copy) != limits { try places.change(.limit(name: name, to: limits)) }
+      if Self.limits(of: copy) != limits {
+        try places.change(.limit(name: name, to: Limits(mode: limits.mode, minutes: limits.minutes)))
+      }
     } else {
       try places.change(
         .add(

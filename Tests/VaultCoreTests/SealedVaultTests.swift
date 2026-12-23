@@ -577,7 +577,7 @@ final class SealedVaultTests: XCTestCase {
       let vault = try reopen(FailingFiles(Disk.system, left: left))
       _ = try? vault.add("new", details: details("a", limits: open), for: recipient)
       let found = try reopen().all().items
-      XCTAssertEqual(found.map(\.limits), left == 0 ? [] : [left == 1 ? .strictest : open])
+      XCTAssertEqual(found.map(\.limits), left < 2 ? [] : [open])
     }
   }
 

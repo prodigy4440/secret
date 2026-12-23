@@ -210,8 +210,9 @@ This is a note for yourself. `secret info` shows the date and whether it has pas
 ### Limit a credential to certain programs
 
 ```sh
-secret edit app/dev/key --program /opt/homebrew/bin/terraform
-secret edit app/dev/key --program any            # Remove the limit
+secret edit app/dev/key --program /opt/homebrew/bin/terraform     # Repeat --program for more
+secret edit app/dev/key --program /usr/bin/ssh --only             # Only this one from now on
+secret edit app/dev/key --program any                             # Remove the limit
 ```
 
 Only `secret run` with one of these programs can then use it. `get`, `copy` and `pick` refuse. `secret` checks the program's code signature just before it starts. A program without an identity from Apple or its developer must be allowed again after each update. Scripts and unsigned programs cannot be allowed. If you allow `python`, `node`, `sh` or a similar program, every script it runs can use the credential.
@@ -509,7 +510,7 @@ If the service does not answer, nothing is saved, so that a partial backup is ne
 `restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for your approval and adds only the missing ones. It never changes an existing one, so you can run it again after an interruption. If an existing one differs from the file, it shows both and the command to change it.
 
 - Everything goes into the vault. A credential that would be `open` is named first, and you have to confirm that. Without the service, `restore` lists what it leaves out. Run `secret service install`, then restore again.
-- On a Mac that cannot use the service, add `--keychain` to keep credentials in the login Keychain, where other programs can ask for them. Codes, usernames, modes, dates, limits and decoys have no place there. The preview says what is left out.
+- On a Mac that cannot use the service, add `--keychain` to keep credentials in the login Keychain, where other programs can ask for them. Usernames, modes, dates and limits to certain programs are lost there, and codes and decoys are left out. The preview says so, and `restore` asks before it drops a limit.
 - On a Mac without a way to approve, the passphrase of the file is enough, but credentials that need an approval cannot be used there. `restore` lists them and asks you to type `yes` first.
 - **v0.7.0 and older cannot read files made by v0.8.0.** v0.8.0 reads all older ones.
 - **A lost passphrase cannot be recovered.** Test it by running `restore` without `--apply`.
