@@ -1,4 +1,6 @@
 import Foundation
+import VaultCore
+import VaultMac
 
 struct AllowRequest: Equatable {
   let agent: Client
@@ -130,87 +132,4 @@ private func parseLifetime(_ text: String) throws -> TimeInterval {
     AccessRule.lifetime.contains(seconds)
   else { throw Failure("Use an expiry from 1h to 90d") }
   return seconds
-}
-
-extension AccessRule {
-  /// Text for the approval prompt when the user creates this grant.
-  var approval: String {
-    let until = expires.map { " until \($0.formatted(.iso8601))" } ?? ""
-    let scope: String
-    switch kind {
-    case .otp:
-      return "Allow \(agent.rawValue) to ask for sign-in codes of \(name), which it will see, "
-        + "in \(workspace.path)\(until). Touch ID every time"
-    case .metadata: scope = "see the name only of \(name)"
-    case .check: scope = "check \(url ?? "") using \(name)"
-    case .fetch:
-      scope = "read \(fields?.paths.joined(separator: ", ") ?? "") from \(url ?? "") using \(name)"
-    case .action:
-      scope = "run \(action?.name ?? "") (\(action?.method ?? "") \(url ?? "")) using \(name)"
-    }
-    return "Allow \(agent.rawValue) to \(scope) in \(workspace.path)\(until). Reuse: \(minutes) min"
-  }
-
-  /// Text for the approval prompt each time the grant is used. It always names the fields a
-  /// fetch grant can read, because one approval can cover both a check and a fetch.
-  var usePrompt: String {
-    let request =
-      fields.map { "Read \($0.paths.joined(separator: ", ")) from \(url ?? "")" }
-      ?? "GET \(url ?? "")"
-    return "\(request) using \(name) for \(agent.rawValue) in \(workspace.path)."
-      + " Reuse: \(minutes) min"
-  }
-
-  /// Text for the approval prompt before each code. The folder can be long, so it comes last.
-  var codePrompt: String {
-    "Give \(agent.rawValue) the current code for \(name), which it will see, in \(workspace.path)"
-  }
-
-  /// Everything the user should read before allowing a change.
-  var reviewText: String {
-    """
-    Action: \(action?.name ?? "")
-    Sends: \(action?.method ?? "") \(url ?? "")
-    Agent: \(agent.rawValue)
-    Project: \(workspace.path)
-    Credential: \(name)
-    Expires: \(expires?.formatted(.iso8601) ?? "never")
-
-    \(action?.review ?? "")
-    """
-  }
-
-  /// Text for the approval prompt before each change. The parts that vary come first.
-  func actPrompt(_ choices: String) -> String {
-    let values = choices.isEmpty ? "" : " with \(choices)"
-    let address = (url ?? "").dropFirst("https://".count)
-    return "Run \(action?.name ?? "")\(values): \(action?.method ?? "") \(address)"
-      + " using \(name) for \(agent.rawValue) in \(workspace.path)"
-  }
-
-  func summary(at now: Date) -> GrantSummary {
-    GrantSummary(
-      id: id, agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
-      kind: kind, fields: fields, action: action?.name, definition: action?.definition,
-      expires: expires.map { $0.formatted(.iso8601) },
-      expired: !active(at: now))
-  }
-}
-
-/// Output of `secret access list`. The first six keys match v0.4.0.
-struct GrantSummary: Encodable {
-  let id: UUID
-  let agent: Client
-  let workspace: Workspace
-  let name: String
-  let url: String?
-  let minutes: Int
-  let kind: AccessRule.Kind
-  let fields: FieldList?
-  let action: String?
-  let definition: String?
-  let expires: String?
-  let expired: Bool
-  /// Present only for a grant that the isolated service holds.
-  var isolated: Bool?
 }

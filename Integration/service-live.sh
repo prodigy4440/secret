@@ -48,7 +48,9 @@ build() { # output, source folder
   codesign --force --sign - --timestamp=none --options runtime "$1" 2>/dev/null
 }
 for name in first second; do mkdir "$work/$name.src"; cp -R Package.swift Sources Tests "$work/$name.src/"; done
-sed -i '' 's/^let version = .*/let version = "99.0.0"/' "$work/second.src/Sources/secret/Preflight.swift"
+basics="$work/second.src/Sources/VaultCore/Basics.swift"
+sed -i '' 's/^package let version = .*/package let version = "99.0.0"/' "$basics"
+grep -q '"99.0.0"' "$basics" || { echo "Could not make a second version"; exit 1; }
 build "$work/first" "$work/first.src"
 build "$work/second" "$work/second.src"
 LC_ALL=C sed 's/Nothing was removed/Nothing was rem0ved/g' "$work/first" > "$work/altered"

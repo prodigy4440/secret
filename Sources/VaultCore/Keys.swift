@@ -3,16 +3,23 @@ import Foundation
 
 /// Public halves of a user's two Secure Enclave keys, plus the encrypted handles needed to use
 /// them. Only this Mac's Secure Enclave can use a handle.
-struct UserKeys: Codable, Equatable {
-  let signing: Data
-  let signingHandle: Data
-  let unlocking: Data
-  let unlockingHandle: Data
+package struct UserKeys: Codable, Equatable {
+  package let signing: Data
+  package let signingHandle: Data
+  package let unlocking: Data
+  package let unlockingHandle: Data
+
+  package init(signing: Data, signingHandle: Data, unlocking: Data, unlockingHandle: Data) {
+    self.signing = signing
+    self.signingHandle = signingHandle
+    self.unlocking = unlocking
+    self.unlockingHandle = unlockingHandle
+  }
 }
 
 /// Derives the key that encrypts one entry. `lock` is the public half of a key made for that entry.
-enum Lock {
-  static func key(
+package enum Lock {
+  package static func key(
     _ recipient: P256.KeyAgreement.PublicKey, lock: Data,
     agree: (P256.KeyAgreement.PublicKey) throws -> SharedSecret
   ) throws -> Data {
@@ -25,29 +32,43 @@ enum Lock {
 }
 
 /// An encrypted value. Its details are readable, but cannot change without being noticed.
-struct StoredEntry: Codable, Equatable {
-  struct Details: Codable, Equatable {
-    let uid: uid_t
-    var name: String
-    var description: String
-    var rule: String
+package struct StoredEntry: Codable, Equatable {
+  package struct Details: Codable, Equatable {
+    package let uid: uid_t
+    package var name: String
+    package var description: String
+    package var rule: String
     /// Only for a password. Left out of the file if there is none, as in v0.6.0.
-    var username: String?
+    package var username: String?
     /// Whole milliseconds since 1970.
-    let created: Int
-    var modified: Int
+    package let created: Int
+    package var modified: Int
     /// New after every change.
-    var revision: UUID
+    package var revision: UUID
 
-    static func now() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
+    package init(
+      uid: uid_t, name: String, description: String, rule: String, username: String? = nil, created: Int,
+      modified: Int, revision: UUID
+    ) {
+      self.uid = uid
+      self.name = name
+      self.description = description
+      self.rule = rule
+      self.username = username
+      self.created = created
+      self.modified = modified
+      self.revision = revision
+    }
+
+    package static func now() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
   }
-  let version: Int
+  package let version: Int
   /// Kept as the original bytes, so a later macOS that writes JSON differently can still verify it.
-  let details: Data
-  let lock: Data
-  let box: Data
+  package let details: Data
+  package let lock: Data
+  package let box: Data
 
-  init(_ value: String, details: Details, for recipient: Data) throws {
+  package init(_ value: String, details: Details, for recipient: Data) throws {
     let recipient = try P256.KeyAgreement.PublicKey(x963Representation: recipient)
     let once = P256.KeyAgreement.PrivateKey()
     version = 1
@@ -65,7 +86,7 @@ struct StoredEntry: Codable, Equatable {
   }
 
   /// Fails unless the value and every detail are exactly as saved.
-  func open(with key: Data) throws -> String {
+  package func open(with key: Data) throws -> String {
     guard key.count == 32, let box = try? AES.GCM.SealedBox(combined: box),
       let data = try? AES.GCM.open(
         box, using: SymmetricKey(data: key), authenticating: details),

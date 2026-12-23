@@ -125,7 +125,7 @@ Check these claims on your own Mac by running `Integration/attack.sh --live` fro
 
 ### Build your own version
 
-A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/secret/Install.swift`, so that both can be installed.
+A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/VaultMac/Install.swift`, so that both can be installed.
 
 ## Logins
 

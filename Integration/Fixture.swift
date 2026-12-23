@@ -1,24 +1,21 @@
 // Compiled only by integration.sh instead of Store.swift. No Keychain calls.
 import Foundation
 import Security
+import VaultCore
 
-struct Failure: Error, CustomStringConvertible {
-  let description: String
-  init(_ message: String) { description = message }
-}
-struct Store {
-  let native: Bool
-  let audit = Audit()
-  init(native: Bool = false) { self.native = native }
-  func agent(_ pid: pid_t) throws -> Client {
+package struct Store {
+  package let native: Bool
+  package let audit = Audit()
+  package init(native: Bool = false) { self.native = native }
+  package func agent(_ pid: pid_t) throws -> Client {
     Self.setting["FIXTURE_AGENT"].flatMap { Client(rawValue: $0) } ?? .codex
   }
-  func checkEndpoint(_ url: URL, name: String) async throws {
+  package func checkEndpoint(_ url: URL, name: String) async throws {
     guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else {
       throw Denied("Bad target")
     }
   }
-  func review(_ text: String) throws {
+  package func review(_ text: String) throws {
     if FileManager.default.fileExists(atPath: "fixture-review-refused") { throw Denied("Refused") }
     FileHandle.standardError.write(Data("Fixture review requested\n\(text)\n".utf8))
     // Closing the real window stops the main run loop. The command must still finish.
@@ -27,13 +24,13 @@ struct Store {
       forTimeInterval: Self.setting["FIXTURE_REVIEW_SECONDS"].flatMap(Double.init) ?? 0.3)
   }
   /// Pretend service response. Only approved fields may reach the agent.
-  func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
+  package func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
     try await checkEndpoint(url, name: name)
     return Broker.Reply(
       status: 200, json: ["status": "ok", "plan": ["name": "pro"], "email": "private-field"])
   }
   /// Records what would be sent, then returns the outcome the test asked for.
-  func sendAction(
+  package func sendAction(
     _ url: URL, method: String, body: Data?, name: String, begin: () throws -> Void
   ) async throws -> Outcome {
     guard name == "fixture/broker" else { throw Denied("Bad target") }
@@ -60,7 +57,8 @@ struct Store {
       return .succeeded(status: 200, reply: .json(json))
     }
   }
-  func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil) throws {
+  package func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil) throws
+  {
     FileHandle.standardError.write(Data("Prompt: \(reason)\n".utf8))
     if let cancellation, seconds == 30 {
       let closed = DispatchSemaphore(value: 0)
@@ -99,8 +97,8 @@ struct Store {
         [String: [String: String]].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
     }
   }
-  var biometrics: Bool { Self.setting["FIXTURE_NO_TOUCH"] == nil }
-  func create(_ entry: BackupEntry) throws -> Bool {
+  package var biometrics: Bool { Self.setting["FIXTURE_NO_TOUCH"] == nil }
+  package func create(_ entry: BackupEntry) throws -> Bool {
     guard var entries = try stored else { throw Failure("Expected a file store") }
     if Self.setting["FIXTURE_FAIL_CREATE"] == entry.name { throw Failure("Simulated failure") }
     if Self.setting["FIXTURE_DENY_CREATE"] == entry.name { throw Denied("Simulated refusal") }
@@ -114,8 +112,8 @@ struct Store {
       to: URL(fileURLWithPath: Self.setting["FIXTURE_STORE"]!))
     return !appears
   }
-  func checkBackend() throws { if native { throw Failure("Native unavailable in fixture") } }
-  func names() throws -> [String] {
+  package func checkBackend() throws { if native { throw Failure("Native unavailable in fixture") } }
+  package func names() throws -> [String] {
     if let stored = try stored {
       // The same name in two keychains.
       let twice = Self.setting["FIXTURE_TWICE"].map { [$0] } ?? []
@@ -125,7 +123,7 @@ struct Store {
     return ProcessInfo.processInfo.environment["FIXTURE_MISSING_DEV"] == "1"
       ? entries.filter { $0 != "fixture/dev" } : entries
   }
-  func attributes(_ name: String) throws -> [String: Any] {
+  package func attributes(_ name: String) throws -> [String: Any] {
     if let stored = try stored {
       guard let entry = stored[name] else { throw Failure("Unknown fixture") }
       return [
@@ -150,7 +148,7 @@ struct Store {
     }
     return [:]
   }
-  func read(_ name: String) throws -> String {
+  package func read(_ name: String) throws -> String {
     if let stored = try stored {
       if Self.setting["FIXTURE_DENY"] != nil { fatalError("Read before approval") }
       if Self.setting["FIXTURE_FAIL_READ"] == name { throw Denied("Simulated refusal") }
@@ -169,7 +167,7 @@ struct Store {
     guard name == "fixture/dev" else { fatalError("Unauthorized read") }
     return "fixture-value"
   }
-  func save(_ name: String, _ value: String, replace: Bool, description: String? = nil) throws {
+  package func save(_ name: String, _ value: String, replace: Bool, description: String? = nil) throws {
     if var entries = try stored {
       guard replace || entries[name] == nil else { throw Failure("Exists") }
       entries[name] = [
@@ -182,7 +180,7 @@ struct Store {
       throw Failure("Expected a new 32-character entry")
     }
   }
-  func delete(_ name: String) throws {
+  package func delete(_ name: String) throws {
     guard var entries = try stored, entries.removeValue(forKey: name) != nil else { fatalError() }
     try put(entries)
   }
@@ -190,7 +188,7 @@ struct Store {
     try JSONEncoder().encode(entries).write(
       to: URL(fileURLWithPath: Self.setting["FIXTURE_STORE"]!))
   }
-  func update(_ name: String, _ changes: [String: Any]) throws {
+  package func update(_ name: String, _ changes: [String: Any]) throws {
     if var entries = try stored {
       guard var entry = entries.removeValue(forKey: name) else { throw Failure("Unknown fixture") }
       if let value = changes[kSecValueData as String] as? Data {

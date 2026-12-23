@@ -1,14 +1,14 @@
 import Foundation
 
 /// One change the user defined. The agent may only pick from the listed choices.
-struct Action: Hashable {
-  static let maximumSize = 16384
+package struct Action: Hashable {
+  package static let maximumSize = 16384
 
-  enum Value: Hashable {
+  package enum Value: Hashable {
     case text(String)
     case number(Int)
 
-    init?(_ json: Any) {
+    package init?(_ json: Any) {
       if let text = json as? String {
         self = .text(text)
       } else if let number = json as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -19,7 +19,7 @@ struct Action: Hashable {
         return nil
       }
     }
-    var json: Any {
+    package var json: Any {
       switch self {
       case .text(let text): return text
       case .number(let number): return number
@@ -36,15 +36,15 @@ struct Action: Hashable {
     }
   }
 
-  let name: String
-  let method: String
-  let url: String
-  let choices: [String: [Value]]
-  let fields: FieldList?
+  package let name: String
+  package let method: String
+  package let url: String
+  package let choices: [String: [Value]]
+  package let fields: FieldList?
   /// The complete definition in one fixed form. This is what gets stored and reviewed.
   let definition: String
 
-  init(file: Data) throws {
+  package init(file: Data) throws {
     guard file.count <= Self.maximumSize else { throw Failure("Action files are limited to 16 KiB") }
     guard let json = try? JSONSerialization.jsonObject(with: file) as? [String: Any],
       JSONSerialization.isValidJSONObject(json)
@@ -85,7 +85,7 @@ struct Action: Hashable {
   }
 
   /// Refuses anything that was not listed, then fills the gaps.
-  func choose(_ input: [String: Any]) throws -> (summary: String, body: Data?) {
+  package func choose(_ input: [String: Any]) throws -> (summary: String, body: Data?) {
     // Listed text is plain ASCII. Swift also calls some look-alike characters equal to it.
     func plain(_ text: String) -> Bool { text.utf8.allSatisfy { $0 < 128 } }
     guard Set(input.keys) == Set(choices.keys), input.keys.allSatisfy(plain) else {
@@ -103,7 +103,7 @@ struct Action: Hashable {
   }
 
   /// The complete definition, laid out for the approval window.
-  var review: String {
+  package var review: String {
     guard let json = try? parsed(),
       let data = try? JSONSerialization.data(
         withJSONObject: Self.fill(json, [:]),
@@ -119,7 +119,7 @@ struct Action: Hashable {
     return json
   }
 
-  static func describe(_ chosen: [String: Value]) -> String {
+  package static func describe(_ chosen: [String: Value]) -> String {
     chosen.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.shown)" }
       .joined(separator: ", ")
   }
@@ -195,7 +195,7 @@ struct Action: Hashable {
 }
 
 extension Action.Value: Codable {
-  init(from decoder: Decoder) throws {
+  package init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
     if let number = try? container.decode(Int.self) {
       self = .number(number)
@@ -203,7 +203,7 @@ extension Action.Value: Codable {
       self = .text(try container.decode(String.self))
     }
   }
-  func encode(to encoder: Encoder) throws {
+  package func encode(to encoder: Encoder) throws {
     var container = encoder.singleValueContainer()
     switch self {
     case .text(let text): try container.encode(text)
@@ -214,10 +214,10 @@ extension Action.Value: Codable {
 
 // Stored as its definition, so loading a grant repeats every check above.
 extension Action: Codable {
-  init(from decoder: Decoder) throws {
+  package init(from decoder: Decoder) throws {
     try self.init(file: Data(decoder.singleValueContainer().decode(String.self).utf8))
   }
-  func encode(to encoder: Encoder) throws {
+  package func encode(to encoder: Encoder) throws {
     var container = encoder.singleValueContainer()
     try container.encode(definition)
   }

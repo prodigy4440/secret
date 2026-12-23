@@ -1,7 +1,7 @@
 import Foundation
 import LocalAuthentication
-
-let version = "0.7.0"
+import VaultCore
+import VaultMac
 
 func emitJSON<T: Encodable>(_ value: T) throws {
   let encoder = JSONEncoder()

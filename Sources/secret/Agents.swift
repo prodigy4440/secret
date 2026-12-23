@@ -1,4 +1,6 @@
 import Foundation
+import VaultCore
+import VaultMac
 
 struct AgentStatus: Encodable {
   let name: String

@@ -1,13 +1,14 @@
 import Foundation
+import VaultCore
 
 /// A program started with only the environment and files it needs. It stays in the terminal's
 /// foreground group, so `sudo` can ask for a password.
-final class Command {
-  let input: FileHandle
+package final class Command {
+  package let input: FileHandle
   let output: FileHandle
   private let pid: pid_t
 
-  init(_ path: String, _ arguments: [String], quiet: Bool = false) throws {
+  package init(_ path: String, _ arguments: [String], quiet: Bool = false) throws {
     var toChild: [Int32] = [-1, -1]
     var fromChild: [Int32] = [-1, -1]
     guard pipe(&toChild) == 0 else { throw Failure("Cannot start \(path)") }
@@ -56,7 +57,7 @@ final class Command {
   }
 
   /// The next line, or nil when the program closes its output.
-  func line() -> String? {
+  package func line() -> String? {
     var line = Data()
     while let byte = try? output.read(upToCount: 1), !byte.isEmpty {
       if byte[byte.startIndex] == 10 { return String(decoding: line, as: UTF8.self) }
@@ -67,7 +68,7 @@ final class Command {
   }
 
   /// Waits for the end. A program stopped by a signal counts as failed.
-  func wait() -> Int32 {
+  package func wait() -> Int32 {
     var status: Int32 = 0
     while waitpid(pid, &status, 0) < 0 { if errno != EINTR { return -1 } }
     return status & 0x7f == 0 ? (status >> 8) & 0xff : -1
@@ -87,7 +88,7 @@ final class Command {
   }
 
   @discardableResult
-  static func check(_ path: String, _ arguments: [String], input: Data = Data()) throws -> String {
+  package static func check(_ path: String, _ arguments: [String], input: Data = Data()) throws -> String {
     let result = try run(path, arguments, input: input)
     guard result.status == 0 else {
       throw Failure("\(URL(fileURLWithPath: path).lastPathComponent) \(arguments.first ?? "") failed")

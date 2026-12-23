@@ -1,5 +1,7 @@
 import XCTest
 
+@testable import VaultCore
+@testable import VaultMac
 @testable import secret
 
 final class InstallTests: XCTestCase {
@@ -224,7 +226,7 @@ final class LinkTests: XCTestCase {
     XCTAssertEqual(
       try client.perform(.read(names: ["a"], purpose: .show), prove: prove), .values(["v"]))
     XCTAssertEqual(
-      try client.send(.status), .status(version: secret.version, enrolled: true, entries: 1))
+      try client.send(.status), .status(version: VaultCore.version, enrolled: true, entries: 1))
     XCTAssertEqual(try client.perform(.check, prove: prove), .done)
     XCTAssertThrowsError(try client.perform(.delete(name: "a")) { _, _ in throw Denied("Cancelled") })
     // Refusing on the client frees the waiting approval at once.

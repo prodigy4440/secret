@@ -1,14 +1,15 @@
 import Foundation
+import VaultCore
 
 /// The caller, as reported by macOS. Never taken from a message.
-struct Peer: Hashable {
+package struct Peer: Hashable {
   let uid: uid_t
   let connection: UUID
 }
 
 /// Decides every request for isolated entries. Knows nothing about how messages arrive.
-final class Service: @unchecked Sendable {
-  struct Pending {
+package final class Service: @unchecked Sendable {
+  package struct Pending {
     let request: ServiceRequest
     let challenge: Challenge
     let statement: Data
@@ -23,14 +24,14 @@ final class Service: @unchecked Sendable {
     /// The user was told that an earlier identical change may have happened.
     let warned: Bool
   }
-  enum Reply {
+  package enum Reply {
     case now(ServiceMessage)
     /// Runs without the lock, so a slow website cannot hold up other requests.
     case later(() async -> ServiceMessage)
   }
 
   /// Every prompt about one entry fits with names up to this length, so none can get stuck.
-  static let maximumName = 80
+  package static let maximumName = 80
   private static let maximumWaiting = 4
   private static let pageSize = 262_144
   private static let maximumRead = 131_072
@@ -70,7 +71,7 @@ final class Service: @unchecked Sendable {
   /// Rejected requests logged in the current minute, so they cannot flood the history.
   private var rejected: [uid_t: (minute: Int, count: Int, day: Int, total: Int)] = [:]
 
-  init(
+  package init(
     vault: Vault, web: Web = Platform.web, uptime: @escaping () -> TimeInterval = Service.clock,
     date: @escaping () -> Date = Date.init, maximumEntries: Int = 2000
   ) {
@@ -82,7 +83,7 @@ final class Service: @unchecked Sendable {
   }
 
   /// Keeps counting during sleep, and cannot be moved by changing the date.
-  static func clock() -> TimeInterval {
+  package static func clock() -> TimeInterval {
     TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
   }
 
@@ -344,13 +345,13 @@ final class Service: @unchecked Sendable {
     }
   }
 
-  static func check(description: String) throws {
+  package static func check(description: String) throws {
     guard description.utf8.count <= 1024, !hasHiddenText(description) else {
       throw Failure("Use one line of up to 1,024 bytes for the description")
     }
   }
 
-  static func check(username: String) throws {
+  package static func check(username: String) throws {
     guard username.utf8.count <= 1024, !hasHiddenText(username) else {
       throw Failure("Use one line of up to 1,024 bytes for the username")
     }
@@ -604,7 +605,7 @@ final class Service: @unchecked Sendable {
       throw Failure("Unexpected approval")
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
-      guard values[0].hasSameBytes(as: value) else { throw Move.differ(name) }
+      guard values[0].hasSameBytes(as: value) else { throw Failure.differ(name) }
     case .read: return .values(values)
     case .code, .use:
       if case .use(let use) = waiting.request, use.how != .code { throw Failure("Unexpected approval") }
@@ -729,7 +730,7 @@ final class Service: @unchecked Sendable {
     }
   }
 
-  func record(
+  package func record(
     _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
   ) throws {
     let names = grant.map { [$0.name] } ?? request.names
@@ -740,9 +741,9 @@ final class Service: @unchecked Sendable {
 
 extension ServiceRequest {
   /// Every entry this request is about. A rename also mentions its new name.
-  var names: [String] { names(existing: false) }
+  package var names: [String] { names(existing: false) }
 
-  func names(existing: Bool) -> [String] {
+  package func names(existing: Bool) -> [String] {
     switch self {
     case .list, .check, .history, .grants, .revoke, .settle, .use, .export: return []
     case .allow(let rule): return [rule.name]
@@ -765,7 +766,7 @@ extension ServiceRequest {
     return false
   }
 
-  var usesWeb: Bool {
+  package var usesWeb: Bool {
     switch self {
     case .broker: return true
     case .use(let use): return use.how != .code
@@ -781,7 +782,7 @@ extension ServiceRequest {
     }
   }
 
-  var seconds: TimeInterval {
+  package var seconds: TimeInterval {
     if case .use(let use) = self, case .act = use.how { return 30 }
     return Approval.seconds
   }

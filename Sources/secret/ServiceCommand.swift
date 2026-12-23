@@ -1,4 +1,6 @@
 import Foundation
+import VaultCore
+import VaultMac
 
 /// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
 enum ServiceCommand {

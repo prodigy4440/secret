@@ -1,16 +1,18 @@
 import Foundation
 
 /// Tracks whether the client still wants a request, and whether it is too late to stop it.
-final class Cancellation: @unchecked Sendable {
+package final class Cancellation: @unchecked Sendable {
   private let lock = NSLock()
   private var cancelled = false
   private var sending = false
   private var handler: (() -> Void)?
 
-  var isCancelled: Bool { lock.withLock { cancelled } }
+  package init() {}
+
+  package var isCancelled: Bool { lock.withLock { cancelled } }
 
   /// Runs once if the client gives up before sending begins.
-  func onCancel(_ action: @escaping () -> Void) {
+  package func onCancel(_ action: @escaping () -> Void) {
     let runNow = lock.withLock {
       if !cancelled { handler = action }
       return cancelled && !sending
@@ -28,7 +30,7 @@ final class Cancellation: @unchecked Sendable {
   }
 
   /// The last check before a change leaves this Mac. Returns false if the client gave up.
-  func beginSending() -> Bool {
+  package func beginSending() -> Bool {
     lock.withLock {
       guard !cancelled else { return false }
       sending = true
@@ -38,7 +40,7 @@ final class Cancellation: @unchecked Sendable {
 }
 
 /// Shows a prompt that closes when the client gives up, or when `allowed` turns false.
-func whileAllowed<T>(
+package func whileAllowed<T>(
   _ call: Cancellation, _ allowed: @escaping () -> Bool, _ prompt: (Cancellation) throws -> T
 ) throws -> T {
   let open = Cancellation()
@@ -53,13 +55,13 @@ func whileAllowed<T>(
 
 /// Keeps reading while a request is being handled, so the server notices a client giving up.
 /// Requests are still handled one at a time, in order.
-final class Inbox: @unchecked Sendable {
+package final class Inbox: @unchecked Sendable {
   /// A client with more unhandled messages than this is treated as gone.
   static let limit = 4096
 
-  struct Item {
-    let line: String
-    let call: Cancellation
+  package struct Item {
+    package let line: String
+    package let call: Cancellation
   }
 
   private let condition = NSCondition()
@@ -68,7 +70,7 @@ final class Inbox: @unchecked Sendable {
   private var closed = false
   private struct WeakCall { weak var value: Cancellation? }
 
-  init(read: @escaping () -> String? = { readLine() }) {
+  package init(read: @escaping () -> String? = { readLine() }) {
     Thread.detachNewThread { [self] in
       while let line = read(), receive(line) {}
       condition.lock()
@@ -80,14 +82,14 @@ final class Inbox: @unchecked Sendable {
     }
   }
 
-  var isClosed: Bool {
+  package var isClosed: Bool {
     condition.lock()
     defer { condition.unlock() }
     return closed
   }
 
   /// Waits for the next line. Returns nil once the client has gone and nothing is waiting.
-  func next() -> Item? {
+  package func next() -> Item? {
     condition.lock()
     defer { condition.unlock() }
     while waiting.isEmpty && !closed { condition.wait() }
@@ -121,7 +123,7 @@ final class Inbox: @unchecked Sendable {
   }
 
   /// 1 and "1" are different request IDs.
-  static func key(_ id: Any?) -> String? {
+  package static func key(_ id: Any?) -> String? {
     if let text = id as? String { return "text \(text)" }
     guard let number = id as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
       return nil

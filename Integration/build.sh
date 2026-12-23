@@ -5,7 +5,19 @@ set -euo pipefail
 output=$1
 cd "${2:-$(dirname "$0")/..}"
 shopt -s extglob
-# Integration/ has its own version of the parts left out here.
-swiftc -D FIXTURE -I Sources/Prompt/include Integration/{Fixture,SoftwareKeys}.swift \
-  Sources/secret/!(Store|Review|Platform).swift -o "$output"
+objects=$(mktemp -d)
+trap 'rm -rf "$objects"' EXIT
+# The same parts as in Package.swift. Integration/ has its own version of the files left out here.
+part() { # name, source files
+  local name=$1
+  shift
+  swiftc -D FIXTURE -package-name secret -module-name "$name" -parse-as-library -static -emit-library \
+    -emit-module -emit-module-path "$objects/$name.swiftmodule" -I "$objects" -I Sources/Prompt/include \
+    "$@" -o "$objects/lib$name.a"
+}
+part VaultCore Sources/VaultCore/*.swift
+part VaultMac Integration/{Fixture,SoftwareKeys}.swift Sources/VaultMac/!(Store|Review|Platform).swift
+swiftc -D FIXTURE -package-name secret -module-name secret -parse-as-library -I "$objects" \
+  -I Sources/Prompt/include -L "$objects" -lVaultMac -lVaultCore \
+  Integration/Hooks.swift Sources/secret/!(Hooks).swift -o "$output"
 codesign --force --sign - --timestamp=none --options runtime "$output" 2>/dev/null

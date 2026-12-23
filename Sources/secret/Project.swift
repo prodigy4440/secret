@@ -1,5 +1,7 @@
 import Foundation
 import Prompt
+import VaultCore
+import VaultMac
 
 func initProject(_ options: [String], at file: URL) throws {
   let profile = options.first ?? "dev"

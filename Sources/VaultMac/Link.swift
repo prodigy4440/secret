@@ -1,11 +1,12 @@
 import Foundation
+import VaultCore
 
 @objc protocol ServiceLink {
   func handle(_ message: Data, reply: @escaping (Data) -> Void)
 }
 
 /// Accepts connections for the service. macOS checks each caller's code before any message arrives.
-final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
+package final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
   static let maximumConnections = 64
   let listener: NSXPCListener
   private let service: Service
@@ -51,7 +52,7 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
   }
 
   /// Only tests, which connect within one process, leave out the requirement.
-  init(service: Service, listener: NSXPCListener, requirement: String?) {
+  package init(service: Service, listener: NSXPCListener, requirement: String?) {
     self.service = service
     self.listener = listener
     super.init()
@@ -63,7 +64,7 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
   var accepted: Int { lock.withLock { total } }
   func connections(uid: uid_t) -> Int { lock.withLock { open[uid]?.count ?? 0 } }
 
-  func start() { listener.resume() }
+  package func start() { listener.resume() }
 
   func stop() {
     listener.invalidate()
@@ -71,7 +72,7 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     connections.forEach { $0.invalidate() }
   }
 
-  func listener(_ listener: NSXPCListener, shouldAcceptNewConnection new: NSXPCConnection) -> Bool {
+  package func listener(_ listener: NSXPCListener, shouldAcceptNewConnection new: NSXPCConnection) -> Bool {
     let peer = Peer(uid: new.effectiveUserIdentifier, connection: UUID())
     let (accepted, closing) = lock.withLock { () -> (Bool, NSXPCConnection?) in
       let mine = open[peer.uid, default: [:]]
@@ -124,16 +125,16 @@ final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
 }
 
 /// The service may or may not have acted on the message.
-struct Unanswered: Error, CustomStringConvertible {
-  let description = "The secret service did not answer. Run secret service status"
+package struct Unanswered: Error, CustomStringConvertible {
+  package let description = "The secret service did not answer. Run secret service status"
 }
 
-final class ServiceClient {
-  typealias Prove = (Challenge, Data) throws -> Proof
-  typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data
+package final class ServiceClient {
+  package typealias Prove = (Challenge, Data) throws -> Proof
+  package typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data
   private let connection: NSXPCConnection
   /// Tab completion must not make the user wait.
-  var seconds: TimeInterval = 30
+  package var seconds: TimeInterval = 30
 
   init(connection: NSXPCConnection, requirement: String?) {
     self.connection = connection
@@ -144,7 +145,7 @@ final class ServiceClient {
   deinit { connection.invalidate() }
 
   /// Connects to the installed service, if this program is the approved one.
-  static func installed(seconds: TimeInterval = 30) throws -> ServiceClient {
+  package static func installed(seconds: TimeInterval = 30) throws -> ServiceClient {
     let record = try InstallRecord.installed()
     guard CodeHash.isRunning(record) else {
       throw Failure("This copy of secret is not approved. Run secret service update")
@@ -156,7 +157,7 @@ final class ServiceClient {
     return client
   }
 
-  func send(_ message: ClientMessage) throws -> ServiceMessage {
+  package func send(_ message: ClientMessage) throws -> ServiceMessage {
     let data = try Wire.encode(message)
     let done = DispatchSemaphore(value: 0)
     let lock = NSLock()
@@ -176,7 +177,7 @@ final class ServiceClient {
   }
 
   /// Sends a request and, if the service asks, the user's approval of it.
-  func perform(
+  package func perform(
     _ request: ServiceRequest, prove: Prove, unlock: Unlock = { try EnclaveKeys.unlock($0, handle: $1) }
   ) throws -> ServiceMessage {
     let message = ClientMessage.request(request)

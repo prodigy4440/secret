@@ -1,11 +1,11 @@
 import Foundation
 
 /// Response fields the user approved, written as dot paths into JSON objects.
-struct FieldList: Hashable {
+package struct FieldList: Hashable {
   static let maximumText = 256
   let paths: [String]
 
-  init(_ text: String) throws {
+  package init(_ text: String) throws {
     let paths = text.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
     // The total is limited so the approval prompt can show every field.
     guard text.count <= 200, (1...20).contains(paths.count), Set(paths).count == paths.count,
@@ -19,7 +19,7 @@ struct FieldList: Hashable {
   }
 
   /// Returns approved text, numbers and booleans. Everything else is only named as unavailable.
-  func select(from json: Any) -> (fields: [String: Any], unavailable: [String]) {
+  package func select(from json: Any) -> (fields: [String: Any], unavailable: [String]) {
     var fields = [String: Any]()
     var unavailable = [String]()
     for path in paths {
@@ -42,7 +42,7 @@ struct FieldList: Hashable {
 }
 
 /// Line breaks, control characters and invisible characters can disguise what a person reads.
-func hasHiddenText(_ text: String) -> Bool {
+package func hasHiddenText(_ text: String) -> Bool {
   let unsafe = CharacterSet.controlCharacters.union(.newlines)
   return text.unicodeScalars.contains {
     unsafe.contains($0) || $0.properties.isDefaultIgnorableCodePoint
@@ -65,8 +65,8 @@ func readable(_ number: NSNumber) -> NSNumber {
 }
 
 extension FieldList: Codable {
-  init(from decoder: Decoder) throws {
+  package init(from decoder: Decoder) throws {
     try self.init([String](from: decoder).joined(separator: ","))
   }
-  func encode(to encoder: Encoder) throws { try paths.encode(to: encoder) }
+  package func encode(to encoder: Encoder) throws { try paths.encode(to: encoder) }
 }

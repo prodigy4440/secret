@@ -1,8 +1,8 @@
 import Foundation
 
 /// What is known about a change after trying to make it.
-enum Outcome {
-  enum Reply {
+package enum Outcome {
+  package enum Reply {
     case json(Any)
     case empty
     /// The change succeeded but its reply was unreadable, too large or contained the credential.
@@ -43,7 +43,7 @@ enum Outcome {
   ]
 }
 
-func jsonText(_ json: Any) throws -> String {
+package func jsonText(_ json: Any) throws -> String {
   String(
     decoding: try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]),
     as: UTF8.self)
@@ -51,7 +51,7 @@ func jsonText(_ json: Any) throws -> String {
 
 extension Outcome {
   /// What the agent may see, and the word that history uses.
-  func report(fields: FieldList?) throws -> (text: String, audit: String) {
+  package func report(fields: FieldList?) throws -> (text: String, audit: String) {
     var json: [String: Any]
     var audit = "success"
     switch self {
@@ -81,11 +81,11 @@ extension Outcome {
 }
 
 /// Sends one change and never repeats it. Tests confirm macOS does not resend these methods.
-struct Sender {
+package struct Sender {
   private let protocols: [AnyClass]
-  init(protocols: [AnyClass] = []) { self.protocols = protocols }
+  package init(protocols: [AnyClass] = []) { self.protocols = protocols }
 
-  func send(
+  package func send(
     _ url: URL, method: String, body: Data?, token: String, seconds: TimeInterval = 20
   ) async throws -> Outcome {
     try validateBearer(token)

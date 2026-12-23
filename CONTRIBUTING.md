@@ -41,18 +41,25 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 
 | Path | Contents |
 |---|---|
-| `Sources/secret/secret.swift` | Commands and help text |
-| `Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
-| `Isolated.swift`, `Move.swift`, `Backup.swift` | Commands that work with both places |
-| `Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
-| `OTP.swift`, `Login.swift` | Authenticator codes and logins |
-| `Message.swift`, `Link.swift` | Messages between the command and the service |
-| `Install.swift`, `ServiceCommand.swift` | Install, update and remove the service |
-| `MCP.swift`, `Access.swift`, `Action.swift` | Agent access through MCP |
+| `Sources/VaultCore` | Rules, messages, codes and encryption. Imports only CryptoKit and Foundation, as a first step towards sharing it with Linux and Windows |
+| `Sources/VaultMac` | Keychain, Touch ID, the security chip and the isolated service |
+| `Sources/secret` | The commands and the MCP server. `secret.swift` has the help text |
 | `Tests/secretTests` | Unit tests |
 | `Integration` | Tests of the complete program, and live checks |
 | `skills/secret/SKILL.md` | The guide that agents read |
 | `docs/superpowers/specs` | Designs, including the service's threat model |
+
+Some files to start with:
+
+| File | Contents |
+|---|---|
+| `VaultCore/Access.swift`, `Action.swift` | What an agent may do |
+| `VaultCore/Message.swift`, `VaultMac/Link.swift` | Messages between the command and the service |
+| `VaultMac/Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
+| `VaultMac/Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
+| `VaultMac/Install.swift`, `secret/ServiceCommand.swift` | Install, update and remove the service |
+| `secret/Isolated.swift`, `Move.swift`, `BackupCommand.swift` | Commands that work with both places |
+| `secret/MCP.swift` | Agent access through MCP |
 
 Read the [service design](docs/superpowers/specs/2026-12-22-isolated-service-design.md) before you change the service.
 
@@ -127,7 +134,7 @@ GitHub runs the unit and integration tests, builds the release archive, and inst
 
 Only the maintainer publishes releases:
 
-1. In one pull request, update `VERSION`, the version in `Sources/secret/Preflight.swift` and `verify-protection.sh`, the version in the README's install steps, and `RELEASE.md`.
+1. In one pull request, update `VERSION`, the version in `Sources/VaultCore/Basics.swift` and `verify-protection.sh`, the version in the README's install steps, and `RELEASE.md`.
 2. Run `./package.sh`, then `./verify-protection.sh` from the extracted archive in `dist`.
 3. Merge it. GitHub tests `main` again, then publishes the archive, its checksum and the tag.
 

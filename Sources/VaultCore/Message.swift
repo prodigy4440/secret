@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 
 /// What a client may ask the service to do. The user ID is never part of a message.
-enum ServiceRequest: Codable, Equatable {
-  enum Purpose: Codable, Equatable {
+package enum ServiceRequest: Codable, Equatable {
+  package enum Purpose: Codable, Equatable {
     case show, copy
     /// Like `show`, when the output does not go to a terminal.
     case output
@@ -12,7 +12,7 @@ enum ServiceRequest: Codable, Equatable {
     case run(program: String)
   }
   /// Where a code goes. The setup key behind it never leaves the service.
-  enum CodePurpose: String, Codable { case show, copy, output }
+  package enum CodePurpose: String, Codable { case show, copy, output }
   /// One page, starting after this name. Empty for the first page.
   case list(after: String)
   case add(name: String, value: String, description: String, rule: String, username: String? = nil)
@@ -59,26 +59,33 @@ enum ServiceRequest: Codable, Equatable {
 }
 
 /// What an agent asks for. The verified client says which agent and workspace it is serving.
-struct GrantUse: Codable, Equatable {
-  enum How: Codable, Equatable {
+package struct GrantUse: Codable, Equatable {
+  package enum How: Codable, Equatable {
     case check, fetch
     case act(choices: [String: Action.Value])
     /// The current code of an authenticator. The agent sees it.
     case code
   }
-  let grant: UUID
-  let agent: Client
-  let workspace: Workspace
-  let how: How
+  package let grant: UUID
+  package let agent: Client
+  package let workspace: Workspace
+  package let how: How
+
+  package init(grant: UUID, agent: Client, workspace: Workspace, how: How) {
+    self.grant = grant
+    self.agent = agent
+    self.workspace = workspace
+    self.how = how
+  }
 }
 
-enum GrantFilter: Codable, Equatable {
+package enum GrantFilter: Codable, Equatable {
   case all
   case one(UUID)
   case agent(Client)
   case workspace(Workspace)
 
-  func matches(_ rule: AccessRule) -> Bool {
+  package func matches(_ rule: AccessRule) -> Bool {
     switch self {
     case .all: return true
     case .one(let id): return rule.id == id
@@ -91,7 +98,7 @@ enum GrantFilter: Codable, Equatable {
   }
 }
 
-enum ClientMessage: Codable, Equatable {
+package enum ClientMessage: Codable, Equatable {
   case request(ServiceRequest)
   case proof(Proof)
   /// The answer to `unlock`.
@@ -102,7 +109,7 @@ enum ClientMessage: Codable, Equatable {
   case status
 }
 
-enum ServiceMessage: Codable, Equatable {
+package enum ServiceMessage: Codable, Equatable {
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
   /// An earlier approval still covers this request, so only the entry's key is needed.
@@ -122,47 +129,79 @@ enum ServiceMessage: Codable, Equatable {
   case failed(String, denied: Bool)
 }
 
-struct IsolatedEntry: Codable, Equatable {
-  let name: String
-  let description: String
-  let rule: String
+package struct IsolatedEntry: Codable, Equatable {
+  package let name: String
+  package let description: String
+  package let rule: String
   /// Whole milliseconds since 1970.
-  let modified: Int
-  let username: String?
+  package let modified: Int
+  package let username: String?
 
-  var kind: EntryKind { EntryKind(rule: rule) }
+  package init(name: String, description: String, rule: String, modified: Int, username: String?) {
+    self.name = name
+    self.description = description
+    self.rule = rule
+    self.modified = modified
+    self.username = username
+  }
+
+  package var kind: EntryKind { EntryKind(rule: rule) }
 }
 
 /// An entry that cannot be read. Its name is known only if that part of the file survived.
-struct DamagedEntry: Codable, Equatable {
-  let id: String
-  let name: String?
+package struct DamagedEntry: Codable, Equatable {
+  package let id: String
+  package let name: String?
+
+  package init(id: String, name: String?) {
+    self.id = id
+    self.name = name
+  }
 }
 
 /// Asks the client to show `text`, sign it, and recover the key for each listed entry.
-struct Challenge: Codable, Equatable {
-  let id: UUID
-  let text: String
+package struct Challenge: Codable, Equatable {
+  package let id: UUID
+  package let text: String
   let nonce: Data
   /// Seconds on this Mac's continuous clock.
-  let expires: TimeInterval
-  let signingHandle: Data
-  let unlockingHandle: Data
+  package let expires: TimeInterval
+  package let signingHandle: Data
+  package let unlockingHandle: Data
   /// One public key for each entry to unlock.
-  let locks: [Data]
+  package let locks: [Data]
+
+  package init(
+    id: UUID, text: String, nonce: Data, expires: TimeInterval, signingHandle: Data, unlockingHandle: Data,
+    locks: [Data]
+  ) {
+    self.id = id
+    self.text = text
+    self.nonce = nonce
+    self.expires = expires
+    self.signingHandle = signingHandle
+    self.unlockingHandle = unlockingHandle
+    self.locks = locks
+  }
 }
 
-struct Proof: Codable, Equatable {
-  let id: UUID
+package struct Proof: Codable, Equatable {
+  package let id: UUID
   let signature: Data
   /// The key for each entry, in the order of `locks`.
-  let keys: [Data]
+  package let keys: [Data]
+
+  package init(id: UUID, signature: Data, keys: [Data]) {
+    self.id = id
+    self.signature = signature
+    self.keys = keys
+  }
 }
 
 /// Versioned JSON with exactly one accepted spelling. Anything that would not be written the same
 /// way again is refused, which covers unknown fields, repeated fields and newer versions.
-enum Wire {
-  static let limit = 1_048_576
+package enum Wire {
+  package static let limit = 1_048_576
   /// A website's reply can have 1 MiB before it is wrapped in a message.
   private static func limit<Body>(_ type: Body.Type) -> Int {
     type == ServiceMessage.self ? 4 * limit : limit
@@ -172,7 +211,7 @@ enum Wire {
     let body: Body
   }
 
-  static func encode<Body: Codable>(_ body: Body) throws -> Data {
+  package static func encode<Body: Codable>(_ body: Body) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let data = try encoder.encode(Envelope(version: 1, body: body))
@@ -180,7 +219,7 @@ enum Wire {
     return data
   }
 
-  static func decode<Body: Codable>(_ type: Body.Type, from data: Data) throws -> Body {
+  package static func decode<Body: Codable>(_ type: Body.Type, from data: Data) throws -> Body {
     guard data.count <= limit(type),
       let envelope = try? JSONDecoder().decode(Envelope<Body>.self, from: data),
       envelope.version == 1, let again = try? encode(envelope.body), again == data

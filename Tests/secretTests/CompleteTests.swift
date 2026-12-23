@@ -1,5 +1,7 @@
 import XCTest
 
+@testable import VaultCore
+@testable import VaultMac
 @testable import secret
 
 final class CompleteTests: XCTestCase {

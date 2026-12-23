@@ -1,5 +1,7 @@
 import XCTest
 
+@testable import VaultCore
+@testable import VaultMac
 @testable import secret
 
 /// Grants, agent requests and history in the service.
