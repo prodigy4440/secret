@@ -18,6 +18,7 @@ package struct Vault: Sendable {
   private final class Known: @unchecked Sendable {
     let lock = NSLock()
     var users: [UserID: SealedVault] = [:]
+    var aside: [UserID: SealedVault] = [:]
   }
   var plain: PlainVault
   private let known = Known()
@@ -68,6 +69,7 @@ package struct Vault: Sendable {
         vault.reached = plain.reached
         return vault
       }
+      try settleDowngrade(uid)
       let vault: SealedVault
       if plain.files.exists(folder(Self.sealedName, uid)) {
         vault = SealedVault(folder: folder(Self.sealedName, uid), files: plain.files, uid: uid)
@@ -78,11 +80,17 @@ package struct Vault: Sendable {
       }
       vault.reached = plain.reached
       known.users[uid] = vault
+      if plain.files.exists(folder(Self.asideName, uid)) {
+        known.aside[uid] = SealedVault(
+          folder: folder(Self.asideName, uid), files: plain.files, uid: uid)
+      }
       return vault
     }
   }
 
-  private func isArriving(_ vault: SealedVault) -> Bool {
+  func aside(_ uid: UserID) -> SealedVault? { known.lock.withLock { known.aside[uid] } }
+
+  func isArriving(_ vault: SealedVault) -> Bool {
     vault.folder.lastPathComponent == Self.arrivingName
   }
 
@@ -93,7 +101,7 @@ package struct Vault: Sendable {
   }
 
   /// The user's vault, if it is encrypted and open.
-  private func open(_ uid: UserID) throws -> SealedVault? {
+  func open(_ uid: UserID) throws -> SealedVault? {
     guard let vault = try sealed(uid) else { return nil }
     guard vault.isUnlocked else { throw Locked() }
     return vault
@@ -103,7 +111,9 @@ package struct Vault: Sendable {
 
   /// What the user's chip needs to open the vault.
   func locks(uid: UserID) throws -> [VaultLock] {
-    try sealed(uid)?.locks().map { VaultLock(lock: $0.lock, unlockingHandle: $0.handle) } ?? []
+    guard let vault = try sealed(uid) else { return [] }
+    let old = (try? aside(uid)?.locks()) ?? []
+    return try (vault.locks() + old).map { VaultLock(lock: $0.lock, unlockingHandle: $0.handle) }
   }
 
   /// `keys` are what the chip made from the locks.
@@ -112,6 +122,12 @@ package struct Vault: Sendable {
     guard !vault.isUnlocked else { return }
     for (lock, key) in try vault.locks().flatMap({ lock in keys.map { (lock, $0) } }) {
       do { try vault.unlock(lock, with: key) } catch { continue }
+      // Only to tell what was left behind, so a problem with it does not matter.
+      if let old = aside(uid), let locks = try? old.locks() {
+        for (lock, key) in locks.flatMap({ lock in keys.map { (lock, $0) } }) where !old.isUnlocked {
+          try? old.unlock(lock, with: key)
+        }
+      }
       if isArriving(vault) {
         // The files of v0.7.0 stay in use until the user's own chip has opened everything.
         guard try vault.isComplete() else {
@@ -136,7 +152,17 @@ package struct Vault: Sendable {
 
   /// Refuses a change that a failed update would lose.
   func checkReady(for request: ServiceRequest, uid: UserID) throws {
-    guard let vault = try open(uid), isArriving(vault) else { return }
+    guard let vault = try open(uid) else { return }
+    if plain.isPrepared(uid: uid), request.changesVault {
+      switch request {
+      // Ending access must always work. v0.7.0 gets no access anyway.
+      case .revoke, .cancelDowngrade: break
+      default:
+        throw Failure(
+          "This is ready to go back to v0.7.0. To change something, run secret service downgrade --cancel")
+      }
+    }
+    guard isArriving(vault) else { return }
     try arrive(uid)
     guard !isArriving(vault) || !request.changesVault else {
       throw Failure("The update of the service is not finished. Try again in a moment")
@@ -157,8 +183,14 @@ package struct Vault: Sendable {
   /// Deletes the files that v0.7.0 left. They must not outlive their usefulness, because the names in
   /// them are readable.
   func forgetOld(uid: UserID) throws {
-    guard let vault = try open(uid), !isArriving(vault) else { throw Failure("Nothing to delete") }
+    guard let vault = try open(uid), !isArriving(vault), !plain.isPrepared(uid: uid) else {
+      throw Failure("Nothing to delete")
+    }
     try plain.removeAll(uid: uid)
+    known.lock.withLock { known.aside[uid] = nil }
+    for name in try plain.files.list(plain.user(uid)) where name.hasPrefix(Self.asideName) {
+      try plain.files.removeAll(folder(name, uid))
+    }
   }
 
   /// A changed or deleted credential must not come back with the old files.
@@ -269,6 +301,8 @@ package struct Vault: Sendable {
       }
       // One more for a vault that has replaced the files of v0.7.0. That version would only find the
       // files that are left, and its update must not accept those.
+      // v0.7.0 will find exactly this.
+      if plain.isPrepared(uid: uid) { return count + (try plain.readable(uid: uid)) }
       let own = try vault.readable()
       return count + own + (isArriving(vault) || own == 0 ? 0 : 1)
     }

@@ -62,6 +62,11 @@ package enum ServiceRequest: Codable, Equatable {
   case propose(Proposal)
   /// Deletes the files that v0.7.0 left, which are kept for a while after an update.
   case forgetOld
+  /// What going back to v0.7.0 would leave out.
+  case downgradePlan
+  case cancelDowngrade
+  /// Names that only the vault from before a return to v0.7.0 has.
+  case leftBehind
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
 }
@@ -70,6 +75,8 @@ package enum ServiceRequest: Codable, Equatable {
 package enum Proposal: Codable, Equatable {
   /// A new Touch ID key.
   case signing(key: Data, handle: Data)
+  /// Files that v0.7.0 can use, made from the vault.
+  case downgrade
 }
 
 /// Lets the user's chip open the vault. The answer is the key that it makes from `lock`.
@@ -137,6 +144,8 @@ package enum ServiceMessage: Codable, Equatable {
   /// The vault was not opened since the service started. Open it, then ask again.
   case locked([VaultLock])
   case proposed(code: String)
+  case downgrade(DowngradePlan)
+  case names([String])
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
   /// An earlier approval still covers this request, so only the entry's key is needed.

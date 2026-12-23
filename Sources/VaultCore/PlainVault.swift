@@ -52,7 +52,7 @@ package struct PlainVault {
         [user] + ["entries", "grants", "unresolved"].map { user.appendingPathComponent($0) }
       }
       for folder in folders {
-        for file in (try? files.list(folder)) ?? [] where file.hasPrefix(".tmp-") {
+        for file in (try? files.list(folder)) ?? [] where file.hasPrefix(".tmp-") && file != Self.canary {
           try? files.delete(folder.appendingPathComponent(file))
         }
       }

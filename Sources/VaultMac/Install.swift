@@ -344,17 +344,16 @@ package enum Installer {
   /// Replaces the Touch ID key, or sets up another user of this Mac.
   package static func enroll() throws {
     let uid = try caller()
-    guard let line = readLine(), line.utf8.count < 16_384 else { throw Failure("Setup was interrupted") }
-    if line.hasPrefix("confirm ") {
-      // Only the service can open the user's vault, and it knows what the user has proposed.
-      let message = ClientMessage.confirm(uid: uid, code: String(line.dropFirst(8)))
-      let reply = try ServiceClient.installed().send(message)
-      if case .failed(let text, _) = reply { throw Failure(text) }
-      guard reply == .done else { throw Failure("Unexpected answer from the service") }
-    } else {
-      guard let keys = Data(base64Encoded: line) else { throw Failure("Setup was interrupted") }
-      try storeKeys(keys, uid: uid)
-    }
+    try storeKeys(receiveKeys(), uid: uid)
+  }
+
+  /// Confirms what the same user has just proposed to the service.
+  package static func confirm() throws {
+    let uid = try caller()
+    guard let code = readLine(), code.utf8.count == 64 else { throw Failure("Nothing was changed") }
+    let reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard reply == .done else { throw Failure("Unexpected answer from the service") }
   }
 
   /// Not examined here, because root should not parse what a user sends.

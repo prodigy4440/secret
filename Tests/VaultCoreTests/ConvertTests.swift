@@ -330,6 +330,168 @@ final class ConvertTests: XCTestCase {
     XCTAssertFalse(Disk.exists(file("vault")))
   }
 
+  // MARK: Going back
+
+  private func confirm(_ change: Proposal) throws -> ServiceMessage {
+    let reply = try send(.request(.propose(change)))
+    guard case .proposed(let code) = reply else { return reply }
+    return try exchange(.confirm(uid: alice.uid, code: code), from: admin)
+  }
+  private func plan() throws -> DowngradePlan {
+    guard case .downgrade(let plan) = try send(.request(.downgradePlan)) else { throw Failure("No plan") }
+    return plan
+  }
+  private let add = ServiceRequest.add(name: "new", value: "three", description: "", rule: "touch")
+  /// What v0.7.0 finds, without any of the code for encrypted vaults.
+  private func startOld() throws -> PlainVault {
+    // Its start removes every file with this beginning.
+    try? Disk.remove(file("entries/" + PlainVault.canary))
+    return try PlainVault(root: root, files: Disk.system, cleaning: true)
+  }
+  private func open(_ name: String, in old: PlainVault) throws -> String {
+    let entry = try old.entry(name, uid: alice.uid)
+    return try entry.open(with: keys.open(entry.stored.lock))
+  }
+
+  func testGoingBackIncludesWhatIsNew() throws {
+    try put("a", "one")
+    try put("b", "two")
+    let old = try Vault(root: root)
+    try old.save(Samples().grant(name: "a"), uid: alice.uid)
+    let vault = try start()
+    XCTAssertEqual(try send(.request(add)), .done)
+    XCTAssertEqual(try approve(.rotate(name: "a", value: "changed")), .done)
+    XCTAssertEqual(try approve(.delete(name: "b")), .done)
+    try vault.remember("made-up", uid: alice.uid)
+    XCTAssertEqual(try count(), 4)
+    XCTAssertEqual(try plan(), DowngradePlan(isPrepared: false, left: [], others: []))
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    XCTAssertEqual(try plan().isPrepared, true)
+    XCTAssertEqual(try count(), 3, "what v0.7.0 will count")
+
+    // Nothing can change now, but access can end and values can be used.
+    assertFailed(try send(.request(.delete(name: "a"))), "--cancel")
+    assertFailed(try send(.request(.forgetOld)), "--cancel")
+    assertFailed(try confirm(.downgrade), "--cancel")
+    XCTAssertEqual(try send(.request(.revoke(.all))), .revoked(1))
+    XCTAssertEqual(try value("a"), "changed")
+    try start()
+    XCTAssertEqual(try plan().isPrepared, true, "also after a restart")
+
+    let v7 = try startOld()
+    XCTAssertEqual(try v7.readable(uid: alice.uid), 3)
+    XCTAssertEqual(try v7.all(uid: alice.uid).entries.map(\.name), ["a", "new"])
+    XCTAssertEqual(try open("a", in: v7), "changed")
+    XCTAssertEqual(try open("new", in: v7), "three")
+    XCTAssertEqual(try v7.grants(uid: alice.uid).rules, [])
+    XCTAssertEqual(try v7.unresolved(uid: alice.uid), ["made-up"])
+    XCTAssertEqual(try v7.keys(uid: alice.uid), keys.record)
+    XCTAssertTrue(
+      String(decoding: try v7.history(uid: alice.uid), as: UTF8.self).contains("rotate a success"))
+  }
+
+  func testCancellingGoesOnAsBefore() throws {
+    try put("a", "one")
+    try start()
+    assertFailed(try send(.request(.cancelDowngrade)), "Nothing was prepared")
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    XCTAssertEqual(try send(.request(.cancelDowngrade)), .done)
+    XCTAssertEqual(try send(.request(add)), .done)
+    XCTAssertEqual(try names(), ["a", "new"])
+  }
+
+  /// Its update was refused or stopped, so nobody used it.
+  func testAnOldVersionThatOnlyStartedChangesNothing() throws {
+    try put("a", "one")
+    try start()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    _ = try startOld()
+    try start()
+    XCTAssertEqual(try plan().isPrepared, false)
+    XCTAssertFalse(Disk.exists(file(Vault.asideName)))
+    XCTAssertEqual(try send(.request(add)), .done)
+  }
+
+  func testReturningUsesWhatTheOldVersionChanged() throws {
+    try put("a", "one")
+    try put("b", "two")
+    try start()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    let v7 = try startOld()
+    try v7.delete(id: Vault.id("b"), uid: alice.uid)
+    let changed = try StoredEntry("newer", details: details("a"), for: keys.record.unlocking)
+    try v7.write(changed, name: "a", uid: alice.uid, replacing: true)
+
+    try start()
+    XCTAssertEqual(try count(), 2)
+    XCTAssertEqual(try value("a"), "newer")
+    XCTAssertEqual(try names(), ["a"])
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+    try start()
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try Disk.list(file("")), ["vault"])
+    XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
+  }
+
+  func testWhatTheOldVersionCannotUseIsNamed() throws {
+    try put("a", "one")
+    try put("b", "two")
+    try put("c", "x")
+    try Data("junk".utf8).save(to: plainFile("c"))
+    let vault = try start()
+    _ = try names()
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    var decoy = details("trap")
+    decoy.kind = .decoy
+    try sealed.add("x", details: decoy, for: keys.record.unlocking)
+    try Data("junk".utf8).save(to: file("vault/records/" + sealed.credential("b").id))
+    XCTAssertEqual(try plan().left, ["b", Vault.id("c"), "trap"].sorted())
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    XCTAssertEqual(try startOld().all(uid: alice.uid).entries.map(\.name), ["a"])
+  }
+
+  func testEveryUserHasToPrepare() throws {
+    let bob = Peer(uid: 502, connection: UUID())
+    let theirs = SoftwareKeys()
+    try Vault(root: root).enroll(theirs.record, uid: bob.uid)
+    try put("a", "one")
+    let vault = try start()
+    // Their old files are still the real ones until they open the new vault.
+    XCTAssertEqual(try plan().others, [])
+    try vault.unlock(
+      with: vault.locks(uid: bob.uid).map { try theirs.open($0.lock, for: .index) }, uid: bob.uid)
+    XCTAssertEqual(try plan().others, [bob.uid])
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    // One key of each, one entry, and one that stops v0.7.0's update.
+    XCTAssertEqual(try count(), 4)
+    try vault.prepareDowngrade(uid: bob.uid)
+    XCTAssertEqual(try plan().others, [])
+    XCTAssertEqual(try count(), 3)
+  }
+
+  func testAnInterruptedPreparationCountsAsNone() throws {
+    var finished = false
+    for left in 0..<60 where !finished {
+      try? Disk.remove(root)
+      try Vault(root: root).enroll(keys.record, uid: alice.uid)
+      try put("a", "one")
+      try start()
+      XCTAssertEqual(try send(.request(add)), .done)
+      let files = FailingFiles(Disk.system)
+      let vault = try start(files: files)
+      _ = try names()
+      files.left = left
+      finished = (try? vault.prepareDowngrade(uid: alice.uid)) != nil
+      files.left = nil
+      try start()
+      XCTAssertEqual(try plan().isPrepared, finished, "\(left)")
+      XCTAssertEqual(try names(), ["a", "new"], "\(left)")
+      XCTAssertEqual(try value("new"), "three", "\(left)")
+    }
+    XCTAssertTrue(finished)
+  }
+
   // MARK: A new Touch ID key
 
   private func propose(_ new: SoftwareKeys) throws -> String {

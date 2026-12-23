@@ -173,7 +173,7 @@ package final class Service: @unchecked Sendable {
       return .now(.done)
     case .status: return .now(try status(peer))
     case .open(let keys):
-      guard keys.count <= 2, keys.allSatisfy({ $0.count == 32 }) else {
+      guard keys.count <= 4, keys.allSatisfy({ $0.count == 32 }) else {
         throw Failure("Unsupported message")
       }
       try vault.unlock(with: keys, uid: peer.uid)
@@ -226,6 +226,10 @@ package final class Service: @unchecked Sendable {
     }
     proposals[uid] = nil
     switch change {
+    case .downgrade:
+      try vault.checkReady(for: .propose(change), uid: uid)
+      try vault.prepareDowngrade(uid: uid)
+      try? vault.record("downgrade", ["service"], "success", uid: uid)
     case .signing(let key, let handle):
       try vault.replaceSigning(key, handle: handle, uid: uid)
       try? vault.record("enroll", ["service"], "success", uid: uid)
@@ -245,6 +249,13 @@ package final class Service: @unchecked Sendable {
     case .settle(let receipt):
       try settle(receipt, from: peer)
       return .done
+    case .downgradePlan: return .downgrade(try vault.downgradePlan(uid: peer.uid))
+    case .leftBehind: return .names(try vault.namesLeftBehind(uid: peer.uid))
+    case .cancelDowngrade:
+      return try logged(request, uid: peer.uid) {
+        try vault.cancelDowngrade(uid: peer.uid)
+        return .done
+      }
     case .forgetOld:
       return try logged(request, uid: peer.uid) {
         try vault.forgetOld(uid: peer.uid)
@@ -548,7 +559,7 @@ package final class Service: @unchecked Sendable {
     // These release nothing, whatever the entry holds.
     case .delete, .deleteDamaged, .check: break
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
-      .propose, .forgetOld:
+      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade:
       throw Failure("Unexpected approval")
     }
   }
@@ -665,7 +676,7 @@ package final class Service: @unchecked Sendable {
     }
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
-      .exportValue, .propose, .forgetOld:
+      .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade:
       throw Failure("Unexpected approval")
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
@@ -814,7 +825,9 @@ extension ServiceRequest {
 
   package func names(existing: Bool) -> [String] {
     switch self {
-    case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld: return []
+    case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld,
+      .downgradePlan, .leftBehind, .cancelDowngrade:
+      return []
     case .allow(let rule): return [rule.name]
     case .read(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
@@ -836,13 +849,13 @@ extension ServiceRequest {
     switch self {
     // A move out deletes the original only with `finishMove`.
     case .list, .history, .grants, .check, .compare, .export, .exportValue, .read, .code, .broker,
-      .reopen, .verify:
+      .reopen, .verify, .downgradePlan, .leftBehind:
       return false
     case .use(let use):
       if case .act = use.how { return true }
       return false
     case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
-      .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld:
+      .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld, .cancelDowngrade:
       return true
     }
   }
@@ -889,6 +902,8 @@ extension ServiceRequest {
     case .revoke: return "revoke"
     case .propose: return "enroll"
     case .forgetOld: return "forget-old"
+    case .downgradePlan, .leftBehind: return "list"
+    case .cancelDowngrade: return "cancel-downgrade"
     case .broker: return "broker"
     case .use(let use):
       let label = "mcp/\(use.agent.rawValue)/\(use.workspace.label)"
@@ -925,7 +940,7 @@ extension ServiceRequest {
     let list = names(existing: true).joined(separator: ", ")
     switch self {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
-      .exportValue, .propose, .forgetOld:
+      .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade:
       return action()
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }
