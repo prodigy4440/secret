@@ -2,13 +2,21 @@ import Foundation
 import VaultCore
 
 extension Vault {
-  package init(root: URL, cleaning: Bool = true) throws {
-    try self.init(root: root, files: DiskFiles(), cleaning: cleaning)
+  package init(
+    root: URL, cleaning: Bool = true, sealing: Bool = false,
+    isUpdating: @escaping @Sendable () -> Bool = { false }
+  ) throws {
+    try self.init(
+      root: root, files: DiskFiles(), cleaning: cleaning, sealing: sealing, isUpdating: isUpdating)
   }
 }
 
 /// A vault's files on a Mac.
 struct DiskFiles: Files {
+  /// Whose files are accepted. Root counts entries that belong to the service, so for it, nil accepts
+  /// any owner.
+  var owner: uid_t? = geteuid()
+
   func makeFolder(_ folder: URL) throws {
     if mkdir(folder.path, 0o700) == 0 {
       try flush(folder.deletingLastPathComponent())
@@ -21,7 +29,7 @@ struct DiskFiles: Files {
   func checkFolder(_ folder: URL) throws {
     var info = stat()
     guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-      info.st_uid == geteuid(), info.st_mode & 0o077 == 0
+      owner == nil || info.st_uid == owner, info.st_mode & 0o077 == 0
     else { throw Failure("Unsafe service folder") }
   }
 
@@ -41,7 +49,7 @@ struct DiskFiles: Files {
   private func verify(_ fd: Int32) throws {
     var info = stat()
     guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-      info.st_uid == geteuid(), info.st_mode & 0o077 == 0
+      owner == nil || info.st_uid == owner, info.st_mode & 0o077 == 0
     else { throw Damaged() }
   }
 
@@ -78,6 +86,41 @@ struct DiskFiles: Files {
     do { try flush(folder) } catch {
       throw Failure("Saved, but it may not survive a power failure. Check it before continuing")
     }
+  }
+
+  func place(_ data: Data, to file: URL) throws {
+    let flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+    let fd = open(file.path, flags, 0o600)
+    guard fd >= 0 else { throw Failure("Cannot write a service file") }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    try verify(fd)
+    do {
+      try handle.write(contentsOf: data)
+      // To the drive. `sync` then makes the drive itself write everything.
+      guard fsync(fd) == 0 else { throw Failure("") }
+      try handle.close()
+    } catch { throw Failure("Cannot write a service file") }
+  }
+
+  func sync(_ folder: URL) throws {
+    for name in try list(folder) {
+      let item = folder.appendingPathComponent(name)
+      if (try? checkFolder(item)) != nil { try sync(item) }
+    }
+    try flush(folder)
+  }
+
+  func salvage(_ file: URL, limit: Int) -> Data {
+    let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard fd >= 0 else { return Data() }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return Data() }
+    return (try? handle.read(upToCount: limit)) ?? Data()
+  }
+
+  func removeFolder(_ folder: URL) throws {
+    guard rmdir(folder.path) == 0 else { throw Failure("Cannot delete a service folder") }
   }
 
   func append(_ data: Data, to file: URL) throws {

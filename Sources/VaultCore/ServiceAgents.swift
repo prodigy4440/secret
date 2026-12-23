@@ -96,10 +96,15 @@ extension Service {
 
   /// Removes an entry. A later entry with the same name must not inherit its grants.
   func remove(id: String, uid: UserID) throws {
-    for rule in try vault.grants(uid: uid, complete: true).rules where Vault.id(rule.name) == id {
+    try endGrants(id: id, uid: uid)
+    try vault.delete(id: id, uid: uid)
+  }
+
+  func endGrants(id: String, uid: UserID) throws {
+    for rule in try vault.grants(uid: uid, complete: true).rules
+    where try vault.isEntry(id, named: rule.name, uid: uid) {
       _ = try revoke(.one(rule.id), uid: uid)
     }
-    try vault.delete(id: id, uid: uid)
   }
 
   // MARK: Checks
@@ -251,6 +256,7 @@ extension Service {
 
   func isUnresolved(_ use: GrantUse, grant: AccessRule, uid: UserID) throws -> Bool {
     guard case .act(let choices) = use.how, let action = grant.action else { return false }
+    if try vault.hasDamagedWarnings(uid: uid) { return true }
     return try !unresolved(id(of: action, choices: choices, name: grant.name), uid: uid).isEmpty
   }
 

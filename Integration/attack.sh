@@ -52,6 +52,7 @@ check "control: the service answers the approved program" healthy
 echo "Reading or changing the service's files"
 refuse "list the credentials" ls "$data"
 refuse "read the keys" cat "$data/users/$(id -u)/keys.json"
+refuse "read the encrypted vault" cat "$data/users/$(id -u)/vault/key"
 changeable() { [[ -w $1 || -O $1 || -w $(dirname "$1") ]]; }
 for path in "$folder" "$folder/bin" "$program" "$folder/approved.json" "$launch" "$data"; do
   check "control: $path exists" test -e "$path"

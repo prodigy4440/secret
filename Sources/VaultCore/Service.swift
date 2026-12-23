@@ -41,6 +41,7 @@ package final class Service: @unchecked Sendable {
   private static let maximumRead = 131_072
   private static let moveSeconds: TimeInterval = 120
   private static let exportSeconds: TimeInterval = 300
+  private static let proposalSeconds: TimeInterval = 300
 
   let vault: Vault
   let web: Web
@@ -73,6 +74,8 @@ package final class Service: @unchecked Sendable {
   private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Entries that an approved backup may still open, as they were then.
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
+  /// Changes that wait for an administrator, with the only code that confirms each one.
+  private var proposals: [UserID: (change: Proposal, code: String, deadline: TimeInterval)] = [:]
   /// Rejected requests logged in the current minute, so they cannot flood the history.
   private var rejected: [UserID: (minute: Int, count: Int, day: Int, total: Int)] = [:]
 
@@ -144,7 +147,14 @@ package final class Service: @unchecked Sendable {
   // MARK: Requests
 
   private func respond(to data: Data, from peer: Peer) throws -> Reply {
-    switch try Wire.decode(ClientMessage.self, from: data) {
+    let message = try Wire.decode(ClientMessage.self, from: data)
+    do { return try respond(to: message, from: peer) } catch is Locked {
+      return .now(.locked(try vault.locks(uid: peer.uid)))
+    }
+  }
+
+  private func respond(to message: ClientMessage, from peer: Peer) throws -> Reply {
+    switch message {
     case .cancel:
       refuse(peer)
       return .now(.done)
@@ -162,8 +172,17 @@ package final class Service: @unchecked Sendable {
       }
       return .now(.done)
     case .status: return .now(try status(peer))
+    case .open(let keys):
+      guard keys.count <= 4, keys.allSatisfy({ $0.count == 32 }) else {
+        throw Failure("Unsupported message")
+      }
+      try vault.unlock(with: keys, uid: peer.uid)
+      return .now(.done)
+    case .confirm(let uid, let code): return .now(try confirm(code, for: uid, from: peer))
+    case .request(.propose(let change)): return .now(try propose(change, from: peer))
     case .request(let request):
       _ = try vault.keys(uid: peer.uid)
+      try vault.checkReady(for: request, uid: peer.uid)
       if let reply = try answer(request, from: peer) { return .now(reply) }
       return .now(try ask(request, from: peer))
     }
@@ -177,8 +196,52 @@ package final class Service: @unchecked Sendable {
     guard vault.isEnrolled(uid: peer.uid) else {
       return .status(version: version, enrolled: false, entries: 0)
     }
-    return .status(version: version, enrolled: true, entries: try vault.ids(uid: peer.uid).count)
+    return .status(version: version, enrolled: true, entries: try vault.count(uid: peer.uid))
   }
+
+  // MARK: Changes that an administrator confirms
+
+  /// Waits for the administrator's half of the same command, on its own connection.
+  private func propose(_ change: Proposal, from peer: Peer) throws -> ServiceMessage {
+    guard peer.uid != 0, try vault.isSealed(uid: peer.uid) else {
+      throw Failure("The service is not set up for this user")
+    }
+    // Damaged settings must not stop the change that repairs them.
+    do { _ = try vault.keys(uid: peer.uid) } catch let error as Locked { throw error } catch {}
+    try vault.checkReady(for: .propose(change), uid: peer.uid)
+    if case .signing(let key, let handle) = change {
+      guard key.count == 65, (1...4096).contains(handle.count) else {
+        throw Failure("Unsupported message")
+      }
+    }
+    let code = Vault.id(try Wire.encode(change).base64EncodedString())
+    proposals[peer.uid] = (change, code, uptime() + Self.proposalSeconds)
+    return .proposed(code: code)
+  }
+
+  private func confirm(_ code: String, for uid: UserID, from peer: Peer) throws -> ServiceMessage {
+    guard peer.uid == 0 else { throw Denied("Only an administrator can confirm this") }
+    guard let (change, expected, deadline) = proposals[uid], uptime() < deadline, code == expected else {
+      throw Denied("This change was not prepared, or it expired")
+    }
+    proposals[uid] = nil
+    switch change {
+    case .downgrade:
+      try vault.checkReady(for: .propose(change), uid: uid)
+      try vault.prepareDowngrade(uid: uid)
+      for (peer, waiting) in pending where peer.uid == uid && waiting.request.changesVault {
+        pending[peer] = nil
+        try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
+      }
+      try? vault.record("downgrade", ["service"], "success", uid: uid)
+    case .signing(let key, let handle):
+      try vault.replaceSigning(key, handle: handle, uid: uid)
+      try? vault.record("enroll", ["service"], "success", uid: uid)
+    }
+    return .done
+  }
+
+  // MARK: Entries
 
   /// Handles requests that need no approval. Returns nil for the others.
   private func answer(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage? {
@@ -190,6 +253,18 @@ package final class Service: @unchecked Sendable {
     case .settle(let receipt):
       try settle(receipt, from: peer)
       return .done
+    case .downgradePlan: return .downgrade(try vault.downgradePlan(uid: peer.uid))
+    case .leftBehind: return .names(try vault.namesLeftBehind(uid: peer.uid))
+    case .cancelDowngrade:
+      return try logged(request, uid: peer.uid) {
+        try vault.cancelDowngrade(uid: peer.uid)
+        return .done
+      }
+    case .forgetOld:
+      return try logged(request, uid: peer.uid) {
+        try vault.forgetOld(uid: peer.uid)
+        return .done
+      }
     default: break
     }
     try checkNames(request)
@@ -256,7 +331,7 @@ package final class Service: @unchecked Sendable {
     default: break
     }
     if case .deleteDamaged(let id) = request {
-      guard id.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else { throw Failure("Unknown entry") }
+      guard id.wholeMatch(of: #/[0-9a-f]{64}|[0-9a-f]{32}/#) != nil else { throw Failure("Unknown entry") }
       return
     }
     let names = request.names
@@ -307,7 +382,7 @@ package final class Service: @unchecked Sendable {
   }
 
   private func checkSpace(for name: String, uid: UserID) throws {
-    guard !vault.contains(name, uid: uid) else { throw Failure("\(name) already exists") }
+    guard try !vault.contains(name, uid: uid) else { throw Failure("\(name) already exists") }
     let all = try vault.all(uid: uid)
     guard all.entries.count + all.damaged.count < maximumEntries else {
       throw Failure("The service is full")
@@ -318,9 +393,11 @@ package final class Service: @unchecked Sendable {
     _ name: String, value: String, description: String, rule: String, username: String?, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
-    let details = StoredEntry.Details(
+    var details = StoredEntry.Details(
       uid: uid, name: name, description: description, rule: rule,
       username: username.flatMap { $0.isEmpty ? nil : $0 }, created: now, modified: now, revision: UUID())
+    // v0.7.0 and its files have no kinds.
+    if try vault.isSealed(uid: uid) { details.kind = Kind(rule: rule) }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
       name: name, uid: uid, replacing: false)
@@ -456,7 +533,7 @@ package final class Service: @unchecked Sendable {
     // The only request that lets setup keys leave the service. The prompt says how many.
     case .export: break
     case .rename(_, let to):
-      guard !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
+      guard try !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
     case .rotate(let name, let value):
       let details = entries[0].details
       try check(
@@ -485,7 +562,8 @@ package final class Service: @unchecked Sendable {
     case .use: break
     // These release nothing, whatever the entry holds.
     case .delete, .deleteDamaged, .check: break
-    case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle:
+    case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
+      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade:
       throw Failure("Unexpected approval")
     }
   }
@@ -499,7 +577,7 @@ package final class Service: @unchecked Sendable {
       (login, expected) = (Login(name: from), code)
       // A code already under the new name would silently become part of this login.
       for name in [Login(name: to).password, Login(name: to).code] {
-        guard !vault.contains(name, uid: uid) else { throw Failure("\(name) already exists") }
+        guard try !vault.contains(name, uid: uid) else { throw Failure("\(name) already exists") }
       }
     case .deleteLogin(let name, let code): (login, expected) = (Login(name: name), code)
     default: return
@@ -538,6 +616,8 @@ package final class Service: @unchecked Sendable {
     let grant = waiting.grant
     do {
       let keys = try approve(waiting)
+      // An update or a downgrade may have begun since.
+      try vault.checkReady(for: request, uid: peer.uid)
       // The prompt may have been open for a while.
       guard try vault.keys(uid: peer.uid) == waiting.keys,
         try fingerprints(waiting, uid: peer.uid) == waiting.fingerprints
@@ -585,23 +665,24 @@ package final class Service: @unchecked Sendable {
   private func perform(_ waiting: Pending, keys: [Data], uid: UserID) throws -> ServiceMessage {
     let values = try zip(waiting.entries, keys).map { try $0.open(with: $1) }
     func save(
-      _ value: String, of index: Int = 0, replacing: Bool = true,
+      _ value: String, of index: Int = 0, replacing: Bool = true, renaming: Bool = false,
       _ change: (inout StoredEntry.Details) -> Void = { _ in }
     ) throws {
       var details = waiting.entries[index].details
       change(&details)
       details.modified = StoredEntry.Details.now()
       details.revision = UUID()
+      details.followRule()
       try check(
         details.name, value: value, description: details.description, rule: details.rule,
         username: details.username)
       try vault.write(
         StoredEntry(value, details: details, for: waiting.keys.unlocking), name: details.name,
-        uid: uid, replacing: replacing)
+        uid: uid, replacing: replacing, old: renaming ? waiting.entries[index].details.name : nil)
     }
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
-      .exportValue:
+      .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade:
       throw Failure("Unexpected approval")
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
@@ -636,11 +717,11 @@ package final class Service: @unchecked Sendable {
       // Everything is saved under the new name before anything is removed.
       do {
         for (index, value) in values.enumerated() {
-          try save(value, of: index, replacing: false) { $0.name = new[index] }
+          try save(value, of: index, replacing: false, renaming: true) { $0.name = new[index] }
         }
       } catch {
         // `checkLogin` found neither name, so whatever is there now was saved a moment ago.
-        for name in new where vault.contains(name, uid: uid) {
+        for name in new where (try? vault.contains(name, uid: uid)) == true {
           do { try vault.delete(id: Vault.id(name), uid: uid) } catch {
             throw Failure("Nothing was renamed, but a copy called \(name) was left. Delete it")
           }
@@ -658,8 +739,13 @@ package final class Service: @unchecked Sendable {
     case .rename(let name, let to):
       // Save the new name before removing the old one. A crash can leave both, never neither.
       let warnings = try vault.carryUnresolved(from: name, to: to, uid: uid)
-      try save(values[0], replacing: false) { $0.name = to }
-      try remove(id: Vault.id(name), uid: uid)
+      if try vault.isSealed(uid: uid) {
+        try endGrants(id: Vault.id(name), uid: uid)
+        try save(values[0], renaming: true) { $0.name = to }
+      } else {
+        try save(values[0], replacing: false) { $0.name = to }
+        try remove(id: Vault.id(name), uid: uid)
+      }
       try? vault.forget(warnings, uid: uid)
     }
     return .done
@@ -745,7 +831,9 @@ extension ServiceRequest {
 
   package func names(existing: Bool) -> [String] {
     switch self {
-    case .list, .check, .history, .grants, .revoke, .settle, .use, .export: return []
+    case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld,
+      .downgradePlan, .leftBehind, .cancelDowngrade:
+      return []
     case .allow(let rule): return [rule.name]
     case .read(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
@@ -758,6 +846,23 @@ extension ServiceRequest {
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _):
       return [name]
+    }
+  }
+
+  /// Whether it changes anything that is stored, apart from the history. Lists every request, so that
+  /// a new one cannot be used before someone decides.
+  var changesVault: Bool {
+    switch self {
+    // A move out deletes the original only with `finishMove`.
+    case .list, .history, .grants, .check, .compare, .export, .exportValue, .read, .code, .broker,
+      .reopen, .verify, .downgradePlan, .leftBehind:
+      return false
+    case .use(let use):
+      if case .act = use.how { return true }
+      return false
+    case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
+      .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld, .cancelDowngrade:
+      return true
     }
   }
 
@@ -801,6 +906,10 @@ extension ServiceRequest {
     case .grants, .settle: return "access"
     case .allow(let rule): return "allow/\(rule.agent.rawValue)/\(rule.workspace.label)"
     case .revoke: return "revoke"
+    case .propose: return "enroll"
+    case .forgetOld: return "forget-old"
+    case .downgradePlan, .leftBehind: return "list"
+    case .cancelDowngrade: return "cancel-downgrade"
     case .broker: return "broker"
     case .use(let use):
       let label = "mcp/\(use.agent.rawValue)/\(use.workspace.label)"
@@ -837,7 +946,7 @@ extension ServiceRequest {
     let list = names(existing: true).joined(separator: ", ")
     switch self {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
-      .exportValue:
+      .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade:
       return action()
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }

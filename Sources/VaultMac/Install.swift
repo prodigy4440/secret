@@ -293,6 +293,8 @@ package enum Installer {
         to: record + ".new")
       try write(launchFile(), to: launchPath + ".new")
       undo.add { try start() }
+      // Vaults that the new version prepared beside the old files. The old version ignores them.
+      undo.add { try removeArriving() }
       try stop()
       try Platform.reached(.folder)
       for path in paths {
@@ -328,12 +330,14 @@ package enum Installer {
       for path in files { try remove(path + ".old") }
       return
     }
+    // Stopped first, so that the new version cannot take the vault it made for the finished one.
+    try stop()
+    try removeArriving()
     for path in files where exists(path + ".old") {
       // Renaming a file onto another name of the same file does nothing, so remove what is left.
       guard rename(path + ".old", path) == 0 else { throw Failure("Cannot restore \(path)") }
       try remove(path + ".old")
     }
-    try stop()
     try start()
   }
 
@@ -343,6 +347,15 @@ package enum Installer {
   package static func enroll() throws {
     let uid = try caller()
     try storeKeys(receiveKeys(), uid: uid)
+  }
+
+  /// Confirms what the same user has just proposed to the service.
+  package static func confirm() throws {
+    let uid = try caller()
+    guard let code = readLine(), code.utf8.count == 64 else { throw Failure("Nothing was changed") }
+    let reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard reply == .done else { throw Failure("Unexpected answer from the service") }
   }
 
   /// Not examined here, because root should not parse what a user sends.
@@ -368,6 +381,7 @@ package enum Installer {
       UserKeys.self, from: FileHandle.standardInput.readToEnd() ?? Data())
     // The service may be writing right now, so leave its temporary files alone.
     let vault = try Vault(root: URL(fileURLWithPath: data), cleaning: false)
+    guard try !vault.isSealed(uid: uid) else { throw Failure("Run secret service enroll again") }
     if vault.isEnrolled(uid: uid) {
       try vault.replaceSigning(keys.signing, handle: keys.signingHandle, uid: uid)
     } else {
@@ -431,8 +445,47 @@ package enum Installer {
       return try FileManager.default.contentsOfDirectory(atPath: path)
     }
     let users = data + "/users"
-    return try list(users).reduce(0) {
-      $0 + (try list(users + "/" + $1 + "/entries").filter { $0.hasSuffix(".json") }.count)
+    return try list(users).reduce(0) { count, user in
+      let folder = users + "/" + user
+      // The older files are only what is left of the same credentials.
+      if exists(folder + "/vault") {
+        let vault = SealedVault(
+          folder: URL(fileURLWithPath: folder + "/vault"), files: DiskFiles(owner: nil), uid: 0)
+        return count + (try vault.count())
+      }
+      return count + (try list(folder + "/entries").filter { $0.hasSuffix(".json") }.count)
+    }
+  }
+
+  /// Whether a new vault is growing. One that waits for its user does not count.
+  private static func isConverting() -> Bool {
+    let users = (try? FileManager.default.contentsOfDirectory(atPath: data + "/users")) ?? []
+    return users.contains { user in
+      ["", "/records", "/notes", "/history"].contains { folder in
+        var info = stat()
+        let path = data + "/users/" + user + "/" + Vault.arrivingName + folder
+        return lstat(path, &info) == 0 && time(nil) - info.st_mtimespec.tv_sec < 20
+      }
+    }
+  }
+
+  /// Tells the running service whether its update can still be taken back. An older version puts its own
+  /// program back before it stops this one, so the file itself is compared too.
+  package static func updateCheck() -> @Sendable () -> Bool {
+    @Sendable func number() -> UInt64? {
+      var info = stat()
+      return lstat(program, &info) == 0 ? info.st_ino : nil
+    }
+    let mine = number()
+    return { exists(program + ".old") || number() != mine }
+  }
+
+  private static func removeArriving() throws {
+    let users = data + "/users"
+    guard exists(users) else { return }
+    for user in try FileManager.default.contentsOfDirectory(atPath: users) {
+      let folder = users + "/" + user + "/" + Vault.arrivingName
+      if exists(folder) { try FileManager.default.removeItem(atPath: folder) }
     }
   }
 
@@ -590,9 +643,11 @@ package enum Installer {
   }
 
   private static func retry(_ message: String, _ work: () throws -> Bool) throws {
-    let deadline = Date().addingTimeInterval(20)
+    let start = Date()
     while try !work() {
-      guard Date() < deadline else { throw Failure(message) }
+      // A slow Mac needs time to convert thousands of credentials before the service can answer.
+      let limit: TimeInterval = isConverting() ? 300 : 20
+      guard Date().timeIntervalSince(start) < limit else { throw Failure(message) }
       Thread.sleep(forTimeInterval: 0.3)
     }
   }

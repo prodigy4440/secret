@@ -13,6 +13,17 @@ final class FailingFiles: Files, @unchecked Sendable {
   private(set) var flushed: [String] = []
   /// Files that exist but cannot be read now.
   var unreadable: Set<String> = []
+  /// Nothing can be written to a folder with this name.
+  var closed: String?
+  /// Everything written to a folder with this name is changed on the way.
+  var spoiled: String?
+
+  private func spoil(_ data: Data, _ file: URL) -> Data {
+    guard file.deletingLastPathComponent().lastPathComponent == spoiled, let last = data.last else {
+      return data
+    }
+    return data.dropLast() + [last ^ 1]
+  }
 
   init(_ files: any Files, left: Int? = nil) {
     self.files = files
@@ -40,13 +51,27 @@ final class FailingFiles: Files, @unchecked Sendable {
     _ data: Data, to file: URL, replacing: Bool, reached: (SaveStep) throws -> Void
   ) throws {
     try change()
-    try files.write(data, to: file, replacing: replacing, reached: reached)
+    if file.deletingLastPathComponent().lastPathComponent == closed { throw Full() }
+    try files.write(spoil(data, file), to: file, replacing: replacing, reached: reached)
+  }
+  func place(_ data: Data, to file: URL) throws {
+    try change()
+    try files.place(spoil(data, file), to: file)
+  }
+  func sync(_ folder: URL) throws {
+    try change()
+    try files.sync(folder)
+  }
+  func salvage(_ file: URL, limit: Int) -> Data { files.salvage(file, limit: limit) }
+  func removeFolder(_ folder: URL) throws {
+    try change()
+    try files.removeFolder(folder)
   }
   func append(_ data: Data, to file: URL) throws {
     // A full disk can take a part of it.
     if left == 0 { try? files.append(data.prefix(data.count / 2), to: file) }
     try change()
-    try files.append(data, to: file)
+    try files.append(spoil(data, file), to: file)
   }
   func rename(_ file: URL, to new: URL) throws {
     try change()

@@ -67,7 +67,7 @@ package enum Platform {
       return client
     }
     if path == "broken" { throw Failure("Simulated service problem") }
-    let vault = try Vault(root: URL(fileURLWithPath: path))
+    let vault = try Vault(root: URL(fileURLWithPath: path), sealing: sealing)
     if !vault.isEnrolled(uid: getuid()) { try vault.enroll(EnclaveKeys.create(), uid: getuid()) }
     let new = ServiceHost(service: Service(vault: vault), listener: .anonymous(), requirement: nil)
     new.start()
@@ -89,6 +89,11 @@ package enum Platform {
     if setting["FIXTURE_SERVICE_DENY"] != nil { throw Denied("Authentication failed") }
     if setting["FIXTURE_SERVICE_DIES"] != nil { hosts.forEach { $0.stop() } }
   }
+
+  /// Tests can keep the files of v0.7.0, as releases do for now. launchd passes no settings to the
+  /// service, so service.sh uses a file.
+  package static let sealing =
+    setting["FIXTURE_PLAIN"] == nil && access("/private/tmp/\(marker)-plain", F_OK) != 0
 
   /// service.sh names a stage, and whether to fail, stop dead or wait there.
   static func reached(_ stage: Installer.Stage) throws {
@@ -125,11 +130,15 @@ package enum EnclaveKeys {
       id: challenge.id, signature: try signing.signature(for: statement).rawRepresentation,
       keys: try challenge.locks.map { try unlock($0, handle: challenge.unlockingHandle) })
   }
-  package static func unlock(_ lock: Data, handle: Data) throws -> Data {
+  package static func unlock(_ lock: Data, handle: Data, for purpose: Lock.Purpose = .entry) throws
+    -> Data
+  {
     // As if this Mac could not open what it has just saved.
-    if ProcessInfo.processInfo.environment["FIXTURE_WRONG_KEY"] != nil { return Data(count: 32) }
+    if purpose == .entry, ProcessInfo.processInfo.environment["FIXTURE_WRONG_KEY"] != nil {
+      return Data(count: 32)
+    }
     let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: handle)
-    return try Lock.key(key.publicKey, lock: lock) {
+    return try Lock.key(key.publicKey, lock: lock, for: purpose) {
       try key.sharedSecretFromKeyAgreement(with: $0)
     }
   }

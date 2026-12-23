@@ -21,10 +21,11 @@ package struct SoftwareKeys {
     let statement = try Approval.statement(challenge, request: request, uid: uid)
     return Proof(
       id: challenge.id, signature: try signing.signature(for: statement).rawRepresentation,
-      keys: try challenge.locks.map { lock in
-        try Lock.key(unlocking.publicKey, lock: lock) {
-          try unlocking.sharedSecretFromKeyAgreement(with: $0)
-        }
-      })
+      keys: try challenge.locks.map { try open($0) })
+  }
+  package func open(_ lock: Data, for purpose: Lock.Purpose = .entry) throws -> Data {
+    try Lock.key(unlocking.publicKey, lock: lock, for: purpose) {
+      try unlocking.sharedSecretFromKeyAgreement(with: $0)
+    }
   }
 }

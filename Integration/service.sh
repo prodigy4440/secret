@@ -56,11 +56,11 @@ variant newer VaultCore/Basics.swift 's/^package let version = .*/package let ve
 for job in "${jobs[@]}"; do wait "$job"; done
 jobs=()
 # Tells each user that nothing is stored, but not the administrator.
-variant empty VaultCore/Service.swift 's/entries: try vault.ids(uid: peer.uid).count)/entries: 0)/' & jobs+=($!)
+variant empty VaultCore/Service.swift 's/entries: try vault.count(uid: peer.uid))/entries: 0)/' & jobs+=($!)
 # Starts, but never answers.
 variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
-variant blind VaultCore/Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
+variant blind VaultCore/PlainVault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Released versions, for the updates that people will really do.
 released() { # name, tag
   mkdir "$work/$1.src"
@@ -86,6 +86,8 @@ weak & jobs+=($!)
 variant liar VaultMac/Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 secret="$work/secret"
+# Until the update from v0.7.0 below, the test versions keep its files, as releases do for now.
+touch "$plan-plain"
 
 echo "Checking the release build"
 refuse "release has no software keys" grep -qa secret-fixture-software-keys "$release"
@@ -326,15 +328,70 @@ echo "Checking the update from v0.7.0"
 if service "$work/previous" yes update; then ok "v0.7.0 runs"; else bad "v0.7.0 runs"; fi
 check "it is v0.7.0" sudo cmp "$folder/bin/secret" "$work/previous"
 check "an entry saved by v0.7.0" isolated generate moving/previous
+sudo mv "$data/users/$(id -u)/test.saved" "$entry"
+rm "$plan-plain"
+mine="$data/users/$(id -u)"
+old_files() { sudo find "$mine/entries" "$mine/grants" "$mine/keys.json" -type f -exec shasum {} + | sort; }
+old=$(old_files)
+for stage in started healthy; do
+  printf 'fail %s' $stage > "$plan-stage"
+  if ! service "$secret" yes update && says "is running again"; then ok "conversion undone at $stage"; else bad "conversion undone at $stage"; fi
+  rm "$plan-stage"
+  check "v0.7.0 returned" sudo cmp "$folder/bin/secret" "$work/previous"
+  refuse "no new vault is left" sudo test -e "$mine/vault.new"
+  refuse "nor a real one" sudo test -e "$mine/vault"
+  check "its files are unchanged" test "$(old_files)" = "$old"
+done
+printf 'kill healthy' > "$plan-stage"
+service "$secret" yes update || true
+rm "$plan-stage"
+check "after a crash, the new version answers" isolated exists moving/previous
+if ! isolated generate moving/lost > "$work/output" 2>&1 && says "is not finished"; then ok "but nothing changes"; else bad "but nothing changes"; fi
+check "and the old files are unchanged" test "$(old_files)" = "$old"
 if service "$secret" yes update; then ok "update from v0.7.0"; else bad "update from v0.7.0"; fi
 check "it is this version" sudo cmp "$folder/bin/secret" "$secret"
+check "the vault is encrypted" isolated exists moving/previous
+check "it replaced the older files" sudo test -d "$mine/vault"
+refuse "names are not readable" sudo grep -rq moving/ "$mine/vault"
 check "the older entry is unchanged" test "$(value)" = "$kept"
 check "the entry from v0.7.0 opens" isolated run --env V=moving/previous -- /bin/sh -c 'test ${#V} = 32'
 check "agent access is unchanged" grep -q moving/kept <<< "$(isolated access list)"
-check "delete" isolated delete moving/previous --yes
-check "delete" isolated delete moving/kept --yes
+
+echo "Checking the way back to v0.7.0"
+check "a new credential" isolated generate moving/new
+new=$(isolated run --env V=moving/new -- /bin/sh -c 'printf %s "$V" | shasum -a 256')
+check "its value can be read" test "${#new}" -gt 60
+check "and deleted" isolated delete moving/previous --yes
+if ! service "$work/previous" yes update && says "is running again"; then ok "v0.7.0 refused without preparation"; else bad "v0.7.0 refused without preparation"; fi
+check "the new credential is still there" isolated exists moving/new
+if ! service "$link" no downgrade; then ok "downgrade needs confirmation"; else bad "downgrade needs confirmation"; fi
+if service "$link" yes downgrade && says "Your credentials are ready for v0.7.0"; then ok "downgrade prepared"; else bad "downgrade prepared"; fi
+refuse "nothing changes now" isolated generate moving/lost
+if printf '' | "$link" service downgrade --cancel > "$work/output" 2>&1; then ok "cancelled"; else bad "cancelled"; fi
+check "changes work again" isolated generate moving/later
+if service "$link" yes downgrade; then ok "prepared again"; else bad "prepared again"; fi
+if service "$work/previous" yes update; then ok "back to v0.7.0"; else bad "back to v0.7.0"; fi
+check "it is v0.7.0" sudo cmp "$folder/bin/secret" "$work/previous"
+check "the older entry is unchanged" test "$(value)" = "$kept"
+check "the new one came along" test "$(isolated run --env V=moving/new -- /bin/sh -c 'printf %s "$V" | shasum -a 256')" = "$new"
+if isolated access list > "$work/output" 2>&1; then ok "v0.7.0 can list access"; else bad "v0.7.0 can list access"; fi
+refuse "agent access ended" grep -q moving/kept "$work/output"
+check "v0.7.0 deletes one" isolated delete moving/later --yes
+check "and adds one" isolated generate moving/seven
+if service "$secret" yes update && says "moving/later"; then ok "forward again, naming what v0.7.0 no longer had"; else bad "forward again, naming what v0.7.0 no longer had"; fi
+check "the one that v0.7.0 added" isolated exists moving/seven
+refuse "the one that it deleted" isolated exists moving/later
+check "the older entry is unchanged" test "$(value)" = "$kept"
+if service "$link" '' enroll; then ok "a new Touch ID key for the vault"; else bad "a new Touch ID key for the vault"; fi
+check "it opens the older entry" test "$(value)" = "$kept"
+check "the old files can be deleted" "$link" vault forget-old
+refuse "they are gone" sudo test -e "$mine/entries"
+check "the older entry is unchanged" test "$(value)" = "$kept"
+for name in kept new seven; do check "delete" isolated delete moving/$name --yes; done
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
-sudo mv "$data/users/$(id -u)/test.saved" "$entry"
+# Nobody can tell what this one was. The agent checks delete it.
+junk="$mine/vault/records/00000000000000000000000000000000"
+sudo -u _secret sh -c "umask 077; echo junk > '$junk'"
 
 echo "Checking agents with the installed service"
 mkdir -p "$work/agents-run"
@@ -366,16 +423,18 @@ if grep -q "allowed the pretend service" "$work/output"; then
 fi
 # Separate, because the service refuses to use files that others can read.
 sudo chmod 755 "$data" "$data/users" "$data/users/$(id -u)"
-sudo chmod 644 "$data/users/$(id -u)/keys.json"
+sudo chmod 755 "$mine/vault"
+sudo chmod 644 "$mine/vault/key"
 sudo chmod 777 "$folder"
-noticed "open files" "list the credentials" "read the keys" "change $folder/approved.json"
+noticed "open files" "list the credentials" "read the encrypted vault" "change $folder/approved.json"
 refuse "service refuses open files" isolated exists attack/one
 sudo chmod 755 "$folder"
 sudo chmod 700 "$data" "$data/users" "$data/users/$(id -u)"
-sudo chmod 600 "$data/users/$(id -u)/keys.json"
+sudo chmod 700 "$mine/vault"
+sudo chmod 600 "$mine/vault/key"
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
 if attack > "$work/output" 2>&1; then ok "every attack fails again"; else bad "every attack fails again"; fi
-check "delete" isolated delete attack/one --yes
+# attack/one stays, so that uninstalling has something to lose.
 sudo dscl . -delete /Users/$other
 sudo rm -rf /private/tmp/$other
 

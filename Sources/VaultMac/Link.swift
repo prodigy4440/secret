@@ -133,6 +133,10 @@ package final class ServiceClient {
   package typealias Prove = (Challenge, Data) throws -> Proof
   package typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data
   private let connection: NSXPCConnection
+  /// Only tests, which have no security chip, use another one.
+  var openVault: (VaultLock) throws -> Data = {
+    try EnclaveKeys.unlock($0.lock, handle: $0.unlockingHandle, for: .index)
+  }
   /// Tab completion must not make the user wait.
   package var seconds: TimeInterval = 30
 
@@ -157,7 +161,21 @@ package final class ServiceClient {
     return client
   }
 
+  /// Opens the vault first if the service asks for it. That needs no approval, only this Mac's chip.
   package func send(_ message: ClientMessage) throws -> ServiceMessage {
+    let reply = try exchange(message)
+    guard case .locked(let locks) = reply else { return reply }
+    let keys = locks.compactMap { try? openVault($0) }
+    guard !keys.isEmpty else { throw Failure("This Mac's security chip could not open the vault") }
+    if case .failed(let text, let denied) = try exchange(.open(keys: keys)) {
+      return .failed(text, denied: denied)
+    }
+    let second = try exchange(message)
+    if case .locked = second { throw Failure("The vault could not be opened") }
+    return second
+  }
+
+  private func exchange(_ message: ClientMessage) throws -> ServiceMessage {
     let data = try Wire.encode(message)
     let done = DispatchSemaphore(value: 0)
     let lock = NSLock()

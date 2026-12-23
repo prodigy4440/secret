@@ -5,7 +5,11 @@ import XCTest
   @testable import VaultMac
 #endif
 
-final class ServiceLoginTests: ServiceTestCase {
+final class SealedServiceLoginTests: ServiceLoginTests {
+  override var sealing: Bool { true }
+}
+
+class ServiceLoginTests: ServiceTestCase {
   private let stored =
     "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
 
@@ -36,7 +40,7 @@ final class ServiceLoginTests: ServiceTestCase {
     return rules.map(\.name)
   }
   private func restart() throws {
-    vault = try Vault(root: root)
+    vault = try openVault()
     service = Service(vault: vault, uptime: { self.now })
   }
 
@@ -71,6 +75,7 @@ final class ServiceLoginTests: ServiceTestCase {
 
   /// v0.6.0 wrote files without this detail, and must be able to read those that do not need it.
   func testEntriesWithoutAUsernameAreSavedAsBefore() throws {
+    try plainOnly()
     try add("a")
     try addLogin("b", username: "", code: false)
     try addLogin("c", code: false)
@@ -85,6 +90,7 @@ final class ServiceLoginTests: ServiceTestCase {
   }
 
   func testChangedUsernameOnDiskIsNoticed() throws {
+    try plainOnly()
     try addLogin("site", code: false)
     var json = try JSONSerialization.jsonObject(with: Data(disk: entryFile("site/password"))) as! JSON
     let details = String(decoding: Data(base64Encoded: json["details"] as! String)!, as: UTF8.self)
@@ -296,8 +302,8 @@ final class ServiceLoginTests: ServiceTestCase {
       now += 100
       if left > 0 { break }
     }
-    // Two files saved and two removed, in two steps each.
-    XCTAssertEqual(crashes, 8)
+    // Two files saved and two removed, in two steps each. An encrypted vault also saves two notes.
+    XCTAssertEqual(crashes, sealing ? 12 : 8)
   }
 
   /// Such as a full disk, when the service itself keeps running.

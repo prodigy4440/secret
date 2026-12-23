@@ -58,8 +58,31 @@ package enum ServiceRequest: Codable, Equatable {
   case use(GrantUse)
   /// The agent now knows how this change ended, so repeating it needs no warning.
   case settle(UUID)
+  /// Something that an administrator has to confirm. Changes nothing yet.
+  case propose(Proposal)
+  /// Deletes the files that v0.7.0 left, which are kept for a while after an update.
+  case forgetOld
+  /// What going back to v0.7.0 would leave out.
+  case downgradePlan
+  case cancelDowngrade
+  /// Names that only the vault from before a return to v0.7.0 has.
+  case leftBehind
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
+}
+
+/// A change that needs the user's session and an administrator's password.
+package enum Proposal: Codable, Equatable {
+  /// A new Touch ID key.
+  case signing(key: Data, handle: Data)
+  /// Files that v0.7.0 can use, made from the vault.
+  case downgrade
+}
+
+/// Lets the user's chip open the vault. The answer is the key that it makes from `lock`.
+package struct VaultLock: Codable, Equatable {
+  package let lock: Data
+  package let unlockingHandle: Data
 }
 
 /// What an agent asks for. The verified client says which agent and workspace it is serving.
@@ -111,9 +134,18 @@ package enum ClientMessage: Codable, Equatable {
   case waiting
   case cancel
   case status
+  /// The answer to `locked`: what the chip made from each lock.
+  case open(keys: [Data])
+  /// Only from an administrator, for what this user has proposed.
+  case confirm(uid: UserID, code: String)
 }
 
 package enum ServiceMessage: Codable, Equatable {
+  /// The vault was not opened since the service started. Open it, then ask again.
+  case locked([VaultLock])
+  case proposed(code: String)
+  case downgrade(DowngradePlan)
+  case names([String])
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
   /// An earlier approval still covers this request, so only the entry's key is needed.

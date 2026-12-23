@@ -7,7 +7,11 @@ import VaultTesting
 #endif
 
 /// Grants, agent requests and history in the service.
-final class ServiceAgentTests: ServiceTestCase {
+final class SealedServiceAgentTests: ServiceAgentTests {
+  override var sealing: Bool { true }
+}
+
+class ServiceAgentTests: ServiceTestCase {
   /// A pretend website.
   final class Site: @unchecked Sendable {
     let lock = NSLock()
@@ -47,6 +51,13 @@ final class ServiceAgentTests: ServiceTestCase {
     try super.setUpWithError()
     restart()
     try add("app/token", "tok_1", rule: url)
+  }
+  func grantFile(_ rule: AccessRule) throws -> URL {
+    guard let sealed = try vault.sealed(alice.uid) else {
+      return root.appendingPathComponent("users/501/grants/\(rule.id.uuidString).json")
+    }
+    let id = try XCTUnwrap(sealed.grants().grants.first { $0.rule == rule }?.id)
+    return sealed.folder.appendingPathComponent("records/" + id)
   }
   func restart() {
     service = Service(vault: vault, web: site.web, uptime: { self.now }, date: { self.date })
@@ -396,7 +407,7 @@ final class ServiceAgentTests: ServiceTestCase {
     }
     // The service stops while the change is under way: the record is already on disk.
     site.during = {
-      let after = try? Vault(root: self.root, cleaning: false).unresolved(uid: 501)
+      let after = try? self.openVault().unresolved(uid: 501)
       XCTAssertEqual(after?.count, 1)
     }
     XCTAssertEqual(try run(), "success")
@@ -540,6 +551,10 @@ final class ServiceAgentTests: ServiceTestCase {
     try grant(rule())
     for number in 0..<499 {
       let extra = try rule(workspace: Workspace(path: "/tmp/\(number)", device: 1, inode: 100))
+      if sealing {
+        try vault.save(extra, uid: alice.uid)
+        continue
+      }
       let file = folder.appendingPathComponent(extra.id.uuidString + ".json")
       try GrantFormat.encode(extra).save(to: file)
       Disk.setMode(file, 0o600)
@@ -584,6 +599,15 @@ final class ServiceAgentTests: ServiceTestCase {
 
   func testChangeIsNotSentIfItCannotBeRecorded() throws {
     let good = try grant(rule(.action, action: restartAction()))
+    if sealing {
+      var isFull = false
+      vault.reached = { _ in if isFull { throw Failure("Disk full") } }
+      restart()
+      let asked = try challenge(act(good))
+      isFull = true
+      assertFailed(try send(.proof(proof(asked, act(good)))))
+      return XCTAssertEqual(site.requests, [])
+    }
     let asked = try challenge(act(good))
     let folder = root.appendingPathComponent("users/501/unresolved")
     try? Disk.remove(folder)
@@ -623,24 +647,25 @@ final class ServiceAgentTests: ServiceTestCase {
   func testDamagedGrantStopsNothingElseAndCanBeCleared() throws {
     let good = try grant(rule())
     let bad = try grant(rule(agent: .claude))
-    let folder = root.appendingPathComponent("users/501/grants")
-    try Data("{".utf8).save(to: folder.appendingPathComponent(bad.id.uuidString + ".json"))
+    let file = try grantFile(bad)
+    try Data("{".utf8).save(to: file)
     guard case .grants(let rules, let damaged, _) = try send(.request(.grants(after: ""))) else {
       return XCTFail()
     }
     XCTAssertEqual(rules, [good])
-    XCTAssertEqual(damaged, [bad.id.uuidString])
+    XCTAssertEqual(damaged, [file.deletingPathExtension().lastPathComponent])
     assertDenied(try send(.request(use(bad))))
     _ = try approve(use(good))
     XCTAssertEqual(try send(.request(.revoke(.agent(.codex)))), .revoked(1, damaged: 1))
     XCTAssertEqual(try send(.request(.revoke(.all))), .revoked(1))
-    XCTAssertEqual(try Disk.list(folder), [])
+    XCTAssertFalse(Disk.exists(file))
+    XCTAssertEqual(try grants(), [])
   }
 
   func testUnreadableGrantCannotBlockRevocation() throws {
     let good = try grant(rule())
     let bad = try grant(rule(agent: .claude))
-    let file = root.appendingPathComponent("users/501/grants/\(bad.id.uuidString).json")
+    let file = try grantFile(bad)
     Disk.setMode(file, 0)
     // A later entry with this name could inherit it, so the entry has to stay for now.
     assertFailed(try approve(.delete(name: "app/token")))
@@ -777,9 +802,15 @@ final class ServiceAgentTests: ServiceTestCase {
   func testHistoryArrivesInFull() throws {
     vault.historyLimit = 4_194_304
     let lines = String(repeating: "2026-12-22T10:00:00Z list a success\n", count: 90_000)
-    let log = root.appendingPathComponent("users/501/history.log")
-    try Data(lines.utf8).save(to: log)
-    XCTAssertEqual(Disk.setMode(log, 0o600), 0)
+    var before = Data()
+    if let sealed = try vault.sealed(alice.uid) {
+      before = try vault.history(uid: alice.uid)
+      try sealed.record(lines.split(separator: "\n").map(String.init))
+    } else {
+      let log = root.appendingPathComponent("users/501/history.log")
+      try Data(lines.utf8).save(to: log)
+      XCTAssertEqual(Disk.setMode(log, 0o600), 0)
+    }
     var data = Data()
     var more = true
     while more {
@@ -789,7 +820,7 @@ final class ServiceAgentTests: ServiceTestCase {
       data += part
       more = next
     }
-    XCTAssertEqual(data, Data(lines.utf8))
+    XCTAssertEqual(data, before + Data(lines.utf8))
     guard case .history(let theirs, _) = try send(.request(.history(skip: 0)), from: bob) else {
       return XCTFail()
     }

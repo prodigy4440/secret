@@ -51,8 +51,13 @@ extension Data {
 
 #if !canImport(VaultMac)
   extension Vault {
-    init(root: URL, cleaning: Bool = true) throws {
-      try self.init(root: root, files: MemoryFiles.shared, cleaning: cleaning)
+    init(
+      root: URL, cleaning: Bool = true, sealing: Bool = false,
+      isUpdating: @escaping @Sendable () -> Bool = { false }
+    ) throws {
+      try self.init(
+        root: root, files: MemoryFiles.shared, cleaning: cleaning, sealing: sealing,
+        isUpdating: isUpdating)
     }
   }
 

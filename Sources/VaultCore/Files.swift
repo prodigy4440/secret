@@ -43,12 +43,20 @@ package protocol Files: Sendable {
   /// existing file is never touched.
   func write(
     _ data: Data, to file: URL, replacing: Bool, reached: (SaveStep) throws -> Void) throws
+  /// Creates or replaces a file that is only safely on disk after `sync`. For many files at once.
+  func place(_ data: Data, to file: URL) throws
+  /// Puts everything that was written until now safely on disk.
+  func sync(_ folder: URL) throws
+  /// As much as can be read of a damaged file, whatever its permissions. Never follows a link.
+  func salvage(_ file: URL, limit: Int) -> Data
   /// Adds to the end of a file, and creates it if needed.
   func append(_ data: Data, to file: URL) throws
-  /// Replaces anything that already has the new name.
+  /// Replaces any file that already has the new name. Can also move a folder.
   func rename(_ file: URL, to new: URL) throws
   /// Not safely on disk before `flush`.
   func delete(_ file: URL) throws
+  /// Only an empty one.
+  func removeFolder(_ folder: URL) throws
   /// Puts new and deleted names of a folder, or the content of a file, safely on disk.
   func flush(_ item: URL) throws
 }

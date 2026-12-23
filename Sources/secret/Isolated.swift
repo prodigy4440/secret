@@ -123,8 +123,11 @@ final class Places {
   func entry(_ name: String) throws -> IsolatedEntry? {
     try entries().first { $0.name == name }
   }
-  func isDamaged(_ name: String) throws -> Bool {
-    try load().damaged.contains { $0.id == Vault.id(name) }
+  func isDamaged(_ name: String) throws -> Bool { try damagedID(name) != nil }
+
+  /// v0.7.0's files are named after the entry. Encrypted ones are not, but their notes know the name.
+  func damagedID(_ name: String) throws -> String? {
+    try load().damaged.first { $0.id == Vault.id(name) || $0.name == name }?.id
   }
 
   /// Where to look for `name`. An entry in both places comes from an interrupted move, and using
@@ -157,10 +160,10 @@ final class Places {
   }
 
   func checkDamage(_ name: String) throws {
-    guard try isDamaged(name) else { return }
+    guard let id = try damagedID(name) else { return }
     throw Failure(
       "The isolated copy of \(name) is damaged. "
-        + "Remove it with secret delete damaged:\(Vault.id(name)) --yes")
+        + "Remove it with secret delete damaged:\(id) --yes")
   }
 
   func contains(_ name: String) throws -> Bool {

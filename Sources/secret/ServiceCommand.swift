@@ -12,6 +12,10 @@ enum ServiceCommand {
     case ["status"]: try status()
     case ["update"]: try update()
     case ["enroll"]: try enroll()
+    case ["downgrade"]: try downgrade()
+    case ["downgrade", "--cancel"]:
+      try expectDone(ServiceClient.installed().send(.request(.cancelDowngrade)))
+      print("Everything is as before. The service can change credentials again.")
     case ["check"]:
       try approve()
       print("Touch ID works with isolated credentials.")
@@ -25,6 +29,7 @@ enum ServiceCommand {
     case ["admin-install"]: try Installer.install()
     case ["admin-update"]: try Installer.update()
     case ["admin-enroll"]: try Installer.enroll()
+    case ["admin-confirm"]: try Installer.confirm()
     case ["admin-uninstall"]: try Installer.uninstall()
     case _ where args.count == 2 && args[0] == "store-keys":
       guard let uid = uid_t(args[1]), uid >= 500 else { throw Failure(usage) }
@@ -38,7 +43,11 @@ enum ServiceCommand {
     guard geteuid() == record.account, CodeHash.isRunning(record) else {
       throw Failure("Only macOS starts the service. See secret service status")
     }
-    let vault = try Vault(root: URL(fileURLWithPath: Installer.data))
+    let vault = try Vault(
+      root: URL(fileURLWithPath: Installer.data), sealing: Platform.sealing,
+      isUpdating: Installer.updateCheck())
+    // Before the first answer, because an update counts what this version can read.
+    vault.prepare()
     let host = ServiceHost(
       service: Service(vault: vault), listener: NSXPCListener(machServiceName: Installer.label),
       requirement: record.requirement)
@@ -107,6 +116,7 @@ enum ServiceCommand {
       print("An update is not finished. If none is running, run secret service update")
     }
     print(enrolled ? "Isolated credentials \(entries)" : "Not set up for you. Run secret service enroll")
+    if enrolled { showLeftBehind() }
     if let vault = try? Command.check("/usr/bin/fdesetup", ["status"]),
       !vault.contains("FileVault is On")
     {
@@ -160,28 +170,112 @@ enum ServiceCommand {
       throw Failure("The update did not finish. Run secret service status")
     }
     print("Version \(version) is approved.")
+    showLeftBehind()
     linkProgram()
+  }
+
+  /// After a return from v0.7.0, or if the vault's own version is damaged.
+  private static func showLeftBehind() {
+    guard Platform.sealing,
+      case .names(let names)? = try? ServiceClient.installed().send(.request(.leftBehind)), !names.isEmpty
+    else { return }
+    print("Another version of these credentials was left behind, for example by v0.7.0:")
+    for name in names { print("  " + name) }
+    print("It is kept for a while, but cannot be used. Check them, or restore them from a backup.")
   }
 
   /// The user's half of an update. Only this one can see the credentials as their owner.
   private static func confirm(entries: Int) throws {
-    guard case .status(let now, _, let found) = try ServiceClient.installed().send(.status),
-      now == version
+    let client = try ServiceClient.installed()
+    guard case .status(let now, let enrolled, let found) = try client.send(.status), now == version
     else { throw Failure("Unexpected answer from the service") }
     guard found >= entries else { throw Failure("Some of your isolated credentials are missing") }
+    guard enrolled, Platform.sealing else { return }
+    // Opens a new vault with this Mac's chip, which only the user's own half can do.
+    switch try client.send(.request(.list(after: ""))) {
+    case .entries: return
+    case .failed(let text, _): throw Failure(text)
+    default: throw Failure("Unexpected answer from the service")
+    }
   }
 
   private static func enroll() throws {
     try checkUser()
-    _ = try ServiceClient.installed()
+    let client = try ServiceClient.installed()
+    guard case .status(_, let enrolled, _) = try client.send(.status) else {
+      throw Failure("Unexpected answer from the service")
+    }
     try Platform.check()
     print("This creates a new Touch ID key. Your isolated credentials stay readable.")
-    let admin = try administrator("enroll")
-    try send(EnclaveKeys.create(), to: admin)
-    guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
+    if enrolled, Platform.sealing {
+      let key = try EnclaveKeys.createSigning()
+      try confirm(.signing(key: key.key, handle: key.handle), "The Touch ID key was not changed")
+    } else {
+      let admin = try administrator("enroll")
+      try send(EnclaveKeys.create(), to: admin)
+      guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
+    }
     print("Approve Touch ID to check it.")
     try approve()
     print("Touch ID is ready for isolated credentials.")
+  }
+
+  /// Only the service can open the vault, and only an administrator can confirm the change. So the
+  /// user proposes it, and the administrator's half repeats the code that the service gave.
+  private static func confirm(_ change: Proposal, _ message: String) throws {
+    let reply = try ServiceClient.installed().send(.request(.propose(change)))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    let admin = try administrator("confirm")
+    try? admin.input.write(contentsOf: Data((code + "\n").utf8))
+    guard admin.wait() == 0 else { throw Failure(message) }
+  }
+
+  private static func expectDone(_ reply: ServiceMessage) throws {
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard reply == .done else { throw Failure("Unexpected answer from the service") }
+  }
+
+  /// Prepares the return to v0.7.0. Opens no value, and changes nothing that this version uses.
+  private static func downgrade() throws {
+    try checkUser()
+    func plan() throws -> DowngradePlan {
+      let reply = try ServiceClient.installed().send(.request(.downgradePlan))
+      if case .failed(let text, _) = reply { throw Failure(text) }
+      guard case .downgrade(let plan) = reply else { throw Failure("Unexpected answer from the service") }
+      return plan
+    }
+    let before = try plan()
+    if !before.isPrepared {
+      print(
+        """
+        This prepares your credentials for v0.7.0, including those you added or changed since.
+
+        With v0.7.0:
+          every credential asks for approval each time
+          allowed programs no longer apply
+          expiry dates and last use are not included
+          all agent access ends
+        Until you go back or cancel, nothing in the vault can be changed.
+        """)
+      if !before.left.isEmpty {
+        print("\nThese cannot be included, because they are damaged, decoys or need a newer version:")
+        for name in before.left { print("  " + name) }
+      }
+      try ask("yes", "Type yes to continue: ")
+      try confirm(.downgrade, "Nothing was prepared")
+    }
+    print("Your credentials are ready for v0.7.0.")
+    let others = try plan().others
+    guard others.isEmpty else {
+      let names = others.map { getpwuid($0).map { String(cString: $0.pointee.pw_name) } ?? String($0) }
+      throw Failure(
+        "Not everybody is ready. These users of this Mac must also run secret service downgrade: "
+          + names.joined(separator: ", "))
+    }
+    print("Now run this with the program of v0.7.0:")
+    print("  ./secret service update")
+    print("To stay with this version, run secret service downgrade --cancel")
   }
 
   private static func uninstall() throws {

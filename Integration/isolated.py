@@ -57,6 +57,23 @@ def value(name):
     return out.split("<", 1)[1].split(">")[0]
 
 
+def damage(name):
+    """Destroys one isolated entry's file. Returns how commands name what is left of it."""
+    if os.environ.get("FIXTURE_PLAIN"):
+        bad = next(vault.glob("users/*/entries")) / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+        bad.write_text("junk")
+        return bad
+    run("list")  # The service has replaced the older files since.
+    # Nothing outside the encrypted files tells which one it is.
+    for file in vault.glob("users/*/vault/records/*"):
+        good = file.read_bytes()
+        file.write_text("junk")
+        if f"credential {name}. Remove it with secret delete damaged:{file.stem} " in run("list"):
+            return file
+        file.write_bytes(good)
+    raise AssertionError(f"{name} has no file")
+
+
 def reset():
     shutil.rmtree(vault, ignore_errors=True)
     put()
@@ -164,9 +181,7 @@ for args in (["get", "app/a"], ["exists", "app/a"], ["generate", "app/z"], ["ren
 run("generate", "app/z", "--login", **broken)
 
 # Damaged entries are shown and can be removed.
-entries = next(vault.glob("users/*/entries"))
-bad = entries / (hashlib.sha256(b"app/a").hexdigest() + ".json")
-bad.write_text("junk")
+bad = damage("app/a")
 out = run("list")
 assert f"damaged:{bad.stem}" in out and "app/l1" in out
 assert "damaged" in run("get", "app/a", ok=False)
@@ -471,8 +486,7 @@ def partial_backups_are_refused():
     assert "Isolated credentials are not included" in out, out
     (work / "all.backup").unlink()
     run("backup", "all.backup", "--other", ok=False)
-    bad = next(vault.glob("users/*/entries")) / (hashlib.sha256(b"app/iso").hexdigest() + ".json")
-    bad.write_text("junk")
+    bad = damage("app/iso")
     refused("damaged:")
     # Two copies after an unfinished move.
     both_places()
@@ -488,8 +502,7 @@ def restoring_beside_problems():
     out = run("restore", "all.backup", "--apply", steps=first, ok=False, FIXTURE_FAIL_CREATE="app/log")
     assert "Restored 1 of 3" in out and isolated() == ["app/iso"], out
     assert "Restored 2 of 2" in run("restore", "all.backup", "--apply", steps=first)
-    bad = next(vault.glob("users/*/entries")) / (hashlib.sha256(b"app/iso").hexdigest() + ".json")
-    bad.write_text("junk")
+    bad = damage("app/iso")
     out = run("restore", "all.backup", "--apply", steps=first)
     assert f"secret delete damaged:{bad.stem} --yes" in out and "Nothing to restore" in out, out
     reset()
@@ -526,8 +539,7 @@ def damaged_copy_with_login_copy():
     reset()
     put(x=("v", "", ""))
     run("move", "x", "--to", "service", steps=YES, ok=False, FIXTURE_STOP_MOVE="saved")
-    file = next(vault.glob("users/*/entries/*.json"))
-    file.write_text("junk")
+    file = damage("x")
     for args in (["get", "x"], ["move", "x", "--to", "service"], ["move", "x", "--to", "login"]):
         assert f"secret delete damaged:{file.stem} --yes" in run(*args, ok=False)
     run("delete", f"damaged:{file.stem}", "--yes")
