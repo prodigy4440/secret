@@ -110,9 +110,10 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 |---|---|
 | `name` | A copy of the name, for when the credential is damaged |
 | `mode`, `minutes`, `programs` | As above |
-| `expires` | The last day the credential works, such as `2027-03-01` |
+| `expires` | The last day the credential works, such as `2027-03-01`. The user is reminded, but nothing is refused |
 | `since` | When it came into the vault |
 | `used`, `use` | When and how it was last used |
+| `uses` | Only if it was used without an approval since the user last cleared the notices. An object: `count`, the times `first` and `last`, and `use` and `program` of the last one. `program` is missing if there was none. It is what the caller said, so it can be false |
 
 **The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
 smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share

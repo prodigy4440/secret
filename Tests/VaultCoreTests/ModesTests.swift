@@ -283,11 +283,14 @@ final class ModesTests: ServiceTestCase {
 
   func testAUseCountsEvenIfItCannotBeNoted() throws {
     try add("app/key")
+    let files = FailingFiles(Disk.system)
+    vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
+    try vault.unlock(
+      with: vault.locks(uid: alice.uid).map { try keys.open($0.lock, for: .index) }, uid: alice.uid)
+    service = Service(vault: vault, uptime: { self.now })
     let request = read("app/key")
     let challenge = try challenge(request)
-    let folder = try note("app/key").deletingLastPathComponent()
-    Disk.setMode(folder, 0o500)
-    defer { Disk.setMode(folder, 0o700) }
+    files.closed = "notes"
     guard case .warning(let text, .values(["value-one"])) = try send(.proof(proof(challenge, request)))
     else { return XCTFail("No warning") }
     XCTAssertTrue(text.contains("app/key"), text)

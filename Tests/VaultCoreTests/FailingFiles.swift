@@ -13,6 +13,8 @@ final class FailingFiles: Files, @unchecked Sendable {
   private(set) var flushed: [String] = []
   /// Files that exist but cannot be read now.
   var unreadable: Set<String> = []
+  /// Nothing can be written to a folder with this name.
+  var closed: String?
   /// Everything written to a folder with this name is changed on the way.
   var spoiled: String?
 
@@ -49,6 +51,7 @@ final class FailingFiles: Files, @unchecked Sendable {
     _ data: Data, to file: URL, replacing: Bool, reached: (SaveStep) throws -> Void
   ) throws {
     try change()
+    if file.deletingLastPathComponent().lastPathComponent == closed { throw Full() }
     try files.write(spoil(data, file), to: file, replacing: replacing, reached: reached)
   }
   func place(_ data: Data, to file: URL) throws {
