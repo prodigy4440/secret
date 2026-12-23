@@ -1,32 +1,40 @@
-## Secret 0.6.0 for macOS 13 and later
+## Secret 0.7.0 for macOS 13 and later
 
-This release adds an optional service that keeps credentials away from other programs running as you. It has its own macOS account and checks every Touch ID approval itself. It needs Touch ID, System Integrity Protection and an administrator password, but no Apple Developer ID. Without it, your credentials stay in the login Keychain as before.
+This release adds logins and authenticator codes. A login keeps a username, password and code under one name. Both need the isolated service from 0.6.0.
 
 **New**
 
-- `secret service install` sets up the service, and `secret move NAME... --to service` moves credentials into it. Each copy is checked before the original is deleted.
-- Agents can use isolated credentials through MCP. For broker-only entries, the value never enters a program running as you.
-- `secret access revoke` accepts `--all`, `--agent` and `--workspace`. It closes open agent prompts for isolated credentials and works even if a grant is damaged.
-- `secret backup` and `secret restore` cover both places. If any part cannot be read, nothing is saved.
-- `secret service update` puts the old version back if the new one does not start or cannot read your credentials.
+- `secret login add NAME` saves a username, password and optional code together. `secret login NAME --password` and `--otp` copy one part, each after its own Touch ID approval.
+- `secret otp add NAME` saves an authenticator setup key, and `secret otp NAME` shows the current code. The setup key stays encrypted in the service and is never shown again.
+- `secret access allow AGENT NAME --otp` lets one agent in one project directory ask for a code with the new `secret_otp` tool. You approve every code, and the prompt says which agent will see it.
+- Backups include usernames and setup keys.
+- `--keychain` and `move --to keychain` are clearer names for `--login` and `--to login`. The old names still work.
 
-**Before you upgrade**
+**Before you use it**
 
-- Once the service is installed, new entries go into it. Add `--login` to keep one in the login Keychain.
-- Make a backup after moving credentials. The service's keys cannot be copied, so only a backup can bring those credentials back if the Mac is lost.
-- Moving a credential ends agent access to it. Allow it again afterwards.
-- Versions before 0.6.0 cannot open a backup that contains isolated credentials.
-- `secret` is now protected against inserted libraries, so macOS removes `DYLD_*` variables before `secret run` can pass them on. The README shows how to set one.
-- Restart open agent sessions after updating.
+- **An agent sees the code you approve**, so it also reaches the agent's provider. Approve only a sign-in you asked for.
+- A backup now holds your passwords and setup keys together. Use a long passphrase that you use nowhere else.
+- Keep each site's recovery codes somewhere other than this Mac.
+
+**Updating**
+
+Run `./install.sh`, then `./secret service update` inside the extracted folder. Your credentials and agent access stay as they are. Restart open agent sessions afterwards.
+
+**Stay on 0.7.0 or later once you have logins or codes.** 0.6.0 does not know about them:
+
+- Never run `secret move NAME --to login` on a code in 0.6.0. It would put the setup key in the login Keychain.
+- 0.6.0 refuses to back up while codes exist. It leaves usernames out of backups, and removes a username when you change its password.
+- 0.6.0 cannot open a backup that contains usernames or codes.
+- Before going back, run `secret access revoke --all`. Otherwise agent access to a code can return with a later code of the same name.
 
 **Limits**
 
-- A program running as you can still start `secret` and wait for you to approve, so read each prompt. It can also read a value that you release with `get`, `copy` or `run`.
-- The service does not protect against someone with your administrator password.
-- Credentials left in the login Keychain have the same protection as before.
+- Another program can start `secret` and wait for you to approve, so refuse a prompt you did not expect.
+- A code is not tied to a site, so a false site can still ask for it.
+- Passwords and codes on one Mac are convenient, but someone who can pass Touch ID there can get both. Use a separate device or a passkey for your most important accounts.
 
-See "Isolated credentials" in the README for setup, updates, moving to a new Mac and building your own version.
+See "Logins", "Authenticator codes" and "Sign-in codes for agents" in the README.
 
-Download the universal archive and its adjacent .sha256 file. Run `shasum -a 256 -c secret-0.6.0-macos-universal.tar.gz.sha256`, extract and run `./install.sh`. The archive contains Apple Silicon and Intel code with an ad hoc signature. It has no Developer ID signature or Apple notarization. Build from reviewed source if macOS blocks execution.
+Download the universal archive and its adjacent .sha256 file. Run `shasum -a 256 -c secret-0.7.0-macos-universal.tar.gz.sha256`, extract and run `./install.sh`. The archive contains Apple Silicon and Intel code with an ad hoc signature. It has no Developer ID signature or Apple notarization. Build from reviewed source if macOS blocks execution.
 
 Run `./verify-protection.sh` inside the extracted folder to exercise the CLI policy on a disposable login Keychain entry. This check is interactive and requires enrolled Touch ID. If the service is already installed, run `./secret service update` first. Keep independent recovery access.

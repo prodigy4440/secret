@@ -89,6 +89,7 @@ Some things need a real Mac with Touch ID. These scripts are optional, and each 
 | `Integration/platform.sh --live` | The macOS behaviour that the service relies on |
 | `Integration/attack.sh --live` | Attacks your installed service, which must hold |
 | `Integration/service-live.sh`, `move-live.sh`, `agents-live.sh`, `backup-live.sh` | Install the service, test it and remove it. They refuse to run if you already use it |
+| `Integration/login-live.sh` | Updates the service you use to the build in `dist`, then tests it with one made-up login. Make a backup first |
 
 Scripts with administrator steps ask for your password, so read them first. `backup-live.sh` makes a temporary encrypted backup that includes your own credentials. `Integration/service.sh` runs only in CI.
 

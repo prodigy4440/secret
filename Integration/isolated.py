@@ -457,7 +457,7 @@ def partial_backups_are_refused():
     refused("changed during", twice, FIXTURE_ROTATES="app/log")
     refused("damaged", twice, FIXTURE_WRONG_KEY="1")
 
-    def add():
+    def add(_):
         run("generate", "app/later")
         return ""
     refused("changed during", twice + [("Service prompt: Export", add)], FIXTURE_PROMPT_SECONDS="2")
@@ -888,7 +888,7 @@ def backing_up_logins():
     raw = file.read_bytes()
     assert not any(text in raw for text in (b"pass-w", b"GEZDGNBV", b"me@example"))
     # A change while the user is looking at the prompt.
-    def rename_user():
+    def rename_user(_):
         run("login", "edit", "site", "--username", "other")
         run("login", "edit", "site", "--username", "me@example.com")
         return ""

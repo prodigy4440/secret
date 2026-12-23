@@ -10,7 +10,9 @@ struct Store {
   let native: Bool
   let audit = Audit()
   init(native: Bool = false) { self.native = native }
-  func agent(_ pid: pid_t) throws -> Client { .codex }
+  func agent(_ pid: pid_t) throws -> Client {
+    Self.setting["FIXTURE_AGENT"].flatMap { Client(rawValue: $0) } ?? .codex
+  }
   func checkEndpoint(_ url: URL, name: String) async throws {
     guard name == "fixture/broker", url.absoluteString == "https://example.invalid" else {
       throw Denied("Bad target")
