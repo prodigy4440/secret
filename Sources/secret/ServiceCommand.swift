@@ -186,8 +186,10 @@ enum ServiceCommand {
 
   /// After a return from v0.7.0, or if the vault's own version is damaged.
   private static func showLeftBehind() {
-    guard Platform.sealing,
-      case .names(let names)? = try? ServiceClient.installed().send(.request(.leftBehind)), !names.isEmpty
+    guard Platform.sealing, let client = try? ServiceClient.installed() else { return }
+    // Not worth a question.
+    client.asks = false
+    guard case .names(let names)? = try? client.send(.request(.leftBehind)), !names.isEmpty
     else { return }
     print("Another version of these credentials was left behind, for example by v0.7.0:")
     for name in names { print("  " + name) }

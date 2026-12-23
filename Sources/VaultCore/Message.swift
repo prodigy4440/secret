@@ -159,6 +159,8 @@ package enum ClientMessage: Codable, Equatable {
   case status
   /// The answer to `locked`: what the chip made from each lock.
   case open(keys: [Data])
+  /// Whether the user can be asked for the passphrase now, and that they closed the window.
+  case askingForPassphrase, notTyped
   /// The answer to `locked` without a chip: the passphrase, as UTF-8.
   case unlock(Data)
   /// Only from an administrator, for what this user has proposed.

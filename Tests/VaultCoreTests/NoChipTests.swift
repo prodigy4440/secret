@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
 import Foundation
 import XCTest
 
@@ -191,6 +196,110 @@ final class NoChipTests: XCTestCase {
     XCTAssertEqual(try send(.unlock(bytes(new))), .done)
   }
 
+  func testLockingWinsOverAnUnlock() throws {
+    try setUpVault()
+    let events: [() -> Void] = [
+      { [self] in XCTAssertEqual(try? send(.request(.lock), from: Peer(uid: 501, connection: UUID())), .done)
+      },
+      { [self] in computer.slept += 60 },
+      { [self] in computer.present = [] },
+    ]
+    for event in events {
+      try restart()
+      service.checking = event
+      XCTAssertTrue(isFailure(try send(.unlock(bytes(right))), "locked again"))
+      service.checking = {}
+      computer.present = [501]
+      XCTAssertNil(try vault.sealed(501)?.software)
+      XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    }
+  }
+
+  func testItIsWatchedAgainAfterTheLastOpenCredential() throws {
+    try setUpVault()
+    XCTAssertEqual(try approve(.limit(name: "app/key", to: Limits(mode: .open))), .done)
+    XCTAssertFalse(service.checkPresence())
+    var isWatched = false
+    service.watch = { isWatched = true }
+    XCTAssertEqual(try send(.request(.limit(name: "app/key", to: Limits(mode: .ask)))), .done)
+    XCTAssertTrue(isWatched)
+    XCTAssertTrue(service.checkPresence())
+    computer.present = []
+    _ = service.checkPresence()
+    computer.present = [501]
+    XCTAssertTrue(try isLocked())
+  }
+
+  func testDamageIsNotAWrongPassphrase() throws {
+    try setUpVault()
+    let good = try Disk.read(file("lock"))
+    var flipped = good
+    flipped[good.count - 50] ^= 1
+    let text = try XCTUnwrap(good.range(of: Data(#""number":"1""#.utf8)))
+    var higher = good
+    higher.replaceSubrange(text, with: Data(#""number":"9""#.utf8))
+    let other = try PassphraseLock(
+      P256.KeyAgreement.PrivateKey(), passphrase: Passphrase.bytes(right), cost: .minimum, number: 9)
+    for name in ["lock", "lock.copy"] {
+      for bad in [flipped, higher, other.file, Data(), good.dropLast()] {
+        try put(bad, name)
+        try restart()
+        XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+        XCTAssertEqual(try approve(read), .values(["value-one"]))
+        XCTAssertEqual(try Disk.read(file(name)), good, "repaired")
+      }
+    }
+    XCTAssertEqual(try vault.wrongTries(uid: 501), 0)
+  }
+
+  /// The older passphrase is better than none, but only then.
+  func testTheOlderOneOpensOnlyIfTheNewestIsDamaged() throws {
+    try setUpVault()
+    let before = try Disk.read(file("lock"))
+    XCTAssertEqual(try change(.passphrase(bytes("another made-up one"))), .done)
+    try put(before, "lock.copy")
+    try put(Data("damaged".utf8), "lock")
+    try restart()
+    XCTAssertEqual(try send(.unlock(bytes("another made-up one"))), .wrongPassphrase)
+    XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+  }
+
+  func testNothingEarlierIsHidden() throws {
+    let user = root.appendingPathComponent("users/501")
+    for name in ["entries/one.json", "vault.old/key", "vault.old-2/key", "damaged/one", "vault.new/key"] {
+      try Disk.remove(root)
+      try restart()
+      let file = user.appendingPathComponent(name)
+      for folder in [user.deletingLastPathComponent(), user, file.deletingLastPathComponent()] {
+        try Disk.system.makeFolder(folder)
+      }
+      try Disk.system.write(Data("earlier".utf8), to: file, replacing: false) { _ in }
+      XCTAssertTrue(isFailure(try change(.create(bytes(right))), "earlier vault"), name)
+      XCTAssertEqual(try Disk.read(file), Data("earlier".utf8), name)
+    }
+  }
+
+  func testNoWindowWhileItCannotHelp() throws {
+    try setUpVault()
+    XCTAssertEqual(try send(.askingForPassphrase), .done)
+    for _ in 0..<3 { XCTAssertEqual(try send(.notTyped), .done) }
+    XCTAssertTrue(isFailure(try send(.askingForPassphrase), "Too many refused"))
+    now += 60
+    XCTAssertEqual(try send(.askingForPassphrase), .done)
+    XCTAssertEqual(try send(.request(.lock)), .done)
+    for _ in 0..<3 { _ = try send(.unlock(bytes("a wrong passphrase"))) }
+    XCTAssertTrue(isFailure(try send(.askingForPassphrase), "Try again in 1 minute"))
+  }
+
+  func testWrongOnesAreInTheHistory() throws {
+    try setUpVault()
+    try restart()
+    XCTAssertEqual(try send(.unlock(bytes("a wrong passphrase"))), .wrongPassphrase)
+    XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    let text = String(decoding: try vault.history(uid: 501), as: UTF8.self)
+    XCTAssertEqual(text.components(separatedBy: "passphrase service wrong").count, 2)
+  }
+
   func testAnotherPassphrase() throws {
     try setUpVault()
     let before = try Disk.read(file("lock"))
@@ -222,10 +331,12 @@ final class NoChipTests: XCTestCase {
         return XCTFail("Not proposed")
       }
       files.left = left
-      isFinished = try send(.confirm(uid: 501, code: code), from: admin) == .done && files.left != 0
+      let reply = try send(.confirm(uid: 501, code: code), from: admin)
+      isFinished = reply == .done && files.left != 0
       files.left = nil
       try restart(files)
-      if try send(.unlock(bytes(new))) == .done { current = new }
+      // The answer always says which one works.
+      if !isFailure(reply) { current = new }
       XCTAssertEqual(try send(.unlock(bytes(current))), .done, "\(left)")
       XCTAssertEqual(try approve(read, current), .values(["value-one"]), "\(left)")
     }
@@ -284,9 +395,18 @@ final class NoChipTests: XCTestCase {
     XCTAssertNil(sealed.software)
   }
 
-  func testMovingAndBackupsWork() throws {
+  func testMovingWorks() throws {
     try setUpVault()
     XCTAssertEqual(
       try approve(.read(names: ["app/key"], purpose: .move)), .values(["value-one"]))
+  }
+
+  func testBackupsWork() throws {
+    try setUpVault()
+    XCTAssertTrue(isFailure(try send(.request(.exportValue(name: "app/key", key: Data())))))
+    let export = ServiceRequest.export(login: 0, production: false, path: "/made-up")
+    XCTAssertFalse(isFailure(try approve(export)))
+    XCTAssertEqual(try send(.request(.exportValue(name: "app/key", key: Data()))), .values(["value-one"]))
+    XCTAssertTrue(isFailure(try send(.request(.exportValue(name: "app/key", key: Data())))), "only once")
   }
 }
