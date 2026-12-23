@@ -13,6 +13,7 @@ vault/
   lock, lock.copy   only without a security chip: the user's private key, locked with a passphrase
   settings
   tries                 only after a passphrase was set up
+  alerts                only after something asked for a decoy
   records/ID        a credential, a grant or a change with an unknown result
   notes/ID          the note of the credential with the same ID
   history/NUMBER    history, in parts numbered from 1 with no zeros in front
@@ -35,9 +36,9 @@ bytes before the newline.
 | Field | Meaning |
 |---|---|
 | `format` | `secret-vault` |
-| `id` | The ID in the file name. 32 zeros for `settings`, `tries` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
+| `id` | The ID in the file name. 32 zeros for `settings`, `tries`, `alerts` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
 | `minimum` | The lowest version of this format that a reader must know. Now 1 |
-| `type` | `key`, `lock`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `type` | `key`, `lock`, `settings`, `tries`, `alerts`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
 | `version` | The version of this format that wrote the file. Now 1 |
 
 Only `key`, `lock` and `tries` have more fields. All of them are strings, and they are described below.
@@ -118,8 +119,9 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 | `minutes` | New: 5 to 480. Only with `session`, and required there |
 | `programs` | New: 1 to 20 objects with `path` and `identity`. If it is missing, every program |
 
-`kind` must agree with `rule`: a rule that is empty or `touch` is a `password` or a `decoy`, `otp` is a
-`code`, and any other is a `broker`.
+`kind` must agree with `rule`: a rule that is empty or `touch` is a `password`, `otp` is a `code`, and any
+other is a `broker`. A `decoy` can have any rule but `otp`, because changing its rule must work as for any
+other credential.
 
 ### `note`
 
@@ -153,6 +155,19 @@ refuses less than 65,536 KiB or 3 passes, and more than 1,048,576 KiB or 16 pass
 This file has no box. `wrong` in its line is how many wrong passphrases were tried since the last right
 one, because without a chip it is needed while the vault is locked. It is counted before a passphrase is
 checked. If this file is damaged, the longest wait applies.
+
+### `alerts`
+
+Requests for decoys since the user last cleared the alerts. Saved before such a request is answered, and apart
+from the notes, so that deleting a decoy does not delete its alert.
+
+| Field | Meaning |
+|---|---|
+| `alerts` | One object for each decoy: its ID as `credential`, its `name` at the last request, and `uses` as in a note |
+| `lost` | `true` if an earlier file was damaged. Left out otherwise |
+
+A damaged file is replaced at the next request, with `lost`. One with unknown fields needs a newer version. It is
+never replaced, and until then no decoy is released.
 
 ### `grant`
 

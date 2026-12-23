@@ -78,6 +78,7 @@ package final class SealedVault {
   private var settingsFile: URL { folder.appendingPathComponent("settings") }
   private var lockFiles: [URL] { ["lock", "lock.copy"].map { folder.appendingPathComponent($0) } }
   private var triesFile: URL { folder.appendingPathComponent("tries") }
+  private var alertsFile: URL { folder.appendingPathComponent("alerts") }
 
   // MARK: Key
 
@@ -337,6 +338,23 @@ package final class SealedVault {
       to: settingsFile, replacing: true)
   }
 
+  // MARK: Alerts about decoys
+
+  /// The user has to know if they are damaged, but that must not keep new ones from being saved.
+  func alerts() throws -> Alerts {
+    let key = try opened()
+    guard files.exists(alertsFile) else { return Alerts() }
+    do {
+      return try Alerts.decode(Record.open(read(alertsFile), .alerts, id: Self.settingsID, key: key))
+    } catch is Damaged { return Alerts(lost: true) }
+  }
+
+  func save(_ alerts: Alerts) throws {
+    try write(
+      Record.seal(Record.encode(alerts), .alerts, id: Self.settingsID, key: opened()), to: alertsFile,
+      replacing: true)
+  }
+
   // MARK: Credentials
 
   /// Every credential, and those that cannot be used. A name that two records have belongs to
@@ -368,7 +386,7 @@ package final class SealedVault {
           if kind == .unresolved { _ = try attempt(id, data, key) }
           others[id] = (state, kind)
           continue
-        case .key, .lock, .settings, .tries, .note, .history, .last: throw Damaged()
+        case .key, .lock, .settings, .tries, .alerts, .note, .history, .last: throw Damaged()
         }
         let found = try load(id, data: data, key: key)
         let item = Item(id: id, details: found.details, limits: found.limits, note: found.note)

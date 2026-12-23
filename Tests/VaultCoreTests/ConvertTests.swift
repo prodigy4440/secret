@@ -751,7 +751,8 @@ final class ConvertTests: XCTestCase {
     // Its older copy is the only good one.
     assertFailed(try send(.request(.downgradePlan)), "version of b.")
     XCTAssertEqual(try send(.request(.forgetOld)), .done)
-    XCTAssertEqual(try plan().left, ["b", Vault.id("c"), "trap"].sorted())
+    // The decoy needs an approval to be named, so it is not here.
+    XCTAssertEqual(try plan().left, ["b", Vault.id("c")].sorted())
     XCTAssertEqual(try confirm(.downgrade), .done)
     XCTAssertEqual(try startOld().all(uid: alice.uid).entries.map(\.name), ["a"])
   }

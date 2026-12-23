@@ -358,6 +358,8 @@ package final class Service: @unchecked Sendable {
       return .now(.done)
     case .request(let request):
       _ = try vault.keys(uid: peer.uid)
+      // First of all, so that no answer comes before it.
+      try saveAlert(about: request, from: peer)
       try vault.checkReady(for: request, uid: peer.uid)
       if let reply = try answer(request, from: peer) { return .now(reply) }
       return .now(try ask(request, from: peer))
@@ -553,6 +555,9 @@ package final class Service: @unchecked Sendable {
       let ways = try vault.ways(uid: peer.uid)
       return .ways(touchID: ways.touchID, passphrase: ways.passphrase)
     case .notices: return .notices(try vault.notices(uid: peer.uid))
+    case .alerts:
+      let alerts = try vault.alerts(uid: peer.uid)
+      return .alerts(alerts.notices, lost: alerts.lost)
     case .setDefault(let limits):
       try vault.checkModern(uid: peer.uid)
       try check(limits)
@@ -608,6 +613,18 @@ package final class Service: @unchecked Sendable {
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
+    case .addDecoy(let name):
+      _ = try allowed(request, uid: peer.uid) {
+        try vault.checkModern(uid: peer.uid)
+        try checkSpace(for: name, uid: peer.uid)
+      }
+      return try logged(request, uid: peer.uid) {
+        try add(
+          name, value: Decoy.value(for: name), description: "", rule: "touch", username: nil, limits: nil,
+          kind: .decoy, uid: peer.uid)
+        added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
+        return .done
+      }
     case .reopen(let name):
       let known = exported(peer)?[name] == nil ? added[peer] : exported(peer)
       let entry = try unchanged(name, in: known, uid: peer.uid)
@@ -641,6 +658,19 @@ package final class Service: @unchecked Sendable {
     }
   }
 
+  /// Belongs to something that this connection has just done, so it is not another request.
+  func continues(_ request: ServiceRequest, from peer: Peer) -> Bool {
+    let known: [String: Data]?
+    switch request {
+    case .limit, .verify: known = added[peer]
+    case .reopen(let name): known = exported(peer)?[name] == nil ? added[peer] : exported(peer)
+    case .exportValue: known = exported(peer)
+    case .finishMove: known = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
+    default: return false
+    }
+    return request.names.allSatisfy { (try? unchanged($0, in: known, uid: peer.uid)) != nil }
+  }
+
   private func exported(_ peer: Peer) -> [String: Data]? {
     exporting[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
   }
@@ -648,7 +678,7 @@ package final class Service: @unchecked Sendable {
   /// Checked before anything is stored, shown or logged.
   private func checkNames(_ request: ServiceRequest) throws {
     switch request {
-    case .check, .use, .setDefault, .clearNotices: return
+    case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts: return
     case .export(let login, _, let path):
       guard (0...1_000_000).contains(login), path.hasPrefix("/"), !hasHiddenText(path) else {
         throw Failure("Unsupported backup request")
@@ -714,7 +744,7 @@ package final class Service: @unchecked Sendable {
 
   private func add(
     _ name: String, value: String, description: String, rule: String, username: String?,
-    limits: Limits?, uid: UserID
+    limits: Limits?, kind: Kind? = nil, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
     var details = StoredEntry.Details(
@@ -722,7 +752,7 @@ package final class Service: @unchecked Sendable {
       username: username.flatMap { $0.isEmpty ? nil : $0 }, created: now, modified: now, revision: UUID())
     // v0.7.0 and its files have no kinds.
     if try vault.isSealed(uid: uid) {
-      details.kind = Kind(rule: rule)
+      details.kind = kind ?? Kind(rule: rule)
       let normal = try vault.defaultLimits(uid: uid)
       details.limits =
         production(name) || details.kind == .code ? .strictest : limits?.stricter(normal) ?? normal
@@ -856,7 +886,8 @@ package final class Service: @unchecked Sendable {
     var opening =
       canOpen ? entries.filter { $0.limits.mode == .session && !inSession.contains($0.details.name) } : []
     let limits = try self.limits(request, entries: entries, uid: peer.uid)
-    let notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
+    var notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
+    if request == .clearAlerts { notices = try vault.alerts(uid: peer.uid).notices }
     // Only where the limits matter, because other prompts can already be as long as allowed.
     var problem: DamagedEntry?
     if case .deleteDamaged(let id) = request { problem = try vault.problem(id: id, uid: peer.uid) }
@@ -878,6 +909,8 @@ package final class Service: @unchecked Sendable {
     guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
+    // Not part of the limit, or a decoy with a long name would be refused where others are not.
+    text = try mentionDecoys(text, about: request, from: peer)
     let keys = try vault.keys(uid: peer.uid)
     var takesPassphrase = try vault.checker(uid: peer.uid) != nil
     if !isFree, !leased {
@@ -1032,9 +1065,14 @@ package final class Service: @unchecked Sendable {
     case .clearNotices:
       try vault.checkModern(uid: uid)
       guard try !vault.notices(uid: uid).isEmpty else { throw Failure("No notices to clear") }
+    case .decoys: try vault.checkModern(uid: uid)
+    case .clearAlerts:
+      try vault.checkModern(uid: uid)
+      let alerts = try vault.alerts(uid: uid)
+      guard !alerts.notices.isEmpty || alerts.lost else { throw Failure("No alerts to clear") }
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
       .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
-      .notices, .lock:
+      .notices, .addDecoy, .alerts, .lock:
       throw Failure("Unexpected approval")
     }
   }
@@ -1324,11 +1362,13 @@ package final class Service: @unchecked Sendable {
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade,
-      .defaultLimits, .ways, .expire, .notices, .lock:
+      .defaultLimits, .ways, .expire, .notices, .addDecoy, .alerts, .lock:
       throw Failure("Unexpected approval")
     case .limit(_, let limits): try save(values[0], limits: limits)
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
     case .clearNotices: try vault.clear(waiting.notices, uid: uid)
+    case .decoys: return .names(try vault.decoys(uid: uid).map(\.name))
+    case .clearAlerts: try vault.clearAlerts(waiting.notices, uid: uid)
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Failure.differ(name) }
@@ -1384,6 +1424,9 @@ package final class Service: @unchecked Sendable {
             + "Run secret login delete \(from) --yes")
       }
       for warning in warnings { try? vault.forget(warning, uid: uid) }
+      for (entry, name) in zip(waiting.entries, new) {
+        try? vault.carryAlert(from: entry.id, to: name, uid: uid)
+      }
     case .rename(let name, let to):
       // Save the new name before removing the old one. A crash can leave both, never neither.
       let warnings = try vault.carryUnresolved(from: name, to: to, uid: uid)
@@ -1558,7 +1601,7 @@ extension ServiceRequest {
     switch self {
     case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld,
       .downgradePlan, .leftBehind, .cancelDowngrade, .setDefault, .defaultLimits, .ways, .notices,
-      .clearNotices,
+      .clearNotices, .decoys, .alerts, .clearAlerts,
       .lock:
       return []
     case .allow(let rule): return [rule.name]
@@ -1572,7 +1615,7 @@ extension ServiceRequest {
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _),
-      .limit(let name, _), .expire(let name, _):
+      .limit(let name, _), .expire(let name, _), .addDecoy(let name):
       return [name]
     }
   }
@@ -1600,7 +1643,7 @@ extension ServiceRequest {
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
       .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .ways, .expire, .notices,
-      .clearNotices, .lock:
+      .clearNotices, .addDecoy, .decoys, .alerts, .clearAlerts, .lock:
       return nil
     }
   }
@@ -1616,14 +1659,14 @@ extension ServiceRequest {
     switch self {
     // A move out deletes the original only with `finishMove`.
     case .list, .history, .grants, .check, .compare, .export, .exportValue, .read, .code, .broker,
-      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .ways, .notices, .lock:
+      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .ways, .notices, .decoys, .alerts, .lock:
       return false
     case .use(let use):
       if case .act = use.how { return true }
       return false
     case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
       .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld,
-      .cancelDowngrade, .limit, .setDefault, .expire, .clearNotices:
+      .cancelDowngrade, .limit, .setDefault, .expire, .clearNotices, .addDecoy, .clearAlerts:
       return true
     }
   }
@@ -1700,7 +1743,10 @@ extension ServiceRequest {
     case .expire: return "expires"
     case .notices: return "notices"
     case .lock: return "lock"
-    case .clearNotices: return "clear-notices"
+    // These lines must not say who has decoys.
+    case .addDecoy: return "add"
+    case .decoys, .alerts: return "list"
+    case .clearNotices, .clearAlerts: return "clear-notices"
     case .broker: return "broker"
     case .use(let use):
       let label = "mcp/\(use.agent.rawValue)/\(use.workspace.label)"
@@ -1750,8 +1796,12 @@ extension ServiceRequest {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits,
       .ways,
-      .expire, .notices, .lock:
+      .expire, .notices, .addDecoy, .alerts, .lock:
       return action()
+    case .decoys: return "show which credentials are decoys"
+    case .clearAlerts:
+      let count = notices.reduce(0) { $0 + $1.count }
+      return "clear the alerts about \(count) request\(count == 1 ? "" : "s") for decoys"
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }
       let codes = entries.filter { EntryKind(rule: $0.rule) == .code }.count

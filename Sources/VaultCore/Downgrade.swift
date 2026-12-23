@@ -207,15 +207,15 @@ extension Vault {
     guard !all.problems.contains(where: { $0.isTemporary }) else {
       throw Failure("Some credentials cannot be read now. Try again")
     }
-    // v0.7.0 would show a decoy as a real credential.
+    // v0.7.0 would show a decoy as a real credential. Decoys are not named here, because that needs an
+    // approval.
     let useful = all.items.filter { $0.details.kind != .decoy }
-    let decoys = all.items.filter { $0.details.kind == .decoy }.map(\.details.name)
     let damaged =
       all.problems.map { $0.name ?? $0.id }
       + (try vault.oldDamagedEntries().map {
         $0.reason == .setAside ? $0.name ?? $0.id : $0.id
       })
-    return (try useful.map { try vault.credential(id: $0.id).stored }, (decoys + damaged).sorted())
+    return (try useful.map { try vault.credential(id: $0.id).stored }, damaged.sorted())
   }
 
   func checkTouchID(_ uid: UserID) throws {

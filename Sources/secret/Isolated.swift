@@ -14,6 +14,9 @@ final class Places {
   private let seconds: TimeInterval
   /// Whether a command has used the service.
   private(set) var hasAsked = false
+  /// Whether a command has tried to connect, and whether the user was told about decoys.
+  private(set) var hasLooked = false
+  var hasMentioned = false
   private var saved: (entries: [IsolatedEntry], damaged: [DamagedEntry])?
 
   init(_ store: Store, seconds: TimeInterval = 30) {
@@ -22,6 +25,7 @@ final class Places {
   }
 
   private lazy var service: Connection = {
+    hasLooked = true
     guard !store.native else { return .none }
     do {
       guard let client = try Platform.connect(seconds: seconds) else { return .none }
@@ -69,7 +73,7 @@ final class Places {
     }
     hasAsked = true
     switch request {
-    case .list, .grants, .history, .notices, .defaultLimits, .ways: break
+    case .list, .grants, .history, .notices, .defaultLimits, .ways, .decoys, .clearAlerts: break
     default: saved = nil
     }
     // A website may take up to 30 seconds.
@@ -485,7 +489,9 @@ final class Places {
 
   // MARK: Commands
 
-  private static let commands: Set = [
+  /// Releases do not know decoys until v0.8.0 is complete.
+  private static let commands = known.union(Platform.sealing ? ["decoy"] : [])
+  private static let known: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
     "info", "lock", "login", "move", "notices", "otp", "pick", "protect", "rename", "restore", "rotate",
     "set",
@@ -502,7 +508,7 @@ final class Places {
     let showsLogin =
       args[0] == "login" && !["add", "delete", "edit", "rename"].contains(args.dropFirst().first)
     guard !Self.reading.contains(args[0]), !preview, !showsCode, !showsLogin,
-      args.prefix(2) != ["access", "list"]
+      args.prefix(2) != ["access", "list"], args[0] != "decoy" || args.dropFirst().first == "add"
     else { return }
     try ChangeLock.take()
     changing = true
@@ -541,7 +547,7 @@ final class Places {
       return (nil, false)
     }
     if case .none = service {
-      guard !["lock", "notices", "vault"].contains(command) else {
+      guard !["decoy", "lock", "notices", "vault"].contains(command) else {
         throw Failure("The service is not installed. Run secret service install")
       }
       return (args, login)
@@ -654,6 +660,9 @@ final class Places {
       return (true, args)
     case ("notices", _):
       try notices(Array(args.dropFirst()))
+      return (true, args)
+    case ("decoy", _):
+      try decoy(Array(args.dropFirst()))
       return (true, args)
     case ("rotate", 2):
       guard try isIsolated(name) else { break }

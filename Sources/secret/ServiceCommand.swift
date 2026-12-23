@@ -363,9 +363,16 @@ enum ServiceCommand {
         Until you go back or cancel, nothing in the vault can be changed.
         """)
       if !before.left.isEmpty {
-        print("\nThese cannot be included, because they are damaged, decoys or need a newer version:")
+        print("\nThese cannot be included, because they are damaged or need a newer version:")
         for name in before.left { print("  " + name) }
       }
+      // Always asked, or this would tell any program whether there are some.
+      print("\nDecoys cannot be included either. Approve this to see which credentials are decoys.")
+      let reply = try ServiceClient.installed().perform(.decoys) {
+        try EnclaveKeys.prove($0, request: $1, uid: getuid())
+      }
+      guard case .names(let decoys) = reply else { throw Failure("Unexpected answer from the service") }
+      print(decoys.isEmpty ? "You have no decoys." : decoys.map { "  " + $0 }.joined(separator: "\n"))
       try ask("yes", "Type yes to continue: ")
       try confirm(.downgrade, "Nothing was prepared")
     }

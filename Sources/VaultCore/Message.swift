@@ -81,6 +81,13 @@ package enum ServiceRequest: Codable, Equatable {
   /// Uses of open credentials.
   case notices
   case clearNotices
+  /// Saves a made-up credential, to notice programs that look for some.
+  case addDecoy(name: String)
+  /// The names of all decoys. Always needs an approval.
+  case decoys
+  /// Requests for decoys.
+  case alerts
+  case clearAlerts
   /// Ends every session and every approval that agents still have. Needs no approval.
   case lock
   /// Changes nothing. Setup uses it to prove that approvals work.
@@ -180,6 +187,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case limits(Limits)
   case ways(touchID: Bool, passphrase: Bool)
   case notices([Notice])
+  /// `lost` if earlier ones were damaged.
+  case alerts([Notice], lost: Bool)
   /// The request was carried out, but the user should know this.
   case warning(String, ServiceMessage)
   case values([String])
@@ -226,7 +235,7 @@ package struct IsolatedEntry: Codable, Equatable {
   package var kind: EntryKind { EntryKind(rule: rule) }
 }
 
-/// Uses of one open credential.
+/// Uses of one open credential, or requests for one decoy.
 package struct Notice: Codable, Equatable {
   package let name: String
   package let count: Int
