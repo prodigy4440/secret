@@ -5,6 +5,7 @@ A macOS command line tool that lets your programs and coding agents use password
 - **Run programs with credentials.** `secret run` passes a value to one command as an environment variable.
 - **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential. The only sign-in secret it can receive is a one-time code, if you allow that.
 - **Keep other programs out.** An optional background service encrypts credentials under its own macOS account and checks every Touch ID approval itself.
+- **Sign in.** A login keeps a username, password and authenticator code under one name. Each part needs its own Touch ID approval.
 - **Recover them.** One encrypted file backs up everything.
 
 It needs macOS 13 or later. It is free, open source and works without an Apple Developer account.
@@ -16,7 +17,7 @@ It needs macOS 13 or later. It is free, open source and works without an Apple D
 Download a release, check it and install it:
 
 ```sh
-version=0.6.0
+version=0.7.0
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
@@ -77,7 +78,20 @@ After that, new entries go to the service. Use `--keychain` with `add`, `set`, `
 
 ### Update
 
-The service accepts only the exact version you approved. Extract the new release, run `./secret service update` inside its folder, and check the version and code hash it shows. If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
+The service accepts only the exact version you approved. Extract the new release and run this inside its folder:
+
+```sh
+./install.sh               # Also updates the agent guide
+./secret service update    # Only with the service. Shows the version and code hash to approve
+```
+
+If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
+
+**Stay on v0.7.0 or later once you have [logins](#logins) or [codes](#authenticator-codes).** Going back works the same way with an older release, but v0.6.0 does not know about them:
+
+- Codes stay encrypted but cannot be used there. Never run `secret move NAME --to login` on one, because v0.6.0 would put the setup key in the login Keychain.
+- `secret backup` refuses while codes exist and leaves out usernames. Any change to a password there, including its name, description or protection, removes its username.
+- Before you go back, run `secret access revoke --all`. v0.6.0 cannot use agent access to a code, but does not remove it with the code either.
 
 ### Move to a new Mac
 
@@ -157,7 +171,18 @@ The setup key is never shown again. `secret rotate NAME` replaces it, and `renam
 
 ## Agent access through MCP
 
-The stdio MCP server exposes only six tools. `secret_list` returns the names explicitly granted to the calling signed client in the current directory. `secret_check` performs a configured fixed HTTPS GET and returns only a status. `secret_fetch` performs the same GET and returns only the response fields you approved. `secret_act` runs a change you defined, using only choices you listed. `secret_otp` returns a sign-in code if you [allowed that](#sign-in-codes-for-agents). `secret_lock` clears the server process's temporary approvals. None returns passwords, tokens or setup keys, or accepts a command, URL or bearer token from the caller.
+The stdio MCP server exposes only six tools:
+
+| Tool | Result |
+|---|---|
+| `secret_list` | The names you granted to the calling signed client in the current directory |
+| `secret_check` | Whether a fixed HTTPS GET succeeded |
+| `secret_fetch` | The response fields you approved from the same GET |
+| `secret_act` | The outcome of a [change you defined](#change-actions), using only choices you listed |
+| `secret_otp` | A [sign-in code](#sign-in-codes-for-agents), if you allowed it |
+| `secret_lock` | Clears the server process's temporary approvals |
+
+None returns passwords, tokens or setup keys, or accepts a command, URL or bearer token from the caller.
 
 Configure a grant from the intended project directory:
 
