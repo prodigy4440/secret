@@ -30,8 +30,41 @@ jobs:
       - name: Install, update and remove the isolated service on this disposable Mac
         run: Integration/service.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
         timeout-minutes: 8
+      - name: Check what the vault design relies on
+        run: |
+          Integration/older.sh
+          Integration/vault-platform.sh
+          cd Integration/portable
+          swift build -c release
+          .build/release/portable check sample.json
+        timeout-minutes: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-universal
           path: dist/
           if-no-files-found: error
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Swift 6.4 cannot use the newer Visual Studio on windows-2025.
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: Integration/portable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GitHub's Linux computers already have Swift.
+      - if: runner.os == 'Windows'
+        uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - run: swift --version
+      - run: swift build -c release
+      - run: .build/release/portable check sample.json

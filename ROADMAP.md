@@ -80,12 +80,40 @@ Design: `docs/superpowers/specs/2026-12-22-logins-and-codes-design.md`. Needs th
 
 Optional follow-up: decode a user-selected local QR image for services that provide no manual setup key. Process it locally and treat the image as a secret.
 
-## v0.8.0 — Safer execution and credential review
+## v0.8.0 — One vault for every credential
+
+Design: `docs/superpowers/specs/2026-12-23-vault-design.md`.
+
+- [ ] Confirm the new platform assumptions with permanent automated and live checks
+- [ ] Separate the shared vault, rules and backup code from the macOS parts, and test it on macOS, Linux and Windows
+- [ ] Keep credentials, agent access, history, last use and expiry dates in one encrypted, documented format, with room for SSH keys, certificates and website addresses
+- [ ] Encrypt names, descriptions, agent access and history, not only values
+- [ ] Let the user choose for each credential, and as a default, whether to approve every time, once per terminal session, or not at all
+- [ ] End sessions when the screen locks, the Mac sleeps or `secret lock` runs
+- [ ] Add a passphrase for Macs without Touch ID or without a security chip
+- [ ] Limit a credential to chosen programs, report uses of open credentials, and add decoy credentials
+- [ ] Move credentials from the login Keychain and from v0.7.0 without losing one, and keep a way back
+- [ ] End agent access when any credential is deleted or renamed
+- [ ] Back up modes and expiry dates, and publish build attestations with each release
+
+## v0.8.1 — Safer execution and credential review
 
 - [ ] Add opt-in `secret run --clean-env` with a documented minimal base environment and only explicitly mapped credential variables
 - [ ] Test that clean execution omits unrequested inherited variables and passes requested mappings
-- [ ] Add a read-only review of expired grants, explicit credential expiry dates and last-used information
+- [ ] Add a read-only review of expired grants, explicit credential expiry dates and last-used information, using what the vault records
 - [ ] Use provider-set or user-set expiry information; do not impose arbitrary password age expiration
+
+## v0.8.2 — Linux
+
+- [ ] Design and check how the service recognises the approved program, holds its keys and asks the user, and state what it cannot stop
+- [ ] Add the service, installer, approvals and agent checks, with attack checks and a live check
+- [ ] Publish a Linux release
+
+## v0.8.3 — Windows
+
+- [ ] Design and check how the service recognises the approved program, holds its keys and asks the user, and state what it cannot stop
+- [ ] Add the service, installer, approvals and agent checks, with attack checks and a live check
+- [ ] Publish a Windows release
 
 ## v0.9.0 — File-backed credentials
 
@@ -108,10 +136,13 @@ Optional follow-up: decode a user-selected local QR image for services that prov
 ## v1.0.0 — Distribution
 
 - [x] Implement macOS CI and tagged release packaging for Apple Silicon and Intel
-- [ ] Verify hosted release runs and Intel execution, add build attestations once the repository is public. Developer ID signing and notarization are optional
+- [ ] Verify hosted release runs and Intel execution. Developer ID signing and notarization are optional
 - [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials
 - [x] Choose a license (MIT)
 - [ ] Document troubleshooting, recovery and security boundaries
+- [ ] Pass an outside security review
+- [ ] Decide whether to keep login Keychain storage
+- [ ] Consider Touch ID and a passphrase together for the most important credentials
 
 ## Current security boundary
 
