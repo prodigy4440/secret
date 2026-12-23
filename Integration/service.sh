@@ -434,7 +434,7 @@ sudo chmod 700 "$mine/vault"
 sudo chmod 600 "$mine/vault/key"
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
 if attack > "$work/output" 2>&1; then ok "every attack fails again"; else bad "every attack fails again"; fi
-check "delete" isolated delete attack/one --yes
+# attack/one stays, so that uninstalling has something to lose.
 sudo dscl . -delete /Users/$other
 sudo rm -rf /private/tmp/$other
 
