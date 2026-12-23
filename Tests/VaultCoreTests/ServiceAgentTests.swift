@@ -276,6 +276,24 @@ class ServiceAgentTests: ServiceTestCase {
     assertDenied(try approve(use(good, .fetch)))
   }
 
+  func testAUseByAnAgentCountsEvenIfItCannotBeNoted() throws {
+    try XCTSkipUnless(sealing, "Only the encrypted vault has a last use")
+    let rule = try grant(self.rule())
+    let files = FailingFiles(Disk.system)
+    vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
+    try vault.unlock(
+      with: vault.locks(uid: alice.uid).map { try keys.open($0.lock, for: .index) }, uid: alice.uid)
+    restart()
+    let request = use(rule)
+    let challenge = try challenge(request)
+    files.closed = "notes"
+    guard case .warning(let text, let reply) = try send(.proof(proof(challenge, request))) else {
+      return XCTFail("No warning")
+    }
+    XCTAssertTrue(text.contains("app/token"), text)
+    XCTAssertEqual(result(reply).audit, "success")
+  }
+
   func testSlowWebsiteDoesNotBlockTheService() throws {
     let good = try grant(rule())
     let started = expectation(description: "started")
