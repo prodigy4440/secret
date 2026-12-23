@@ -127,8 +127,10 @@ final class Window: NSObject, NSApplicationDelegate, NSWindowDelegate {
       if field.stringValue != known { return finish("changed") }
       if event.keyCode == 36 { return finish("typed") }
       accepted += 1
-      DispatchQueue.main.async { [self] in known = field.stringValue }
-      return event
+      // Handled here, so the text is known before anything else can change it.
+      window.sendEvent(event)
+      known = field.stringValue
+      return nil
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in
       _ = finish(field.stringValue == known ? "time" : "changed")
@@ -186,7 +188,7 @@ case "use-key" where args.count == 3: print(useKey(args[2]))
 case "watch" where args.count == 5:
   // Runs as a background job. Each line says what the service and the chip do at that moment.
   let log = URL(fileURLWithPath: args[4])
-  for _ in 0..<600 {
+  for _ in 0..<3600 {
     let line = ask(args[2]) { $0.state(reply: $1) } + " key=" + useKey(args[3]) + "\n"
     let old = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
     try (old + line).write(to: log, atomically: true, encoding: .utf8)

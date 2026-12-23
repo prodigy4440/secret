@@ -163,8 +163,8 @@ if [[ $chip ]]; then
   else bad "the chip works from a background job"; fi
 fi
 
-window() { # seconds: runs the window and the intruder, and leaves the results in files
-  "$probe" window "$1" > "$work/window" &
+intrusion() { # runs the window and the intruder, and leaves the results in files
+  "$probe" window 4 > "$work/window" &
   local pid=$!
   for _ in {1..40}; do grep -q ready "$work/window" && break; sleep 0.25; done
   sleep 1
@@ -176,11 +176,13 @@ window() { # seconds: runs the window and the intruder, and leaves the results i
 if [[ $live || ${CI:-} ]]; then
   echo "Checking a window against input from other programs"
   if [[ $live ]]; then
-    echo "A test window opens. Type abc in it and press Return."
-    window 60
-    if grep -q "accepted=3 right=yes" "$work/window"; then ok "typing on the keyboard is accepted"
-    else bad "typing on the keyboard is accepted"; fi
-  else window 4; fi
+    echo "A test window opens. Click in it, type abc and press Return."
+    "$probe" window 60 > "$work/window"
+    if grep -q "end=typed.*right=yes" "$work/window"; then ok "typing on the keyboard is accepted"
+    else bad "typing on the keyboard is accepted: $(tail -1 "$work/window")"; fi
+    echo "A second window opens for a few seconds. Do not type or click."
+  fi
+  intrusion
   if grep -q "end=changed" "$work/window"; then ok "text set by another program is noticed"
   elif grep -q "direct=set" "$work/intruder"; then bad "text set by another program is noticed"
   else ok "another program could not set the text"; fi
