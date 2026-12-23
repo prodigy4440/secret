@@ -784,6 +784,68 @@ final class DecoyTests: ServiceTestCase {
     XCTAssertEqual(try alerts().map(\.name), [""])
     XCTAssertEqual(try alerts().map(\.count), [1])
   }
+  /// Whatever ends a backup that the user approved, it is no alert, and its rest is refused.
+  func testABackupThatEndsEarlyIsNoAlert() throws {
+    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let names = (0..<44).map { "app/\($0)" }
+    for (index, name) in names.enumerated() {
+      XCTAssertEqual(try restore(name, "value", isDecoy: index % 2 == 0 ? true : nil), .done)
+    }
+    func value(_ name: String, from peer: Peer) throws -> ServiceMessage {
+      let reply = try send(.request(.reopen(name: name)), from: peer)
+      guard case .lock(let lock, _) = reply else { return reply }
+      return try send(.request(.exportValue(name: name, key: keys.open(lock))), from: peer)
+    }
+    // Never longer than 30 minutes, however slowly the values are read.
+    let slow = other()
+    XCTAssertEqual(try allow(backup, from: slow).reply, .done)
+    now += 250
+    // One after 250 seconds, and then one every 50 seconds.
+    for (index, name) in names[..<31].enumerated() {
+      XCTAssertEqual(try value(name, from: slow), index % 2 == 0 ? .decoy("value") : .values(["value"]))
+      now += 50
+    }
+    // The next one is real. The decoy after it is refused in the same words.
+    XCTAssertEqual(try alerts(), [])
+    let refused = try names[31...32].map { try value($0, from: slow) }
+    assertDenied(refused[0], "approval")
+    XCTAssertEqual(refused[0], refused[1])
+    XCTAssertEqual(try alerts().map(\.name), [names[32]])
+    try clear()
+
+    // `secret lock` ends one halfway, and one that still waits for the user.
+    let peer = other()
+    XCTAssertEqual(try allow(backup, from: peer).reply, .done)
+    XCTAssertEqual(try value(names[0], from: peer), .decoy("value"))
+    let waiting = other()
+    let asked = try challenge(backup, from: waiting)
+    XCTAssertEqual(try send(.request(.lock), from: other()), .done)
+    XCTAssertEqual(try alerts().map(\.count), [1], "Only the one that nobody approved")
+    let rest = try names[1...2].map { try value($0, from: peer) }
+    assertDenied(rest[0], "approval")
+    XCTAssertEqual(rest[0], rest[1])
+    let late = try send(.proof(proof(asked, backup)), from: waiting)
+    XCTAssertEqual(try alerts().contains { $0.name.isEmpty }, late != .done)
+  }
+
+  /// A caller chooses this text, and one visible character can have several parts.
+  func testNothingInAnAlertCanEndItsQuotes() throws {
+    try decoy("app/a", open)
+    for name in ["\"\u{301} x", "\"", "a\u{301}", "sh\u{301}", "/\u{301}x", "sh\n", "e\u{308}\""] {
+      _ = try send(.request(.read(names: ["app/a"], purpose: .run(program: name))), from: other())
+      let program = Program(path: "/bin/" + name, identity: "x")
+      for only in [false, true] {
+        _ = try send(
+          .request(.allowPrograms(name: "app/a", programs: [program], only: only)), from: other())
+      }
+      for alert in try alerts() {
+        XCTAssertNil(alert.program, name)
+        XCTAssertTrue(["run", "program", "programs"].contains(alert.use), alert.use)
+      }
+      try allow(.allowPrograms(name: "app/a", programs: nil, only: false))
+    }
+  }
+
   /// A program that asks, and does not wait for the user.
   private func asking(_ request: ServiceRequest) throws -> Peer {
     let peer = other()

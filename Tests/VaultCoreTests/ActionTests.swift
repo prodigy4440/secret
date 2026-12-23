@@ -24,6 +24,10 @@ final class ActionTests: XCTestCase {
       #"{"count":2,"environment":"staging","list":["web",{"price":19.99}],"service":"web"}"#)
   }
 
+  func testAQuotationMarkWithAnAccentCannotEndAValue() {
+    XCTAssertEqual(Action.Value.text("a\"\u{301}, b: \\\u{301}").shown, "\"a\\\"\u{301}, b: \\\\\u{301}\"")
+  }
+
   func testDefinition() throws {
     let action = try action()
     XCTAssertEqual(action.name, "restart-staging")

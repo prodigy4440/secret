@@ -135,7 +135,7 @@ final class ProgramCheckTests: XCTestCase {
 
   /// Dozens of commands share one identity there, so allowing one would allow all of them.
   func testApplesStandInsAreRefused() throws {
-    for name in ["/usr/bin/git", "/usr/bin/python3", "/usr/bin/java"] {
+    for name in ["/usr/bin/git", "/usr/bin/python3", "/usr/bin/java", "/usr/bin/jar"] {
       assertRefused(name, "starts another program")
     }
   }

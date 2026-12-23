@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1160,6 +1161,19 @@ def backups_keep_programs():
     run("edit", "a", "--program", "any")
     out = run(*restore, "--apply", steps=first)
     assert "Nothing to restore" in out and "Service prompt" not in out, out
+    # The command stays one command, also with a quotation mark that has an accent.
+    folder = work / "it'\u0301s; touch HACK #"
+    folder.mkdir()
+    shutil.copy("/bin/ls", folder / "tool")
+    run("set", "d", steps=[(HIDDEN, "value-d\n")])
+    run("edit", "d", "--program", str(folder / "tool"))
+    run("backup", str(work / "quote.backup"), steps=twice)
+    run("edit", "d", "--program", "any")
+    quoted = run("restore", str(work / "quote.backup"), steps=first)
+    command = next(line for line in quoted.splitlines() if "secret edit d " in line).split("run secret ", 1)[1]
+    assert shlex.split(command) == ["edit", "d", "--program", str(folder / "tool"), "--only"], command
+    run("delete", "d", "--yes")
+
     everything = "run secret edit a --program '/bin/sh' --program '/usr/bin/env' --only\n"
     assert everything in out, out
     assert 'Now: ask, only with "/bin/ls", no expiry date. ' in out, out

@@ -382,7 +382,10 @@ extension Places {
     }
     let here = new.map { find($0, in: old ?? []) }
     if let old, !here.contains(nil), old.allSatisfy({ find($0, in: new) != nil }) { return [] }
-    let paths = zip(new, here).map { ($1 ?? $0).path.replacingOccurrences(of: "'", with: #"'\''"#) }
+    // Without `.literal`, a quotation mark with an accent would be another character and end the text early.
+    let paths = zip(new, here).map {
+      ($1 ?? $0).path.replacingOccurrences(of: "'", with: #"'\''"#, options: .literal)
+    }
     return [paths.map { "--program '\($0)' " }.joined() + "--only"]
   }
 

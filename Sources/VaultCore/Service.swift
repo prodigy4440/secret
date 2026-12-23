@@ -85,6 +85,8 @@ package final class Service: @unchecked Sendable {
   private static let moveSeconds: TimeInterval = 120
   private static let exportSeconds: TimeInterval = 300
   private static let nextValueSeconds: TimeInterval = 60
+  /// However slowly the values are read.
+  private static let longestExportSeconds: TimeInterval = 1800
   private static let proposalSeconds: TimeInterval = 300
 
   let vault: Vault
@@ -168,7 +170,7 @@ package final class Service: @unchecked Sendable {
   /// Alerts about backups that the user has not approved yet.
   var backups: [Peer: (old: Uses?, new: Uses)] = [:]
   /// Entries that an approved backup may still open, as they were then.
-  private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
+  private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval, end: TimeInterval)] = [:]
   /// Changes that wait for an administrator, with the only code that confirms each one.
   private var proposals: [UserID: (change: Prepared, code: String, deadline: TimeInterval)] = [:]
   private enum Prepared {
@@ -375,6 +377,8 @@ package final class Service: @unchecked Sendable {
     case .request(.lock):
       // First of all, because a problem with the files must not stop it.
       endApprovals(uid: peer.uid)
+      // A screen that locks itself does not end a long backup, but the user can.
+      for other in exporting.keys where other.uid == peer.uid { exporting[other] = nil }
       defer { lockWithoutChip(peer.uid) }
       guard (try? vault.isSealed(uid: peer.uid)) != nil, vault.isEnrolled(uid: peer.uid) else {
         return .now(.done)
@@ -719,7 +723,7 @@ package final class Service: @unchecked Sendable {
         // moment after the last value.
         if var export = exporting[peer] {
           export.entries[name] = nil
-          export.deadline = max(export.deadline, uptime() + Self.nextValueSeconds)
+          export.deadline = max(export.deadline, min(export.end, uptime() + Self.nextValueSeconds))
           exporting[peer] = export
         }
         return entry.details.kind == .decoy ? .decoy(value) : .values([value])
@@ -1435,7 +1439,7 @@ package final class Service: @unchecked Sendable {
         let names = waiting.entries.map(\.details.name)
         exporting[peer] = (
           Dictionary(uniqueKeysWithValues: zip(names, waiting.fingerprints)),
-          uptime() + Self.exportSeconds
+          uptime() + Self.exportSeconds, uptime() + Self.longestExportSeconds
         )
       }
       try? record(waiting, "success", uid: peer.uid)
@@ -2045,7 +2049,7 @@ extension ServiceRequest {
 
   /// Counts bytes, because one visible character can hide thousands of combining marks.
   private static func short(_ text: String) -> String {
-    let text = text.replacingOccurrences(of: "\"", with: "'")
+    let text = text.replacingOccurrences(of: "\"", with: "'", options: .literal)
     var result = String.UnicodeScalarView()
     var size = 0
     for scalar in text.unicodeScalars {
