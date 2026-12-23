@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import VaultCore
+import VaultMac
 
 let usage = """
   secret mcp                            Run the local stdio server
@@ -50,11 +52,6 @@ let usage = """
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
   """
-
-func validate(_ name: String) throws {
-  guard name.wholeMatch(of: #/[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*/#) != nil
-  else { throw Failure("Expected a slash-separated name, e.g. github/token") }
-}
 
 func mappings(_ options: [String], config: () throws -> String) throws -> [String: String] {
   var result = [String: String]()

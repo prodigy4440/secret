@@ -1,4 +1,6 @@
 import AppKit
+import VaultCore
+import VaultMac
 
 private var stopWaiting: sig_atomic_t = 0
 

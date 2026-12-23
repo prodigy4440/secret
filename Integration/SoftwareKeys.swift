@@ -1,17 +1,18 @@
-// Replaces Sources/secret/Platform.swift in the CI build, which has no Touch ID.
+// Replaces Sources/VaultMac/Platform.swift in the CI build, which has no Touch ID.
 import CryptoKit
 import Foundation
 import Security
+import VaultCore
 
-enum Platform {
-  static let marker = "secret-fixture-software-keys"
-  static func check() throws {}
+package enum Platform {
+  package static let marker = "secret-fixture-software-keys"
+  package static func check() throws {}
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
 
   /// A pretend website, controlled by files that the test and the service can both reach.
-  static let web: Web = {
+  package static let web: Web = {
     let folder =
       setting["FIXTURE_SERVICE"].map {
         URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("web")
@@ -52,7 +53,7 @@ enum Platform {
   }()
 
   /// isolated.py runs the service inside this program. Otherwise uses the installed one.
-  static func connect(seconds: TimeInterval) throws -> ServiceClient? {
+  package static func connect(seconds: TimeInterval) throws -> ServiceClient? {
     guard let path = setting["FIXTURE_SERVICE"] else {
       return Installer.exists(Installer.record) ? try ServiceClient.installed(seconds: seconds) : nil
     }
@@ -73,25 +74,6 @@ enum Platform {
     hosts.append(new)
     return ServiceClient(
       connection: NSXPCConnection(listenerEndpoint: new.listener.endpoint), requirement: nil)
-  }
-
-  static func reached(_ step: Move.Step) throws {
-    if setting["FIXTURE_STOP_MOVE"] == step.rawValue { _exit(9) }
-    if setting["FIXTURE_PAUSE_MOVE"] == step.rawValue {
-      FileManager.default.createFile(atPath: "paused", contents: nil)
-      while access("paused", F_OK) == 0 { usleep(20_000) }
-    }
-    // Another program changes the login Keychain at the last moment.
-    if step == .verified, let name = setting["FIXTURE_CHANGE_MOVE"] {
-      try Store().update(name, [kSecValueData as String: Data("after".utf8)])
-    }
-    if step == .verified, let name = setting["FIXTURE_DESCRIBE_MOVE"] {
-      try Store().update(name, [kSecAttrComment as String: "after"])
-    }
-    // A program that ignores the lock changes the isolated entry before the approval.
-    if step == .starting, let name = setting["FIXTURE_PROTECT_MOVE"] {
-      _ = try Places(Store()).request(.protect(name: name, rule: "https://service.example/me"))
-    }
   }
 
   /// Shows what the user would see.
@@ -117,19 +99,19 @@ enum Platform {
   }
 }
 
-enum EnclaveKeys {
-  static func create() throws -> UserKeys {
+package enum EnclaveKeys {
+  package static func create() throws -> UserKeys {
     let signing = try createSigning()
     let unlocking = P256.KeyAgreement.PrivateKey()
     return UserKeys(
       signing: signing.key, signingHandle: signing.handle,
       unlocking: unlocking.publicKey.x963Representation, unlockingHandle: unlocking.rawRepresentation)
   }
-  static func createSigning() throws -> (key: Data, handle: Data) {
+  package static func createSigning() throws -> (key: Data, handle: Data) {
     let key = P256.Signing.PrivateKey()
     return (key.publicKey.x963Representation, key.rawRepresentation)
   }
-  static func prove(
+  package static func prove(
     _ challenge: Challenge, request: Data, uid: uid_t, seconds: TimeInterval = 60,
     cancellation: Cancellation? = nil
   ) throws -> Proof {
@@ -143,7 +125,7 @@ enum EnclaveKeys {
       id: challenge.id, signature: try signing.signature(for: statement).rawRepresentation,
       keys: try challenge.locks.map { try unlock($0, handle: challenge.unlockingHandle) })
   }
-  static func unlock(_ lock: Data, handle: Data) throws -> Data {
+  package static func unlock(_ lock: Data, handle: Data) throws -> Data {
     // As if this Mac could not open what it has just saved.
     if ProcessInfo.processInfo.environment["FIXTURE_WRONG_KEY"] != nil { return Data(count: 32) }
     let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: handle)

@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import VaultCore
+import VaultMac
 
 struct Approvals {
   private struct Lease {

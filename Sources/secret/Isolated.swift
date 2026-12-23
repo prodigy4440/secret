@@ -1,9 +1,6 @@
 import Foundation
-
-extension String {
-  /// `==` treats some different bytes, such as two forms of "é", as the same text.
-  func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
-}
+import VaultCore
+import VaultMac
 
 /// Finds where each credential lives: the login Keychain, or the isolated service if this Mac has
 /// one. Without the service, every command works as if this type did not exist.

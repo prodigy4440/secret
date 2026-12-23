@@ -1,8 +1,9 @@
 import CryptoKit
 import Foundation
+import VaultCore
 
 /// The service's own files. Each user has a separate folder, chosen only by verified user ID.
-struct Vault {
+package struct Vault {
   /// Points where a crash must not lose an entry. Tests stop at each one.
   enum Step: CaseIterable { case written, placed, deleting, deleted }
   var reached: (Step) throws -> Void = { _ in }
@@ -36,7 +37,7 @@ struct Vault {
   /// For tests.
   var filesRead: Int { cache.lock.withLock { cache.filesRead } }
 
-  init(root: URL, cleaning: Bool = true) throws {
+  package init(root: URL, cleaning: Bool = true) throws {
     self.root = root
     try Self.makeFolder(root)
     // An interrupted write leaves only an unused temporary file.
@@ -63,7 +64,7 @@ struct Vault {
     file(id: Self.id(name), uid: uid)
   }
 
-  static func id(_ name: String) -> String {
+  package static func id(_ name: String) -> String {
     SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
@@ -123,7 +124,7 @@ struct Vault {
   func contains(_ name: String, uid: uid_t) -> Bool { Self.exists(file(name, uid: uid)) }
 
   /// Without `replacing`, an existing entry is never touched.
-  func write(_ entry: StoredEntry, name: String, uid: uid_t, replacing: Bool) throws {
+  package func write(_ entry: StoredEntry, name: String, uid: uid_t, replacing: Bool) throws {
     try write(JSONEncoder().encode(entry), to: file(name, uid: uid), replacing: replacing)
   }
 
@@ -137,7 +138,7 @@ struct Vault {
   // MARK: Keys and history
 
   /// Refuses to replace the unlocking key while entries exist, because only that key opens them.
-  func enroll(_ keys: UserKeys, uid: uid_t) throws {
+  package func enroll(_ keys: UserKeys, uid: uid_t) throws {
     try Self.makeFolder(user(uid))
     try Self.makeFolder(entries(uid))
     guard try ids(uid: uid).isEmpty else {
@@ -185,7 +186,7 @@ struct Vault {
   }
 
   /// Names and outcomes only.
-  func record(_ action: String, _ names: [String], _ result: String, uid: uid_t) throws {
+  package func record(_ action: String, _ names: [String], _ result: String, uid: uid_t) throws {
     let date = ISO8601DateFormatter().string(from: Date())
     let lines = Data(names.map { "\(date) \(action) \($0) \(result)\n" }.joined().utf8)
     let log = user(uid).appendingPathComponent("history.log")
@@ -204,7 +205,7 @@ struct Vault {
     guard written == lines.count else { throw Failure("Cannot write the service history") }
   }
 
-  func history(uid: uid_t) throws -> Data {
+  package func history(uid: uid_t) throws -> Data {
     let log = user(uid).appendingPathComponent("history.log")
     return try [log.appendingPathExtension("old"), log].reduce(into: Data()) {
       if Self.exists($1) { $0 += try Self.read($1, limit: historyLimit) }
@@ -235,7 +236,7 @@ struct Vault {
     return (rules, damaged)
   }
 
-  func save(_ rule: AccessRule, uid: uid_t) throws {
+  package func save(_ rule: AccessRule, uid: uid_t) throws {
     try Self.makeFolder(grantFolder(uid))
     try write(
       GrantFormat.encode(rule),

@@ -1,35 +1,7 @@
 import Foundation
 import LocalAuthentication
 import Security
-
-func production(_ name: String) -> Bool {
-  name.lowercased().split(separator: "/").contains { ["prod", "production"].contains($0) }
-}
-
-/// What an entry's rule makes it.
-enum EntryKind: Equatable {
-  /// The value may be released, with or without Touch ID.
-  case password
-  /// The value only goes to the address in the rule. Includes rules this version does not know.
-  case brokerOnly
-  /// An authenticator setup key. Only the codes made from it are released, and only by the service.
-  case code
-
-  static let codeRule = "otp"
-
-  init(rule: String) {
-    switch rule {
-    case "", "touch": self = .password
-    case Self.codeRule: self = .code
-    default: self = .brokerOnly
-    }
-  }
-}
-
-struct Denied: Error, CustomStringConvertible {
-  let description: String
-  init(_ message: String) { description = message }
-}
+import VaultCore
 
 /// A cancelled request closes the prompt without approving it.
 func authenticate(
@@ -61,14 +33,14 @@ func authenticate(
   }
 }
 
-final class Audit {
+package final class Audit {
   private var pending: [(String, String)] = []
-  func begin(_ action: String, _ name: String, native: Bool) throws {
+  package func begin(_ action: String, _ name: String, native: Bool) throws {
     let label = (native ? "native/" : "") + action
     try Self.record(label, name, "attempt")
     pending.append((label, name))
   }
-  func finish(_ result: String) {
+  package func finish(_ result: String) {
     for (action, name) in pending {
       do { try Self.record(action, name, result) } catch {
         FileHandle.standardError.write(Data("Warning: audit outcome could not be recorded\n".utf8))
@@ -77,10 +49,10 @@ final class Audit {
     pending.removeAll()
   }
   #if FIXTURE
-    static let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    package static let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
       .appendingPathComponent("audit")
   #else
-    static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+    package static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       ".local/state/secret")
   #endif
   static let path = directory.appendingPathComponent("audit.log").path
@@ -91,7 +63,7 @@ final class Audit {
     else { throw Failure("Unsafe audit log") }
   }
 
-  static func history() throws -> Data {
+  package static func history() throws -> Data {
     let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     if fd < 0 && errno == ENOENT { return Data() }
     guard fd >= 0 else { throw Failure("Cannot read audit log") }
@@ -117,7 +89,7 @@ final class Audit {
 }
 
 extension Store {
-  func policy(_ name: String) throws -> String {
+  package func policy(_ name: String) throws -> String {
     guard let data = try attributes(name)[kSecAttrGeneric as String] as? Data, !data.isEmpty else {
       return ""
     }
@@ -125,7 +97,7 @@ extension Store {
     return value
   }
 
-  func authorize(
+  package func authorize(
     _ name: String, _ action: String, creating: Bool = false, force: Bool = false,
     detail: String = ""
   ) throws -> String {
@@ -148,7 +120,7 @@ extension Store {
 }
 
 extension Store {
-  func rotate(_ name: String, prompt: () throws -> String) throws {
+  package func rotate(_ name: String, prompt: () throws -> String) throws {
     let rule = try authorize(name, "rotate")
     let replacement = try prompt()
     if EntryKind(rule: rule) != .password {
@@ -159,14 +131,8 @@ extension Store {
   }
 }
 
-func checkRemovable(name: String, rule: String, native: Bool) throws {
-  guard !native, !production(name), rule == "touch" else {
-    throw Denied("Only explicit Touch ID protection on non-production login entries can be removed")
-  }
-}
-
 extension Store {
-  func unprotect(_ name: String) throws {
+  package func unprotect(_ name: String) throws {
     let rule = try authorize(
       name, "unprotect", force: true, detail: "Remove Touch ID protection from this credential")
     guard try policy(name) == rule else { throw Denied("Policy changed. Retry unprotect.") }

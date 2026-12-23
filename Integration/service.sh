@@ -44,42 +44,43 @@ echo "Building test versions"
 variant() { # name, file to change, sed expression
   mkdir -p "$work/$1.src"
   cp -R Sources Integration "$work/$1.src/"
-  sed -i '' "$3" "$work/$1.src/Sources/secret/$2"
+  sed -i '' "$3" "$work/$1.src/Sources/$2"
   if diff -rq Sources "$work/$1.src/Sources" >/dev/null; then echo "No change for $1"; return 1; fi
   Integration/build.sh "$work/$1" "$work/$1.src"
 }
 jobs=()
 Integration/build.sh "$work/secret" & jobs+=($!)
-variant newer Preflight.swift 's/^let version = .*/let version = "99.0.0"/' & jobs+=($!)
+variant newer VaultCore/Basics.swift 's/^package let version = .*/package let version = "99.0.0"/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 jobs=()
 # Starts, but never answers.
-variant broken ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
+variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
-variant blind Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
-# The released version, for the update that people will really do.
-released() {
-  git fetch -q --depth 1 origin refs/tags/v0.6.0:refs/tags/v0.6.0
-  mkdir "$work/released.src"
-  git archive v0.6.0 | tar -x -C "$work/released.src"
-  "$work/released.src/Integration/build.sh" "$work/released" "$work/released.src"
+variant blind VaultMac/Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
+# Released versions, for the updates that people will really do.
+released() { # name, tag
+  git fetch -q --depth 1 origin "refs/tags/$2:refs/tags/$2"
+  mkdir "$work/$1.src"
+  git archive "$2" | tar -x -C "$work/$1.src"
+  "$work/$1.src/Integration/build.sh" "$work/$1" "$work/$1.src"
 }
-released & jobs+=($!)
+released released v0.6.0 & jobs+=($!)
+released previous v0.7.0 & jobs+=($!)
 # Claims to be approved, so only the service itself can refuse it.
 # Lets in every program, treats every user as this one and trusts any program with its name.
 weak() {
-  variant weak Link.swift "s/uid: new.effectiveUserIdentifier,/uid: new.effectiveUserIdentifier == 0 ? 0 : $(id -u),/
+  variant weak VaultMac/Link.swift "s/uid: new.effectiveUserIdentifier,/uid: new.effectiveUserIdentifier == 0 ? 0 : $(id -u),/
     s/if let requirement { listener.*//
     s/if let requirement { connection.*//
     s/options: .privileged/options: []/" &&
     variant_check
 }
 variant_check() { # every change above was made
-  local file="$work/weak.src/Sources/secret/Link.swift"
+  local file="$work/weak.src/Sources/VaultMac/Link.swift"
   grep -q "== 0 ? 0" "$file" && grep -q "options: \[\]" "$file" && ! grep -q "if let requirement" "$file"
 }
 weak & jobs+=($!)
-variant liar Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
+variant liar VaultMac/Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 secret="$work/secret"
 
@@ -261,6 +262,18 @@ for choice in back keep; do
   if [[ $choice = back ]]; then check "agent access" isolated access allow codex moving/kept; fi
 done
 check "agent access kept" grep -q moving/kept <<< "$(isolated access list)"
+
+echo "Checking the update from v0.7.0"
+# Both can have the same version number, so compare the installed program itself.
+if service "$work/previous" yes update; then ok "v0.7.0 runs"; else bad "v0.7.0 runs"; fi
+check "it is v0.7.0" sudo cmp "$folder/bin/secret" "$work/previous"
+check "an entry saved by v0.7.0" isolated generate moving/previous
+if service "$secret" yes update; then ok "update from v0.7.0"; else bad "update from v0.7.0"; fi
+check "it is this version" sudo cmp "$folder/bin/secret" "$secret"
+check "the older entry is unchanged" test "$(value)" = "$kept"
+check "the entry from v0.7.0 opens" isolated run --env V=moving/previous -- /bin/sh -c 'test ${#V} = 32'
+check "agent access is unchanged" grep -q moving/kept <<< "$(isolated access list)"
+check "delete" isolated delete moving/previous --yes
 check "delete" isolated delete moving/kept --yes
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
 sudo mv "$data/users/$(id -u)/test.saved" "$entry"

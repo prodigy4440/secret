@@ -1,42 +1,38 @@
 import Foundation
 import LocalAuthentication
 import Security
+import VaultCore
 
-struct Failure: Error, CustomStringConvertible {
-  let description: String
-  init(_ message: String) { description = message }
-}
+package struct Store {
+  package let native: Bool
+  package let audit = Audit()
 
-struct Store {
-  let native: Bool
-  let audit = Audit()
+  package init(native: Bool = false) { self.native = native }
 
-  init(native: Bool = false) { self.native = native }
-
-  func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil)
+  package func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil)
     throws
   {
     try authenticate(reason, seconds: seconds, cancellation: cancellation)
   }
 
-  func review(_ text: String) throws { try showReview(text) }
+  package func review(_ text: String) throws { try showReview(text) }
 
-  var biometrics: Bool {
+  package var biometrics: Bool {
     LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
 
-  func agent(_ pid: pid_t) throws -> Client { try Client.identify(pid) }
+  package func agent(_ pid: pid_t) throws -> Client { try Client.identify(pid) }
 
-  func checkEndpoint(_ url: URL, name: String) async throws {
+  package func checkEndpoint(_ url: URL, name: String) async throws {
     _ = try await Broker().fetch(url, token: read(name), statusOnly: true)
   }
 
-  func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
+  package func fetchEndpoint(_ url: URL, name: String) async throws -> Broker.Reply {
     try await Broker().fetch(url, token: read(name))
   }
 
   /// Calls `begin` after reading the credential, immediately before sending.
-  func sendAction(
+  package func sendAction(
     _ url: URL, method: String, body: Data?, name: String, begin: () throws -> Void
   ) async throws -> Outcome {
     let token = try read(name)
@@ -45,7 +41,7 @@ struct Store {
     return try await Sender().send(url, method: method, body: body, token: token)
   }
 
-  func checkBackend() throws {
+  package func checkBackend() throws {
     guard native else { return }
     guard let task = SecTaskCreateFromSelf(nil),
       let identity = SecTaskCopyValueForEntitlement(
@@ -91,7 +87,7 @@ struct Store {
     }
   }
 
-  func save(_ name: String, _ value: String, replace: Bool = true, description: String? = nil)
+  package func save(_ name: String, _ value: String, replace: Bool = true, description: String? = nil)
     throws
   {
     var data: [String: Any] = [kSecValueData as String: Data(value.utf8)]
@@ -105,7 +101,7 @@ struct Store {
     }
   }
 
-  func attributes(for entry: BackupEntry) throws -> [String: Any] {
+  package func attributes(for entry: BackupEntry) throws -> [String: Any] {
     var item = try creationAttributes(entry.name)
     item[kSecValueData as String] = Data(entry.value.utf8)
     if !entry.description.isEmpty { item[kSecAttrComment as String] = entry.description }
@@ -115,14 +111,14 @@ struct Store {
 
   /// Adds an entry with its rule in one step, so it never exists unprotected.
   /// Returns false if the name is taken, and never changes an existing entry.
-  func create(_ entry: BackupEntry) throws -> Bool {
+  package func create(_ entry: BackupEntry) throws -> Bool {
     let status = SecItemAdd(try attributes(for: entry) as CFDictionary, nil)
     if status == errSecDuplicateItem { return false }
     try check(status)
     return true
   }
 
-  func read(_ name: String) throws -> String {
+  package func read(_ name: String) throws -> String {
     var q = query(name)
     q[kSecReturnData as String] = true
     var item: CFTypeRef?
@@ -133,7 +129,7 @@ struct Store {
     return value
   }
 
-  func names() throws -> [String] {
+  package func names() throws -> [String] {
     var q = query()
     q[kSecReturnAttributes as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitAll
@@ -145,7 +141,7 @@ struct Store {
     return rows.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
   }
 
-  func attributes(_ name: String) throws -> [String: Any] {
+  package func attributes(_ name: String) throws -> [String: Any] {
     var q = query(name)
     q[kSecReturnAttributes as String] = true
     var item: CFTypeRef?
@@ -154,11 +150,11 @@ struct Store {
     return attrs
   }
 
-  func update(_ name: String, _ changes: [String: Any]) throws {
+  package func update(_ name: String, _ changes: [String: Any]) throws {
     try check(SecItemUpdate(query(name) as CFDictionary, changes as CFDictionary))
   }
 
-  func delete(_ name: String) throws {
+  package func delete(_ name: String) throws {
     try check(SecItemDelete(query(name) as CFDictionary))
   }
 }

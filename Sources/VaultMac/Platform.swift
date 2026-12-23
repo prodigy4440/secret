@@ -2,13 +2,14 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
+import VaultCore
 
 // The parts that need this Mac's hardware. The CI build replaces this file, so no other build
 // contains software keys.
 
-enum Platform {
+package enum Platform {
   /// Separate accounts and code hashes protect nothing if macOS does not enforce them.
-  static func check() throws {
+  package static func check() throws {
     let status = try Command.check("/usr/bin/csrutil", ["status"])
     guard status.contains("status: enabled.") else {
       throw Failure("System Integrity Protection is off. The service cannot protect credentials")
@@ -21,21 +22,18 @@ enum Platform {
   static let web = Web()
 
   /// Nil if there is no service on this Mac.
-  static func connect(seconds: TimeInterval) throws -> ServiceClient? {
+  package static func connect(seconds: TimeInterval) throws -> ServiceClient? {
     guard Installer.exists(Installer.record) else { return nil }
     return try ServiceClient.installed(seconds: seconds)
   }
-
-  /// The CI build stops here to test interrupted moves.
-  static func reached(_ step: Move.Step) throws {}
 
   /// The CI build stops here to test that every stage can be undone.
   static func reached(_ stage: Installer.Stage) throws {}
 }
 
 /// The client's side of an approval, using this Mac's Secure Enclave.
-enum EnclaveKeys {
-  static func create() throws -> UserKeys {
+package enum EnclaveKeys {
+  package static func create() throws -> UserKeys {
     let signing = try createSigning()
     let unlocking = try SecureEnclave.P256.KeyAgreement.PrivateKey()
     return UserKeys(
@@ -56,7 +54,7 @@ enum EnclaveKeys {
   }
 
   /// Shows the service's text with Touch ID. Nothing is unlocked unless the user approves.
-  static func prove(
+  package static func prove(
     _ challenge: Challenge, request: Data, uid: uid_t, seconds: TimeInterval = 60,
     cancellation: Cancellation? = nil, context: LAContext = LAContext()
   ) throws -> Proof {
@@ -78,7 +76,7 @@ enum EnclaveKeys {
   }
 
   /// Needs no fingerprint, so changing enrolled fingerprints never makes entries unreadable.
-  static func unlock(_ lock: Data, handle: Data) throws -> Data {
+  package static func unlock(_ lock: Data, handle: Data) throws -> Data {
     let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle)
     return try Lock.key(key.publicKey, lock: lock) {
       try key.sharedSecretFromKeyAgreement(with: $0)

@@ -1,18 +1,20 @@
 import Foundation
 
 /// The web requests of the service. Tests replace them.
-struct Web {
+package struct Web {
   /// The address, the credential, and whether only the status matters.
-  var fetch: (URL, String, Bool) async throws -> Broker.Reply = {
+  package var fetch: (URL, String, Bool) async throws -> Broker.Reply = {
     try await Broker().fetch($0, token: $1, statusOnly: $2)
   }
   /// The address, method, body and credential.
-  var send: (URL, String, Data?, String) async throws -> Outcome = {
+  package var send: (URL, String, Data?, String) async throws -> Outcome = {
     try await Sender().send($0, method: $1, body: $2, token: $3)
   }
+
+  package init() {}
 }
 
-func endpoint(_ text: String) throws -> URL {
+package func endpoint(_ text: String) throws -> URL {
   guard let url = URL(string: text), url.scheme == "https", url.host?.isEmpty == false,
     url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
     url.absoluteString == text, text.count <= 256
@@ -20,17 +22,22 @@ func endpoint(_ text: String) throws -> URL {
   return url
 }
 
-final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  struct Reply {
-    let status: Int
-    let json: Any?
+package final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  package struct Reply {
+    package let status: Int
+    package let json: Any?
+
+    package init(status: Int, json: Any?) {
+      self.status = status
+      self.json = json
+    }
   }
 
   private let protocols: [AnyClass]
   /// Tests pass a stub protocol here. Normal use keeps the system defaults.
-  init(protocols: [AnyClass] = []) { self.protocols = protocols }
+  package init(protocols: [AnyClass] = []) { self.protocols = protocols }
 
-  func urlSession(
+  package func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest,
@@ -39,7 +46,7 @@ final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     completionHandler(nil)
   }
 
-  func fetch(_ url: URL, token: String, statusOnly: Bool = false) async throws -> Reply {
+  package func fetch(_ url: URL, token: String, statusOnly: Bool = false) async throws -> Reply {
     try validateBearer(token)
     let config = URLSessionConfiguration.ephemeral
     if !protocols.isEmpty { config.protocolClasses = protocols }
@@ -91,7 +98,7 @@ private func mentions(_ token: String, in json: Any) -> Bool {
   }
 }
 
-func validateBearer(_ token: String) throws {
+package func validateBearer(_ token: String) throws {
   guard token.wholeMatch(of: #/[a-zA-Z0-9._~+\/-]+=*/#) != nil else {
     throw Failure("Expected a bearer token")
   }

@@ -1,4 +1,5 @@
 import Foundation
+import VaultCore
 
 /// Grants and web requests. Every function here runs while the service holds its lock, except
 /// the work returned by `start`.
@@ -51,7 +52,7 @@ extension Service {
   }
 
   /// Replaces an expired grant for the same thing.
-  func save(grant rule: AccessRule, uid: uid_t) throws {
+  package func save(grant rule: AccessRule, uid: uid_t) throws {
     let entry = try vault.entry(rule.name, uid: uid)
     try checkGrant(rule, entry: entry.details, uid: uid)
     let expired = try vault.grants(uid: uid).rules.filter { $0.conflicts(with: rule) }
@@ -155,7 +156,7 @@ extension Service {
   // MARK: Web requests
 
   /// Prepares a request, then returns the work that sends it.
-  func start(_ waiting: Pending, key: Data, from peer: Peer) throws
+  package func start(_ waiting: Pending, key: Data, from peer: Peer) throws
     -> () async -> ServiceMessage
   {
     let entry = waiting.entries[0]
@@ -298,7 +299,7 @@ extension Service {
 
   // MARK: History
 
-  func history(skip: Int, uid: uid_t) throws -> ServiceMessage {
+  package func history(skip: Int, uid: uid_t) throws -> ServiceMessage {
     guard skip >= 0 else { throw Failure("Unsupported message") }
     let rest = try vault.history(uid: uid).dropFirst(skip)
     return .history(Data(rest.prefix(Self.historyPart)), more: rest.count > Self.historyPart)
@@ -306,13 +307,13 @@ extension Service {
 }
 
 /// Your account's log can be edited by other programs, so its text cannot be trusted to be plain.
-func plainHistory(_ log: Data) -> Data {
+package func plainHistory(_ log: Data) -> Data {
   Data(log.map { $0 == 10 || (32...126).contains($0) ? $0 : 63 })
 }
 
 /// Combines your account's history with the service's, each already in time order. The end of each
 /// line says where it is from.
-func mergeHistory(_ one: Data, _ two: Data) -> Data {
+package func mergeHistory(_ one: Data, _ two: Data) -> Data {
   var left = one.split(separator: 10)[...]
   var right = two.split(separator: 10)[...]
   var merged = Data()

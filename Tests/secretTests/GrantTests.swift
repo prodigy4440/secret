@@ -1,5 +1,7 @@
 import XCTest
 
+@testable import VaultCore
+@testable import VaultMac
 @testable import secret
 
 /// Copy of the v0.4.0 grant decoder, to prove older binaries refuse newer grants.

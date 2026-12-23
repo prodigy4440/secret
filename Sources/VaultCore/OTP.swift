@@ -3,7 +3,7 @@ import Foundation
 
 /// The setup key behind an authenticator code, with the settings that come with it (RFC 6238).
 /// Errors never repeat what was typed.
-struct OTP {
+package struct OTP {
   private enum Algorithm: String { case sha1 = "SHA1", sha256 = "SHA256", sha512 = "SHA512" }
 
   private let key: Data
@@ -12,7 +12,7 @@ struct OTP {
   private let period: Int
 
   /// Accepts a setup key, or an `otpauth://` address from a QR code.
-  init(input: String) throws {
+  package init(input: String) throws {
     let input = input.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
     let scheme = "otpauth://"
     var settings: [String: String] = [:]
@@ -31,19 +31,19 @@ struct OTP {
   }
 
   /// Reads only what `stored` writes.
-  init(stored: String) throws {
+  package init(stored: String) throws {
     try self.init(input: stored)
     guard self.stored.hasSameBytes(as: stored) else { throw Failure("Invalid authenticator setup key") }
   }
 
   /// The one form that is saved. The names of the site and account are left out.
-  var stored: String {
+  package var stored: String {
     "otpauth://totp/secret?secret=\(Self.base32(key))&algorithm=\(algorithm.rawValue)"
       + "&digits=\(digits)&period=\(period)"
   }
 
   /// The code at this moment, and for how many more seconds it is current.
-  func code(at date: Date) -> (digits: String, seconds: Int) {
+  package func code(at date: Date) -> (digits: String, seconds: Int) {
     let now = UInt64(max(0, date.timeIntervalSince1970))
     let step = UInt64(period)
     let counter = withUnsafeBytes(of: (now / step).bigEndian) { Data($0) }

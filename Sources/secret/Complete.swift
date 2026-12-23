@@ -1,4 +1,6 @@
 import Foundation
+import VaultCore
+import VaultMac
 
 /// Suggests the next word of a command. It reads names only and never prompts or logs.
 struct Completion {

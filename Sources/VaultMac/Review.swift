@@ -1,4 +1,5 @@
 import AppKit
+import VaultCore
 
 /// Shows the complete text of a change and returns only if the user approves it.
 func showReview(_ text: String) throws {

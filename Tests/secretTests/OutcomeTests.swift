@@ -1,6 +1,8 @@
 import Darwin
 import XCTest
 
+@testable import VaultCore
+@testable import VaultMac
 @testable import secret
 
 extension Outcome {

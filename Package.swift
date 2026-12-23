@@ -6,7 +6,11 @@ let package = Package(
   platforms: [.macOS(.v13)],
   targets: [
     .target(name: "Prompt"),
-    .executableTarget(name: "secret", dependencies: ["Prompt"]),
-    .testTarget(name: "secretTests", dependencies: ["secret"]),
+    // Rules, messages and encryption. No macOS-only frameworks, so other systems can share it.
+    .target(name: "VaultCore"),
+    // Keychain, Touch ID, the security chip and the isolated service.
+    .target(name: "VaultMac", dependencies: ["Prompt", "VaultCore"]),
+    .executableTarget(name: "secret", dependencies: ["Prompt", "VaultCore", "VaultMac"]),
+    .testTarget(name: "secretTests", dependencies: ["secret", "VaultCore", "VaultMac"]),
   ]
 )

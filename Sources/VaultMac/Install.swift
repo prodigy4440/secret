@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import VaultCore
 
 /// Steps to take back if a later one fails.
 struct Undo {
@@ -18,14 +19,21 @@ struct Undo {
 }
 
 /// What an administrator approved. Everyone can read this file, but only root can change it.
-struct InstallRecord: Codable, Equatable {
+package struct InstallRecord: Codable, Equatable {
   let format: Int
-  let version: String
+  package let version: String
   /// One for each processor type in the program.
-  let hashes: [String]
-  let account: uid_t
+  package let hashes: [String]
+  package let account: uid_t
 
-  var requirement: String { hashes.map { "cdhash H\"\($0)\"" }.joined(separator: " or ") }
+  package init(format: Int, version: String, hashes: [String], account: uid_t) {
+    self.format = format
+    self.version = version
+    self.hashes = hashes
+    self.account = account
+  }
+
+  package var requirement: String { hashes.map { "cdhash H\"\($0)\"" }.joined(separator: " or ") }
 
   static func decode(_ data: Data) throws -> InstallRecord {
     guard let record = try? JSONDecoder().decode(InstallRecord.self, from: data),
@@ -36,7 +44,7 @@ struct InstallRecord: Codable, Equatable {
     return record
   }
 
-  static func installed() throws -> InstallRecord {
+  package static func installed() throws -> InstallRecord {
     guard Installer.exists(Installer.record) else {
       throw Failure("The service is not installed. Run secret service install")
     }
@@ -48,9 +56,9 @@ struct InstallRecord: Codable, Equatable {
   }
 }
 
-enum CodeHash {
+package enum CodeHash {
   /// Refuses a program that is altered, or that other programs could change while it runs.
-  static func of(_ path: String) throws -> [String] {
+  package static func of(_ path: String) throws -> [String] {
     var hashes: [String] = []
     for type in [CPU_TYPE_ARM64, CPU_TYPE_X86_64] {
       var code: SecStaticCode?
@@ -81,7 +89,7 @@ enum CodeHash {
   }
 
   /// Whether the running program, not just its file, is an approved one.
-  static func isRunning(_ record: InstallRecord) -> Bool {
+  package static func isRunning(_ record: InstallRecord) -> Bool {
     var code: SecCode?
     var requirement: SecRequirement?
     guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
@@ -94,24 +102,24 @@ enum CodeHash {
 
 /// The administrator's half of install, update and uninstall. Runs as root, and never follows a
 /// path the user can change, except to copy the program that is already running.
-enum Installer {
+package enum Installer {
   enum Stage: String, CaseIterable {
     case folder, program, record, account, data, keys, launchFile, started, healthy
   }
-  static let label = "local.secret.service"
-  static let account = "_secret"
-  static let folder = "/Library/Application Support/Secret"
-  static let program = folder + "/bin/secret"
-  static let record = folder + "/approved.json"
-  static let launchPath = "/Library/LaunchDaemons/\(label).plist"
-  static let data = "/private/var/db/local.secret"
+  package static let label = "local.secret.service"
+  package static let account = "_secret"
+  package static let folder = "/Library/Application Support/Secret"
+  package static let program = folder + "/bin/secret"
+  package static let record = folder + "/approved.json"
+  package static let launchPath = "/Library/LaunchDaemons/\(label).plist"
+  package static let data = "/private/var/db/local.secret"
   /// macOS itself uses group IDs just below 400.
   static let accountIDs: ClosedRange<uid_t> = 200...390
   private static let files = [program, record, launchPath]
 
   /// Run by `sudo` for install and update. Only macOS's own tools run as root until the program,
   /// received through the pipe, matches the hash the user saw. Root opens none of the user's files.
-  static let script = """
+  package static let script = """
     set -eu
     umask 077
     trap '' INT TERM HUP QUIT TSTP PIPE
@@ -130,7 +138,7 @@ enum Installer {
 
   // MARK: Checks
 
-  static func exists(_ path: String) -> Bool {
+  package static func exists(_ path: String) -> Bool {
     var info = stat()
     return lstat(path, &info) == 0
   }
@@ -197,7 +205,7 @@ enum Installer {
   // MARK: Install
 
   /// Waits for `keep` at the end, and otherwise takes everything back.
-  static func install() throws {
+  package static func install() throws {
     let uid = try caller()
     let keys = try receiveKeys()
     try checkFolders((folder as NSString).deletingLastPathComponent)
@@ -258,7 +266,7 @@ enum Installer {
 
   // MARK: Update
 
-  static func update() throws {
+  package static func update() throws {
     _ = try caller()
     try restoreInterrupted()
     let old = try InstallRecord.installed()
@@ -325,7 +333,7 @@ enum Installer {
   // MARK: Enroll
 
   /// Replaces the Touch ID key, or sets up another user of this Mac.
-  static func enroll() throws {
+  package static func enroll() throws {
     let uid = try caller()
     try storeKeys(receiveKeys(), uid: uid)
   }
@@ -343,7 +351,7 @@ enum Installer {
     try Command.check(program, ["service", "store-keys", String(uid)], input: keys)
   }
 
-  static func saveKeys(uid: uid_t) throws {
+  package static func saveKeys(uid: uid_t) throws {
     guard geteuid() == 0 else { throw Failure("Run this through secret service, not directly") }
     var id = try InstallRecord.installed().account
     guard setgroups(1, &id) == 0, setgid(id) == 0, setuid(id) == 0, geteuid() == id, getuid() == id
@@ -363,7 +371,7 @@ enum Installer {
   // MARK: Uninstall
 
   /// Reports how many credentials would be lost, then waits for the exact confirmation.
-  static func uninstall() throws {
+  package static func uninstall() throws {
     _ = try caller()
     let saved = try? InstallRecord.installed()
     let entries = try savedEntries()
@@ -404,7 +412,7 @@ enum Installer {
     }
   }
 
-  static func confirmation(_ entries: Int) -> String {
+  package static func confirmation(_ entries: Int) -> String {
     entries == 0 ? "uninstall" : "delete \(entries) isolated credential\(entries == 1 ? "" : "s")"
   }
 
@@ -522,7 +530,7 @@ enum Installer {
     return hashes
   }
 
-  static func runningProgram() throws -> String {
+  package static func runningProgram() throws -> String {
     var size: UInt32 = 0
     _NSGetExecutablePath(nil, &size)
     var path = [CChar](repeating: 0, count: Int(size))

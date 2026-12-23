@@ -2,6 +2,8 @@ import CryptoKit
 import LocalAuthentication
 import XCTest
 
+@testable import VaultCore
+@testable import VaultMac
 @testable import secret
 
 /// Stands in for the user's Secure Enclave. Exists only in tests.
@@ -642,7 +644,7 @@ final class ServiceTests: ServiceTestCase {
     let root = Peer(uid: 0, connection: UUID())
     func readable() throws -> ServiceMessage { try send(.status, from: root) }
     func count(_ number: Int) -> ServiceMessage {
-      .status(version: secret.version, enrolled: false, entries: number)
+      .status(version: VaultCore.version, enrolled: false, entries: number)
     }
     // Two key records and three entries.
     XCTAssertEqual(try readable(), count(5))
@@ -667,9 +669,9 @@ final class ServiceTests: ServiceTestCase {
   func testStatusAndSetupCheck() throws {
     let stranger = Peer(uid: 503, connection: UUID())
     XCTAssertEqual(
-      try send(.status, from: stranger), .status(version: secret.version, enrolled: false, entries: 0))
+      try send(.status, from: stranger), .status(version: VaultCore.version, enrolled: false, entries: 0))
     try add("a")
-    XCTAssertEqual(try send(.status), .status(version: secret.version, enrolled: true, entries: 1))
+    XCTAssertEqual(try send(.status), .status(version: VaultCore.version, enrolled: true, entries: 1))
     let asked = try challenge(.check)
     XCTAssertEqual(asked.text, "check that Touch ID works with isolated credentials")
     assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: []))))

@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import VaultCore
+import VaultMac
 
 /// `secret move`. Each entry is copied, opened again and compared before the original is deleted,
 /// so an interruption can leave two equal copies but never none.
@@ -38,18 +40,11 @@ struct Move {
     return (text, rule.isEmpty ? "touch" : rule)
   }
 
-  static func differ(_ name: String) -> Failure {
-    Failure(
-      "The two copies of \(name) differ, so neither was changed. Look at both with "
-        + "secret info \(name), then delete one: secret delete \(name) --yes --from keychain, or --from service"
-    )
-  }
-
   private func check(_ name: String, equals entry: IsolatedEntry) throws {
     let login = try details(name)
     guard login.description.hasSameBytes(as: entry.description),
       login.rule.hasSameBytes(as: entry.rule)
-    else { throw Self.differ(name) }
+    else { throw Failure.differ(name) }
   }
 
   /// History shows a refusal for every name it covered.
@@ -200,7 +195,7 @@ struct Move {
         try Platform.reached(.saved)
       }
       try check(name, equals: entry)
-      guard try store.read(name).hasSameBytes(as: value) else { throw Self.differ(name) }
+      guard try store.read(name).hasSameBytes(as: value) else { throw Failure.differ(name) }
       try Platform.reached(.verified)
       _ = try places.request(.finishMove(name: name))
     }
