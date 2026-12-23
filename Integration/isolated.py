@@ -1029,6 +1029,9 @@ def modes_and_notices():
     assert "always asks" in run("edit", "app/prod/b", "--mode", "session", ok=False)
     put(k=("made-up", "", ""))
     assert "login Keychain" in run("edit", "k", "--mode", "ask", ok=False)
+    # Nobody was asked about anything looser when it moved.
+    run("move", "k", "--to", "service", steps=[("Type yes", "yes\n")])
+    assert "Mode ask\n" in run("info", "k")
 
 
 failed = 0

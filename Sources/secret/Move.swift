@@ -131,7 +131,9 @@ struct Move {
         _ = try places.request(.compare(name: name, value: value))
       } else {
         _ = try places.request(
-          .add(name: name, value: value, description: before.description, rule: before.rule))
+          .add(
+            name: name, value: value, description: before.description, rule: before.rule,
+            limits: .strictest))
         try Platform.reached(.saved)
         try places.verify(name, value)
       }

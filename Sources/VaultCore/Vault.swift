@@ -143,6 +143,7 @@ package struct Vault: Sendable {
       } else {
         // If this fails, access stays off until it succeeds.
         try? noticeOldVersion(vault, uid)
+        if !plain.isPrepared(uid: uid) { try? vault.takeBack() }
         try? vault.clean()
         forgetOldAfterAWhile(uid)
       }
@@ -233,12 +234,18 @@ package struct Vault: Sendable {
     return try vault.fingerprint(of: vault.resolve(id), settingAside: settingAside)
   }
 
-  /// Whether deleting this damaged entry only sets it aside.
-  func isUnreadable(id: String, uid: UserID) throws -> Bool {
-    try open(uid)?.all().problems.contains { $0.id == id && $0.reason == .unreadable } ?? false
+  func problem(id: String, uid: UserID) throws -> DamagedEntry? {
+    try all(uid: uid).damaged.first { $0.id == id }
   }
 
-  func setAside(id: String, uid: UserID) throws { try open(uid)?.setAside(id) }
+  func setAside(_ entry: DamagedEntry, uid: UserID) throws {
+    guard let vault = try open(uid) else { throw Failure("Unknown entry") }
+    if entry.reason == .settings {
+      try vault.setSettingsAside(entry.id)
+    } else {
+      try vault.setAside(entry.id)
+    }
+  }
 
   func all(uid: UserID) throws -> (entries: [StoredEntry.Details], damaged: [DamagedEntry]) {
     guard let vault = try open(uid) else { return try plain.all(uid: uid) }
@@ -250,6 +257,7 @@ package struct Vault: Sendable {
         case .damaged: reason = nil
         case .newer: reason = .newer
         case .unreadable: reason = .unreadable
+        case .settings: reason = .settings
         case .repeated: reason = .repeated
         }
         return DamagedEntry(id: problem.id, name: problem.name, reason: reason)
@@ -334,18 +342,33 @@ package struct Vault: Sendable {
   /// Changes only the note, which needs no key of the entry. Without a note it fails, because only an
   /// approved change may decide what a new one says.
   private func changeNote(_ name: String, uid: UserID, _ change: (inout Note) -> Void) throws {
+    let id = try useNote(name, uid: uid) { _ in }
+    guard var note = try modern(uid).credential(name).note else { throw Failure("Unknown entry") }
+    change(&note)
+    try modern(uid).save(note, id: id)
+  }
+
+  @discardableResult
+  private func useNote(_ name: String, uid: UserID, _ use: (Note) -> Void) throws -> String {
     let vault = try modern(uid)
     let found = try vault.credential(name)
-    guard var note = found.note else {
+    guard let note = found.note else {
       throw Failure(
         "The settings of \(name) are damaged. Choose how it is opened, with secret edit \(name) --mode ask")
     }
-    change(&note)
-    try vault.save(note, id: found.id)
+    use(note)
+    return found.id
   }
 
   func tighten(_ name: String, to limits: Limits, uid: UserID) throws {
     try changeNote(name, uid: uid) { $0.limits = limits }
+  }
+
+  /// Empty if there is none. Fails if the settings are damaged.
+  func expiry(_ name: String, uid: UserID) throws -> String {
+    var expires = ""
+    try useNote(name, uid: uid) { expires = $0.expires ?? "" }
+    return expires
   }
 
   func expire(_ name: String, date: String, uid: UserID) throws {

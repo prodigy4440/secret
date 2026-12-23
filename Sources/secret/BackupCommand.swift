@@ -69,11 +69,11 @@ extension Places {
       throw Failure(
         "Nothing was backed up. \(error). Add --keychain to back up only the login Keychain")
     }
-    if let damaged = try damagedEntries().first {
-      throw Failure(
-        "Nothing was backed up, because an isolated credential is damaged. "
-          + "Remove it with secret delete damaged:\(damaged.id) --yes")
+    let damaged = try damagedEntries()
+    if let entry = damaged.first(where: { $0.reason != .setAside }) {
+      throw Failure("Nothing was backed up. \(problem(entry))")
     }
+    for entry in damaged { note("Not in this backup: \(problem(entry))") }
     if let both = found.first(where: { login.contains($0.name) }) {
       throw Failure(
         "Nothing was backed up. \(both.name) is in both places after an unfinished move. "
@@ -120,8 +120,9 @@ extension Places {
         kept.append(entry.name)
       } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
-          "damaged \(entry.name). To restore it, first run "
-            + "secret delete damaged:\(id) --yes")
+          (try? damagedEntries().first { $0.id == id }?.reason).map { _ in
+            "kept    \(entry.name). It cannot be used now, but could still be good. See secret list"
+          } ?? "damaged \(entry.name). To restore it, first run secret delete damaged:\(id) --yes")
         kept.append(entry.name)
       } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
@@ -206,7 +207,9 @@ extension Places {
     _ = try request(
       .add(
         name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
-        username: entry.username))
+        username: entry.username,
+        // Nobody was asked about anything looser.
+        limits: .strictest))
     do { try verify(entry.name, entry.value) } catch {
       throw Failure(
         "It was saved but could not be checked. \(error). "

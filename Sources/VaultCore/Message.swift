@@ -19,7 +19,9 @@ package enum ServiceRequest: Codable, Equatable {
   package enum CodePurpose: String, Codable { case show, copy, output }
   /// One page, starting after this name. Empty for the first page.
   case list(after: String)
-  case add(name: String, value: String, description: String, rule: String, username: String? = nil)
+  case add(
+    name: String, value: String, description: String, rule: String, username: String? = nil,
+    limits: Limits? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -230,7 +232,13 @@ package struct Notice: Codable, Equatable {
 
 /// An entry that cannot be used. Its name is known only if that part of the file survived.
 package struct DamagedEntry: Codable, Equatable {
-  package enum Reason: String, Codable { case newer, unreadable, repeated }
+  package enum Reason: String, Codable {
+    case newer, unreadable, repeated
+    /// Only its settings cannot be read.
+    case settings
+    /// It could not be read, and the user put it aside. It could still be good.
+    case setAside
+  }
   package let id: String
   package let name: String?
   /// Nil if it is damaged.

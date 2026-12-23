@@ -319,6 +319,14 @@ class ServiceAgentTests: ServiceTestCase {
     computer.slept += 60
     XCTAssertEqual(result(try send(.proof(proof(shown, request)))).audit, "success")
     XCTAssertEqual(try isAsked(), sealing)
+    XCTAssertEqual(try send(.request(.lock)), .done)
+    now += 61
+    let again = try challenge(request)
+    computer.present = []
+    XCTAssertEqual(service.checkPresence(), sealing)
+    computer.present = [501, 502]
+    XCTAssertEqual(result(try send(.proof(proof(again, request)))).audit, "success")
+    XCTAssertEqual(try isAsked(), sealing)
   }
 
   func testAUseByAnAgentCountsEvenIfItCannotBeNoted() throws {

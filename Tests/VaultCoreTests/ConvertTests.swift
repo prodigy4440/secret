@@ -432,6 +432,160 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(add)), .done)
   }
 
+  func testReturningNeverBringsBackAnOpenMode() throws {
+    for isTightened in [false, true] {
+      try Disk.remove(root)
+      try Vault(root: root).enroll(keys.record, uid: alice.uid)
+      try put("a", "one")
+      try put("b", "two")
+      try start()
+      _ = try names()
+      XCTAssertEqual(try approve(.limit(name: "a", to: Limits(mode: .open))), .done)
+      if isTightened { XCTAssertEqual(try send(.request(.limit(name: "a", to: .strictest))), .done) }
+      XCTAssertEqual(try confirm(.downgrade), .done)
+      try startOld().delete(id: Vault.id("b"), uid: alice.uid)
+      try start()
+      XCTAssertEqual(try names(), ["a"])
+      guard case .challenge = try send(.request(.read(names: ["a"], purpose: .show))) else {
+        return XCTFail("Not asked")
+      }
+      _ = try exchange(.cancel)
+      XCTAssertEqual(try value("a"), "one")
+    }
+  }
+
+  func testSettingAsideNeverDeletes() throws {
+    try put("a", "one")
+    try put("b", "two")
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    let id = try record(of: "a", vault).lastPathComponent
+    let request = ServiceRequest.deleteDamaged(id: id)
+    // The file can be read again at any moment during the approval.
+    for reads in 0..<12 {
+      files.unreadable = ["records/" + id]
+      files.failures = nil
+      vault = try start(files: files)
+      XCTAssertEqual(try damaged(), [DamagedEntry(id: id, name: "a", reason: .unreadable)])
+      guard case .challenge(let challenge) = try send(.request(request)) else { return XCTFail("\(reads)") }
+      XCTAssertEqual(
+        challenge.text,
+        "set aside \(id.prefix(12)) (a), which cannot be read now and could be a good credential")
+      files.failures = reads
+      _ = try send(
+        .proof(
+          keys.proof(challenge, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid)))
+      files.unreadable = []
+      try start(files: files)
+      XCTAssertEqual(try value("a"), "one", "\(reads)")
+      XCTAssertEqual(try damaged(), [])
+    }
+  }
+
+  func testWhatWasSetAsideComesBack() throws {
+    for name in ["a", "b"] { try put(name, "one") }
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    XCTAssertEqual(try approve(.limit(name: "a", to: Limits(mode: .open))), .done)
+    XCTAssertEqual(try send(.request(.expire(name: "a", date: "2030-01-01"))), .done)
+    let id = try record(of: "a", vault).lastPathComponent
+    files.unreadable = ["records/" + id, "damaged/entry-" + id]
+    try start(files: files)
+    XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done)
+    for _ in 0..<2 {
+      try start(files: files)
+      XCTAssertEqual(try damaged(), [DamagedEntry(id: id, name: "a", reason: .setAside)])
+    }
+    // It does not hold up a backup of the others.
+    guard case .challenge(let backup) = try send(.request(.export(login: 0, production: false, path: "/x")))
+    else { return XCTFail("No backup") }
+    XCTAssertTrue(backup.text.contains("(1 isolated)"), backup.text)
+    _ = try exchange(.cancel)
+    guard case .challenge(let challenge) = try send(.request(.deleteDamaged(id: id))) else {
+      return XCTFail("Not asked")
+    }
+    XCTAssertEqual(
+      challenge.text,
+      "delete for good \(id.prefix(12)) (a), which was set aside and could be a good credential")
+    _ = try exchange(.cancel)
+
+    // Not while another one has its name.
+    files.unreadable = []
+    XCTAssertEqual(
+      try send(.request(.add(name: "a", value: "new", description: "", rule: "touch"))), .done)
+    try start(files: files)
+    XCTAssertEqual(try value("a"), "new")
+    XCTAssertEqual(try damaged(), [DamagedEntry(id: id, name: "a", reason: .setAside)])
+    XCTAssertEqual(try approve(.rename(name: "a", to: "c")), .done)
+    try start(files: files)
+    XCTAssertEqual(try damaged(), [])
+    XCTAssertEqual(try names(), ["a", "b", "c"])
+    guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))) else { return XCTFail("") }
+    XCTAssertEqual(entries[0].expires, "2030-01-01")
+    XCTAssertEqual(entries[0].mode, .open)
+    XCTAssertEqual(try value("c"), "new")
+  }
+
+  func testDeletingWhatWasSetAsideAlsoRemovesItsNote() throws {
+    try put("a", "one")
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    let id = try record(of: "a", vault).lastPathComponent
+    files.unreadable = ["records/" + id, "damaged/entry-" + id]
+    try start(files: files)
+    XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done)
+    XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done)
+    XCTAssertEqual(try damaged(), [])
+    XCTAssertFalse(Disk.exists(file("vault/notes/" + id)))
+    XCTAssertFalse(Disk.exists(file("vault/damaged/entry-" + id)))
+  }
+
+  func testUnreadableSettingsDoNotCondemnACredential() throws {
+    try put("a", "one")
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    XCTAssertEqual(try approve(.limit(name: "a", to: Limits(mode: .open))), .done)
+    let id = try record(of: "a", vault).lastPathComponent
+    files.unreadable = ["notes/" + id]
+    vault = try start(files: files)
+    XCTAssertEqual(try damaged(), [DamagedEntry(id: id, name: "a", reason: .settings)])
+    let request = ServiceRequest.deleteDamaged(id: id)
+    guard case .challenge(let challenge) = try send(.request(request)) else { return XCTFail("Not asked") }
+    XCTAssertEqual(
+      challenge.text, "set aside the settings of a, which cannot be read now. It then asks every time")
+    _ = try exchange(.cancel)
+    XCTAssertEqual(try approve(request), .done)
+    XCTAssertEqual(try damaged(), [])
+    guard case .challenge = try send(.request(.read(names: ["a"], purpose: .show))) else {
+      return XCTFail("Not asked")
+    }
+    _ = try exchange(.cancel)
+    XCTAssertEqual(try value("a"), "one")
+    XCTAssertTrue(Disk.exists(file("vault/damaged/note-" + id)))
+    files.unreadable = []
+    XCTAssertEqual(try approve(.delete(name: "a")), .done)
+    XCTAssertFalse(Disk.exists(file("vault/damaged/note-" + id)))
+  }
+
+  func testDeletingOneOfTwoSaysWhatItIs() throws {
+    try put("a", "one")
+    try put("b", "two")
+    let vault = try start()
+    _ = try names()
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    sealed.isPreparing = true
+    let id = try sealed.add(sealed.credential("a").stored)
+    sealed.isPreparing = false
+    guard case .challenge(let challenge) = try send(.request(.deleteDamaged(id: id))) else {
+      return XCTFail("Not asked")
+    }
+    XCTAssertEqual(challenge.text, "delete \(id.prefix(12)), one of two credentials with the name a")
+  }
+
   func testReturningUsesWhatTheOldVersionChanged() throws {
     try put("a", "one")
     try put("b", "two")

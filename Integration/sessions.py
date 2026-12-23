@@ -50,20 +50,34 @@ def secret(*args, ok=True):
     return result.stdout
 
 
-def covered(terminal):
-    """Whether a use works while every approval is refused."""
+def refused(run):
+    """Whether this needs an approval, which the user then refuses."""
     cancel.touch()
     try:
-        status, out = terminal.run(USE)
+        status, out = run(USE)
     finally:
         cancel.unlink()
-    assert status == 0 or "denied" in out.lower() or "failed" in out.lower(), out
-    return status == 0
+    assert status == 0 or "Authentication failed" in out, out
+    return status != 0
 
 
 def approve(terminal):
     status, out = terminal.run(USE)
     assert status == 0, out
+    assert not refused(terminal.run), "the approval opened no session"
+
+
+def alone(command):
+    """In no terminal, like most commands of an agent."""
+    result = subprocess.run(["/bin/sh", "-c", command], stdin=subprocess.DEVNULL, start_new_session=True,
+                            capture_output=True, text=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+def restart():
+    """Ends every session. It also forgets refusals, because three in a minute pause all prompts."""
+    subprocess.run(["sudo", "launchctl", "kickstart", "-k", "system/local.secret.service"], check=True)
+    time.sleep(1)
 
 
 cancel.unlink(missing_ok=True)
@@ -72,46 +86,44 @@ secret("generate", NAME)
 secret("edit", NAME, "--mode", "session", "--minutes", "5")
 first, second = Terminal(), Terminal()
 try:
-    assert not covered(first), "nothing was approved yet"
+    restart()
+    assert refused(first.run), "nothing was approved yet"
     approve(first)
-    assert covered(first) and covered(first), "the same terminal"
-    assert not covered(second), "another terminal"
-    # Without a terminal, every use asks.
-    subprocess.run(["/bin/sh", "-c", USE], check=True, stdin=subprocess.DEVNULL, start_new_session=True)
-    cancel.touch()
-    alone = subprocess.run(["/bin/sh", "-c", USE], stdin=subprocess.DEVNULL, start_new_session=True,
-                           capture_output=True)
-    cancel.unlink()
-    assert alone.returncode != 0, "no terminal"
+    assert refused(second.run), "another terminal"
     assert f"run/sh session {NAME} success" in secret("history")
-    print("one terminal")
 
-    secret("lock")
-    assert not covered(first), "secret lock"
-    # The service notices by itself, also if nobody asks it anything meanwhile.
+    restart()
+    assert refused(first.run), "the service restarted"
     approve(first)
+    assert refused(alone), "no terminal"
+    print("one terminal, and a restart")
+
+    restart()
+    approve(first)
+    secret("lock")
+    assert refused(first.run), "secret lock"
+    approve(first)
+    # The service notices by itself, also if nobody asks it anything meanwhile.
     away.touch()
     time.sleep(5)
     away.unlink()
-    assert not covered(first), "the user was away"
+    assert refused(first.run), "the user was away"
     print("lock and away")
 
+    restart()
     approve(first)
     secret("edit", NAME, "--mode", "ask")
     secret("edit", NAME, "--mode", "session", "--minutes", "5")
-    assert not covered(first), "the mode changed"
+    assert refused(first.run), "the mode changed"
     approve(first)
     first.close()
     first = Terminal()
-    assert not covered(first), "a new terminal"
-    approve(first)
-    subprocess.run(["sudo", "launchctl", "kickstart", "-k", "system/local.secret.service"], check=True)
-    time.sleep(1)
-    assert not covered(first), "the service restarted"
-    print("changes, a closed terminal and a restart")
+    assert refused(first.run), "a new terminal"
+    print("changes and a new terminal")
 finally:
     cancel.unlink(missing_ok=True)
     away.unlink(missing_ok=True)
     first.close()
     second.close()
+restart()
 secret("delete", NAME, "--yes")

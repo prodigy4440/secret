@@ -183,7 +183,7 @@ final class SessionTests: ServiceTestCase {
         }
       ),
       (
-        "terminal closed",
+        "a new program without a terminal",
         {
           for process: Int32 in [100, 101, 102] {
             self.computer.terminals[process] = .init(leader: 100, started: "1", device: -1)
@@ -229,6 +229,7 @@ final class SessionTests: ServiceTestCase {
     XCTAssertEqual(moved.reply, .values(["value-one"]))
     XCTAssertTrue(try isAsked(elsewhere))
     computer.terminals[101] = computer.terminals[100]
+    XCTAssertTrue(try isAsked(first))
     // Nobody approved this one after the session ended.
     for end in [
       { self.computer.present = [] }, { _ = try? self.send(.request(.lock), from: self.elsewhere) },
@@ -248,6 +249,12 @@ final class SessionTests: ServiceTestCase {
       {
         self.computer.slept += 60; _ = try self.names()
       },
+      // The screen was locked and is open again, before the approval arrives.
+      {
+        self.computer.present = []
+        XCTAssertTrue(self.service.checkPresence())
+        self.computer.present = [501]
+      },
     ]
     for end in ends {
       now += 61
@@ -259,6 +266,45 @@ final class SessionTests: ServiceTestCase {
     let bob = Peer(uid: 502, connection: UUID())
     try use(from: first) { XCTAssertEqual(try self.send(.request(.lock), from: bob), .done) }
     XCTAssertFalse(try isAsked(first))
+  }
+
+  func testLockingWorksWithoutAHistory() throws {
+    let files = FailingFiles(Disk.system)
+    vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
+    try vault.unlock(
+      with: vault.locks(uid: alice.uid).map { try keys.open($0.lock, for: .index) }, uid: alice.uid)
+    restart()
+    try use(from: first)
+    files.left = 0
+    guard case .warning(_, .done) = try send(.request(.lock)) else { return XCTFail("No warning") }
+    files.left = nil
+    XCTAssertTrue(try isAsked(first))
+    // Also before the vault is open.
+    vault = try Vault(root: root, sealing: true)
+    restart()
+    XCTAssertEqual(try send(.request(.lock)), .done)
+  }
+
+  func testANewTouchIDKeyEndsIt() throws {
+    try use(from: first)
+    let new = SoftwareKeys()
+    let request = ServiceRequest.propose(
+      .signing(key: new.record.signing, handle: new.record.signingHandle))
+    guard case .proposed(let code) = try send(.request(request)) else { return XCTFail("Not proposed") }
+    let admin = Peer(uid: 0, connection: UUID())
+    XCTAssertEqual(try send(.confirm(uid: 501, code: code), from: admin), .done)
+    XCTAssertTrue(try isAsked(first))
+  }
+
+  func testAnotherApprovalDoesNotExtendASession() throws {
+    let start = now
+    try use(from: first)
+    try add("app/ask")
+    now = start + 600
+    let both = ServiceRequest.read(names: ["app/ask", "app/key"], purpose: .show)
+    XCTAssertNotNil(try use(both, from: first).prompt)
+    now = start + 901
+    XCTAssertTrue(try isAsked(first))
   }
 
   func testOnlyUsesAreCovered() throws {
@@ -305,10 +351,15 @@ final class SessionTests: ServiceTestCase {
   func testTheServiceWatchesOnlyWhileNeeded() throws {
     var started = 0
     service.watch = { started += 1 }
-    XCTAssertTrue(try isAsked(first))
+    // A prompt that opens nothing needs no watching. One that opens a session does.
+    try add("app/ask")
+    XCTAssertTrue(try isAsked(first, read("app/ask")))
     XCTAssertEqual(started, 0)
-    try use(from: first)
+    XCTAssertTrue(try isAsked(first))
     XCTAssertEqual(started, 1)
+    XCTAssertFalse(service.checkPresence())
+    try use(from: first)
+    XCTAssertEqual(started, 3)
     XCTAssertTrue(service.checkPresence())
     now += 16 * 60
     XCTAssertFalse(service.checkPresence())
