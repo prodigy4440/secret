@@ -41,10 +41,11 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 
 | Path | Contents |
 |---|---|
-| `Sources/VaultCore` | Rules, messages, codes and encryption. Imports only CryptoKit and Foundation, as a first step towards sharing it with Linux and Windows |
+| `Sources/VaultCore` | Rules, messages, codes and encryption. Also builds on Linux and Windows, so it may use only what they have too |
 | `Sources/VaultMac` | Keychain, Touch ID, the security chip and the isolated service |
 | `Sources/secret` | The commands and the MCP server. `secret.swift` has the help text |
-| `Tests/secretTests` | Unit tests |
+| `Tests/VaultCoreTests` | Unit tests that also run on Linux and Windows |
+| `Tests/secretTests` | Unit tests of the macOS parts |
 | `Integration` | Tests of the complete program, and live checks |
 | `skills/secret/SKILL.md` | The guide that agents read |
 | `docs/superpowers/specs` | Designs, including the service's threat model |

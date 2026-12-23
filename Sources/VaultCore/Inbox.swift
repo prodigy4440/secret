@@ -125,9 +125,7 @@ package final class Inbox: @unchecked Sendable {
   /// 1 and "1" are different request IDs.
   package static func key(_ id: Any?) -> String? {
     if let text = id as? String { return "text \(text)" }
-    guard let number = id as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
-      return nil
-    }
+    guard let number = id as? NSNumber, !isBoolean(number) else { return nil }
     return "number \(number)"
   }
 }

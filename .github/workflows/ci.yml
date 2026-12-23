@@ -66,5 +66,8 @@ jobs:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
       - run: swift --version
+      - name: Test the shared part
+        run: swift test
+        working-directory: .
       - run: swift build -c release
       - run: .build/release/portable check sample.json
