@@ -11,7 +11,8 @@ package enum Platform {
   fileprivate static var typed: Data? {
     FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
   }
-  package static var hasTouchID: Bool { access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
+  package static var hasChip: Bool { access("/private/tmp/\(marker)-no-chip", F_OK) != 0 }
+  package static var hasTouchID: Bool { hasChip && access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
@@ -102,6 +103,7 @@ package enum Platform {
     func terminal(of process: Int32) -> Terminal? { real.terminal(of: process) }
     func isPresent(_ uid: UserID) -> Bool? { access("/private/tmp/\(marker)-away", F_OK) != 0 }
     func secondsAsleep() -> Double { 0 }
+    var hasChip: Bool { Platform.hasChip }
   }
 
   /// Tests can keep the files of v0.7.0, as releases do for now. launchd passes no settings to the
