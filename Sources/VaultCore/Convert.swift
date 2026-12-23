@@ -19,7 +19,10 @@ extension PlainVault {
     for id in try ids(uid: uid) {
       do {
         let entry = try load(id, uid: uid)
-        entries[entry.details.name] = (try vault.add(entry.stored), entry)
+        entries[entry.details.name] = (
+          // Whatever was allowed before v0.7.0 was used again needs a new approval.
+          try vault.add(entry.stored, limits: .strictest), entry
+        )
       } catch is Damaged {
         try vault.keepDamaged("entry-" + id, files.salvage(file(id: id, uid: uid), limit: Wire.limit))
         damaged.append(id)

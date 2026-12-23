@@ -196,14 +196,24 @@ final class Places {
   }
 
   /// What is wrong with an entry, and what to do.
-  private func problem(_ entry: DamagedEntry) -> String {
+  func problem(_ entry: DamagedEntry) -> String {
     let name = entry.name ?? "with an unreadable name"
     switch entry.reason {
     case .newer: return "Isolated credential \(name) needs a newer version of secret"
     case .unreadable:
       return "Isolated credential \(name) cannot be read now. Try again, also after restarting this Mac. "
         + "If that does not help, set it aside with secret delete damaged:\(entry.id) --yes"
-    case .repeated: return "Two isolated credentials have the name \(name), so neither can be used"
+    case .settings:
+      return "The settings of the isolated credential \(name) cannot be read now. Try again, also after "
+        + "restarting this Mac. If that does not help, set only the settings aside with "
+        + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time"
+    case .setAside:
+      return "Isolated credential \(name) was set aside, and could still be good. It comes back by itself "
+        + "when it can be read again after a restart, unless another one has its name. "
+        + "Delete it for good with secret delete damaged:\(entry.id) --yes"
+    case .repeated:
+      return "Two isolated credentials have the name \(name), so neither can be used until one is deleted "
+        + "with secret delete damaged:\(entry.id) --yes"
     case nil:
       return "Damaged isolated credential \(name). Remove it with secret delete damaged:\(entry.id) --yes"
     }
@@ -671,6 +681,9 @@ final class Places {
       guard try isIsolated(name) else { break }
       guard try !isCode(name) else {
         throw Denied("\(name) is an authenticator code, which always needs approval")
+      }
+      if let mode = try entry(name)?.mode, mode != .ask {
+        throw Denied("\(name) opens as \(mode.rawValue). To change that, use secret edit \(name) --mode")
       }
       throw Denied("Isolated credentials always need approval. See secret move \(name) --to keychain")
     case ("broker", 2):

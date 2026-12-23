@@ -32,6 +32,9 @@ package final class Service: @unchecked Sendable {
     /// What the prompt said about each entry, or about the default.
     let limits: [Limits]
     let notices: [Notice]
+    /// What is wrong with the entry that will be deleted or set aside.
+    let problem: DamagedEntry?
+    var setsAside: Bool { problem?.reason == .unreadable || problem?.reason == .settings }
     var isOpen: Bool { !entries.isEmpty && open.count == entries.count }
     var needsNoApproval: Bool { leased || isOpen }
   }
@@ -65,6 +68,20 @@ package final class Service: @unchecked Sendable {
   var sending: [String: (uid: UserID, grant: AccessRule)] = [:]
   /// Changes sent on a connection that is still open.
   var changes: [Peer: [UUID: Change]] = [:]
+  private struct Quiet {
+    struct Line: Hashable {
+      let kind: String
+      let name: String
+      let result: String
+    }
+    static let maximumLines = 1000
+    var day: Int
+    var lines = 0
+    /// Not written yet. Kept for an hour at most, or until the user looks.
+    var counts: [Line: Int] = [:]
+    var since: TimeInterval = 0
+  }
+  private var quiet: [UserID: Quiet] = [:]
   var pending: [Peer: Pending] = [:] {
     didSet {
       let expiry = pending.mapValues(\.challenge.expires)
@@ -254,7 +271,12 @@ package final class Service: @unchecked Sendable {
   private func answer(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage? {
     switch request {
     case .list(let after): return try page(after: after, uid: peer.uid)
-    case .history(let skip): return try history(skip: skip, uid: peer.uid)
+    case .history(let skip):
+      if skip == 0, var counted = quiet[peer.uid] {
+        defer { quiet[peer.uid] = counted }
+        try? writeCounts(&counted, all: true, uid: peer.uid)
+      }
+      return try history(skip: skip, uid: peer.uid)
     case .grants(let after): return try grantPage(after: after, uid: peer.uid)
     case .revoke(let filter): return try revoke(filter, uid: peer.uid)
     case .settle(let receipt):
@@ -277,7 +299,9 @@ package final class Service: @unchecked Sendable {
     case .setDefault(let limits):
       try vault.checkModern(uid: peer.uid)
       try check(limits)
-      guard try limits.tightens(vault.defaultLimits(uid: peer.uid)) else { return nil }
+      let old = try vault.defaultLimits(uid: peer.uid)
+      guard limits.tightens(old) else { return nil }
+      guard limits != old else { return .done }
       return try logged(request, uid: peer.uid) {
         try vault.setDefault(limits, uid: peer.uid)
         return .done
@@ -295,21 +319,25 @@ package final class Service: @unchecked Sendable {
       }
       let new = Limits(mode: limits.mode, minutes: limits.minutes, programs: entry.limits.programs)
       guard entry.isComplete, new.tightens(entry.limits) else { return nil }
+      guard new != entry.limits else { return .done }
       return try logged(request, uid: peer.uid) {
         try vault.tighten(name, to: new, uid: peer.uid)
         return .done
       }
     case .expire(let name, let date):
-      try allowed(request, uid: peer.uid) {
+      let old = try allowed(request, uid: peer.uid) {
         try vault.checkModern(uid: peer.uid)
         try Self.check(date: date)
+        return try vault.expiry(name, uid: peer.uid)
       }
+      guard date != old else { return .done }
       return try logged(request, uid: peer.uid) {
         try vault.expire(name, date: date, uid: peer.uid)
         return .done
       }
-    case .add(let name, let value, let description, let rule, let username):
+    case .add(let name, let value, let description, let rule, let username, let limits):
       do {
+        if let limits { try check(limits) }
         try check(name, value: value, description: description, rule: rule, username: username)
         try checkSpace(for: name, uid: peer.uid)
       } catch {
@@ -318,7 +346,8 @@ package final class Service: @unchecked Sendable {
       }
       return try logged(request, uid: peer.uid) {
         try add(
-          name, value: value, description: description, rule: rule, username: username, uid: peer.uid)
+          name, value: value, description: description, rule: rule, username: username, limits: limits,
+          uid: peer.uid)
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
@@ -426,7 +455,8 @@ package final class Service: @unchecked Sendable {
   }
 
   private func add(
-    _ name: String, value: String, description: String, rule: String, username: String?, uid: UserID
+    _ name: String, value: String, description: String, rule: String, username: String?,
+    limits: Limits?, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
     var details = StoredEntry.Details(
@@ -435,8 +465,9 @@ package final class Service: @unchecked Sendable {
     // v0.7.0 and its files have no kinds.
     if try vault.isSealed(uid: uid) {
       details.kind = Kind(rule: rule)
+      let normal = try vault.defaultLimits(uid: uid)
       details.limits =
-        production(name) || details.kind == .code ? .strictest : try vault.defaultLimits(uid: uid)
+        production(name) || details.kind == .code ? .strictest : limits?.stricter(normal) ?? normal
     }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
@@ -536,7 +567,10 @@ package final class Service: @unchecked Sendable {
         var names = grant.map { [$0.name] } ?? request.names(existing: true)
         if case .export = request {
           let all = try vault.all(uid: peer.uid)
-          guard all.damaged.isEmpty else { throw Failure("An isolated credential is damaged") }
+          // What was set aside would otherwise hold up every backup.
+          guard all.damaged.allSatisfy({ $0.reason == .setAside }) else {
+            throw Failure("An isolated credential is damaged")
+          }
           guard !all.entries.isEmpty else { throw Failure("No isolated credentials to back up") }
           names = all.entries.map(\.name)
         }
@@ -559,15 +593,15 @@ package final class Service: @unchecked Sendable {
     let limits = try self.limits(request, entries: entries, uid: peer.uid)
     let notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
     // Only where the limits matter, because other prompts can already be as long as allowed.
-    let isUnreadable =
-      try request.setsAside && vault.isUnreadable(id: request.deletedID ?? "", uid: peer.uid)
+    var problem: DamagedEntry?
+    if case .deleteDamaged(let id) = request { problem = try vault.problem(id: id, uid: peer.uid) }
     let isIncomplete = request.dependsOnLimits && entries.contains { !$0.isComplete }
     let text =
       (warned ? "REPEAT: earlier result unknown. " : "") + (isIncomplete ? "SETTINGS DAMAGED: " : "")
-      + (isUnreadable ? "SET ASIDE a file that cannot be read now and could be a good credential: " : "")
-      + request.prompt(
-        damaged: damaged, grant: grant, entries: entries.map(\.details), open: isOpen ? [] : open,
-        limits: limits, notices: notices)
+      + (problem.flatMap(Self.prompt)
+        ?? request.prompt(
+          damaged: damaged, grant: grant, entries: entries.map(\.details), open: isOpen ? [] : open,
+          limits: limits, notices: notices))
     guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
@@ -585,12 +619,28 @@ package final class Service: @unchecked Sendable {
       statement: try Approval.statement(
         challenge, request: Wire.encode(ClientMessage.request(request)), uid: peer.uid),
       keys: keys, entries: entries, fingerprints: fingerprints, grant: grant, leased: leased,
-      warned: warned, open: open, limits: limits, notices: notices)
+      warned: warned, open: open, limits: limits, notices: notices, problem: problem)
     try record(waiting, "attempt", uid: peer.uid)
     pending[peer] = waiting
     guard waiting.needsNoApproval else { return .challenge(challenge) }
     return .unlock(
       id: challenge.id, locks: challenge.locks, unlockingHandle: challenge.unlockingHandle)
+  }
+
+  /// What deleting an entry with a problem does. Nil if it is only damaged.
+  private static func prompt(_ entry: DamagedEntry) -> String? {
+    let file = "\(entry.id.prefix(12))" + (entry.name.map { " (\($0))" } ?? "")
+    switch entry.reason {
+    case .unreadable: return "set aside \(file), which cannot be read now and could be a good credential"
+    case .settings:
+      return "set aside the settings of \(entry.name ?? file), which cannot be read now. "
+        + "It then asks every time"
+    case .setAside:
+      return "delete for good \(file), which was set aside and could be a good credential"
+    case .repeated:
+      return "delete \(entry.id.prefix(12)), one of two credentials with the name \(entry.name ?? "?")"
+    case .newer, nil: return nil
+    }
   }
 
   /// What an approval, or using an entry without one, depends on.
@@ -831,8 +881,9 @@ package final class Service: @unchecked Sendable {
       let code = try OTP(stored: values[0]).code(at: date())
       return .code(digits: code.digits, seconds: code.seconds)
     case .check, .export: break
-    case .deleteDamaged(let id) where try vault.isUnreadable(id: id, uid: uid):
-      try vault.setAside(id: id, uid: uid)
+    case .deleteDamaged where waiting.setsAside:
+      // As the prompt said, even if the file can be read again by now.
+      try vault.setAside(waiting.problem!, uid: uid)
     case .delete, .deleteDamaged: try remove(id: waiting.request.deletedID!, uid: uid)
     // Opening the old value first proves that nobody changed the entry's rule on disk.
     case .rotate(_, let value): try save(value)
@@ -887,6 +938,12 @@ package final class Service: @unchecked Sendable {
       }
       try? vault.forget(warnings, uid: uid)
     }
+    let lost = waiting.entries.filter { !$0.isComplete }.map(\.details.name)
+    if waiting.request.keepsSettings, !lost.isEmpty {
+      return .warning(
+        "The settings of \(lost.joined(separator: ", ")) were damaged. It now asks every time, and any "
+          + "expiry date or notice is gone", .done)
+    }
     return .done
   }
 
@@ -918,15 +975,55 @@ package final class Service: @unchecked Sendable {
   private func logged(
     _ request: ServiceRequest, uid: UserID, _ work: () throws -> ServiceMessage
   ) throws -> ServiceMessage {
-    try record(request, "attempt", uid: uid)
+    func record(_ result: String) throws {
+      guard request.isQuiet else { return try self.record(request, result, uid: uid) }
+      try recordQuietly(request.action(), request.names, result, uid: uid)
+    }
+    try record("attempt")
     do {
       let reply = try work()
-      try? record(request, "success", uid: uid)
+      try? record("success")
       return reply
     } catch {
-      try? record(request, error is Denied ? "denied" : "failed", uid: uid)
+      try? record(error is Denied ? "denied" : "failed")
       throw error
     }
+  }
+
+  /// For what a program can repeat without anybody's approval. After many lines in one day, it counts
+  /// what is the same and writes that in one line, or a program could push out the older history.
+  private func recordQuietly(_ action: String, _ names: [String], _ result: String, uid: UserID) throws {
+    let day = Int(uptime() / 86_400)
+    var quiet = quiet[uid] ?? Quiet(day: day)
+    if quiet.day != day { (quiet.day, quiet.lines) = (day, 0) }
+    defer { self.quiet[uid] = quiet }
+    let names = names.isEmpty ? ["service"] : names
+    if quiet.lines + names.count <= Quiet.maximumLines {
+      try vault.record(action, names, result, uid: uid)
+      quiet.lines += names.count
+      return
+    }
+    // The name of a program can be anything, so it is left out.
+    let words = action.split(separator: " ")
+    let kind = ([words[0].prefix { $0 != "/" }] + words.dropFirst()).joined(separator: " ")
+    if quiet.counts.isEmpty { quiet.since = uptime() }
+    for name in names { quiet.counts[Quiet.Line(kind: kind, name: name, result: result), default: 0] += 1 }
+    try writeCounts(&quiet, all: uptime() - quiet.since > 3600, uid: uid)
+  }
+
+  private func writeCounts(_ quiet: inout Quiet, all: Bool, uid: UserID) throws {
+    let due = quiet.counts.filter { all || $0.value >= 100 }.sorted {
+      ($1.value, $0.key.name) < ($0.value, $1.key.name)
+    }
+    for (index, (line, count)) in due.enumerated() where index < 20 {
+      try vault.record("times/\(count) \(line.kind)", [line.name], line.result, uid: uid)
+      quiet.counts[line] = nil
+    }
+    let rest = due.dropFirst(20)
+    guard !rest.isEmpty else { return }
+    try vault.record(
+      "times/\(rest.reduce(0) { $0 + $1.value }) other", ["\(rest.count)-more"], "counted", uid: uid)
+    for (line, _) in rest { quiet.counts[line] = nil }
   }
 
   private func logRejected(
@@ -963,7 +1060,7 @@ package final class Service: @unchecked Sendable {
     let action = waiting.request.action(waiting.grant)
     let names = waiting.entries.map(\.details.name)
     let asked = names.filter { !waiting.open.contains($0) }
-    try vault.record(action + " open", names.filter(waiting.open.contains), result, uid: uid)
+    try recordQuietly(action + " open", names.filter(waiting.open.contains), result, uid: uid)
     if !asked.isEmpty { try vault.record(action, asked, result, uid: uid) }
   }
 
@@ -992,7 +1089,7 @@ extension ServiceRequest {
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
     case .deleteLogin(let name, let code): return Login(name: name).parts(code: code)
     case .deleteDamaged(let id): return ["damaged/\(id)"]
-    case .add(let name, _, _, _, _), .setUsername(let name, _), .delete(let name), .describe(let name, _),
+    case .add(let name, _, _, _, _, _), .setUsername(let name, _), .delete(let name), .describe(let name, _),
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _),
@@ -1079,6 +1176,22 @@ extension ServiceRequest {
   }
 
   /// Whether it may also be used on a file that cannot be read.
+  /// Changes something else, and would keep the settings as they are.
+  var keepsSettings: Bool {
+    switch self {
+    case .rotate, .describe, .protect, .setUsername, .rename, .renameLogin: return true
+    default: return false
+    }
+  }
+
+  /// Needs no approval, although it writes to the history.
+  var isQuiet: Bool {
+    switch self {
+    case .limit, .setDefault, .expire: return true
+    default: return false
+    }
+  }
+
   var setsAside: Bool {
     if case .deleteDamaged = self { return true }
     return false
