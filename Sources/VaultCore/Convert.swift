@@ -36,9 +36,10 @@ extension PlainVault {
     for id in grants.damaged {
       try vault.keepDamaged("grant-" + id, files.salvage(grantFile(id, uid: uid), limit: Wire.limit))
     }
-    let lines: [String]
+    var lines: [String]
     do { lines = try historyLines(uid: uid) } catch is Damaged {
-      lines = []
+      let date = ISO8601DateFormatter().string(from: Date())
+      lines = ["\(date) WARNING: the older history is damaged and was kept apart"]
       for name in ["history.log", "history.log.old"] {
         let file = user(uid).appendingPathComponent(name)
         guard files.exists(file) else { continue }

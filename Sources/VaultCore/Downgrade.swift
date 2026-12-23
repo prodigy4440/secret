@@ -18,7 +18,11 @@ package struct DowngradePlan: Codable, Equatable {
 /// Going back to v0.7.0. The encrypted vault stays where it is until v0.7.0 has really taken over.
 extension PlainVault {
   /// Says that the files here were made for v0.7.0, and what they were.
-  struct Prepared: Codable, Equatable { let digest: String }
+  struct Prepared: Codable, Equatable {
+    let digest: String
+    /// Apart, because uses after the preparation are added there.
+    var history: String
+  }
 
   /// v0.7.0 removes every file that begins like this when it starts, so its absence shows that it ran.
   static let canary = ".tmp-downgrade"
@@ -51,8 +55,24 @@ extension PlainVault {
     else { throw Failure("The files for v0.7.0 are not complete. Nothing has changed") }
     try files.write(Data(), to: canary(uid), replacing: true) { _ in }
     try files.write(
-      JSONEncoder().encode(Prepared(digest: digest(uid: uid))), to: marker(uid), replacing: true
+      JSONEncoder().encode(Prepared(digest: digest(uid: uid), history: historyDigest(uid: uid))),
+      to: marker(uid), replacing: true
     ) { _ in }
+  }
+
+  /// Adds to the history that v0.7.0 will find, without looking like a change that it made.
+  func recordPrepared(_ action: String, _ names: [String], _ result: String, uid: UserID) throws {
+    try record(action, names, result, uid: uid)
+    guard var prepared = try prepared(uid: uid) else { return }
+    prepared.history = try historyDigest(uid: uid)
+    try files.write(JSONEncoder().encode(prepared), to: marker(uid), replacing: true) { _ in }
+  }
+
+  /// Nil if the marker is damaged.
+  private func prepared(uid: UserID) throws -> Prepared? {
+    let data: Data
+    do { data = try files.read(marker(uid), limit: Wire.limit) } catch is Damaged { return nil }
+    return try? JSONDecoder().decode(Prepared.self, from: data)
   }
 
   private func place(_ data: Data, to file: URL) throws { try files.place(data, to: file) }
@@ -65,31 +85,39 @@ extension PlainVault {
   /// Whether v0.7.0 has used the files since they were made for it. If it only started, for example
   /// because its update failed, they are just as before.
   func hasTakenOver(uid: UserID) throws -> Bool {
-    let prepared = try? JSONDecoder().decode(
-      Prepared.self, from: files.read(marker(uid), limit: Wire.limit))
     // Without a readable digest, the files could be newer than the vault.
-    return try prepared?.digest != digest(uid: uid)
+    guard let prepared = try prepared(uid: uid) else { return true }
+    return try prepared.digest != digest(uid: uid) || prepared.history != historyDigest(uid: uid)
   }
 
   func hasStarted(uid: UserID) -> Bool { !files.exists(canary(uid)) }
 
   /// Of every file that v0.7.0 can change, so that any use of it is noticed.
   private func digest(uid: UserID) throws -> String {
-    var hash = SHA256()
-    func add(_ file: URL, _ name: String) throws {
-      let data = try files.read(file, limit: historyLimit + Wire.limit)
-      hash.update(data: Data("\(name) \(data.count)\n".utf8) + data)
-    }
-    for name in ["keys.json", "history.log", "history.log.old"] {
-      let file = user(uid).appendingPathComponent(name)
-      if files.exists(file) { try add(file, name) }
-    }
+    var names = ["keys.json"]
     for folder in ["entries", "grants", "unresolved"] {
       let url = user(uid).appendingPathComponent(folder)
       guard files.exists(url) else { continue }
-      for name in try files.list(url).sorted() where !name.hasPrefix(".tmp-") {
-        try add(url.appendingPathComponent(name), folder + "/" + name)
+      names += try files.list(url).sorted().filter { !$0.hasPrefix(".tmp-") }.map { folder + "/" + $0 }
+    }
+    return try digest(of: names, uid: uid)
+  }
+
+  private func historyDigest(uid: UserID) throws -> String {
+    try digest(of: ["history.log", "history.log.old"], uid: uid)
+  }
+
+  private func digest(of names: [String], uid: UserID) throws -> String {
+    var hash = SHA256()
+    for name in names {
+      let file = user(uid).appendingPathComponent(name)
+      guard files.exists(file) else { continue }
+      var data: Data
+      do { data = try files.read(file, limit: historyLimit + Wire.limit) } catch is Damaged {
+        // One bad file must not block the return. It was not like this when it was made.
+        data = Data("damaged".utf8) + files.salvage(file, limit: historyLimit + Wire.limit)
       }
+      hash.update(data: Data("\(name) \(data.count)\n".utf8) + data)
     }
     return hash.finalize().map { String(format: "%02x", $0) }.joined()
   }
@@ -102,12 +130,15 @@ extension Vault {
   /// After a return from v0.7.0. Runs before anything else looks at a user's files.
   func settleDowngrade(_ uid: UserID) throws {
     guard sealing, plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return }
+    let vault = plain.user(uid).appendingPathComponent(Self.sealedName)
     if try plain.hasTakenOver(uid: uid) {
       // Its files can hold newer values, so they are converted again.
-      let vault = plain.user(uid).appendingPathComponent(Self.sealedName)
       if plain.files.exists(vault) {
         try plain.files.rename(vault, to: free(Self.asideName, uid))
       }
+    } else if plain.files.exists(vault) {
+      // The user went back, and was told that this ends all access.
+      try SealedVault(folder: vault, files: plain.files, uid: uid).deleteAllGrants()
     }
     try plain.cancelPrepared(uid: uid)
   }
@@ -162,11 +193,29 @@ extension Vault {
     try plain.cancelPrepared(uid: uid)
   }
 
-  /// Credentials that only the vault from before v0.7.0 took over still has.
+  /// Credentials that only the vault from before v0.7.0 took over still has, and those that v0.7.0
+  /// changed although nothing was prepared for it.
   func namesLeftBehind(uid: UserID) throws -> [String] {
-    guard let vault = try open(uid), let old = aside(uid), old.isUnlocked else { return [] }
+    guard let vault = try open(uid) else { return [] }
+    let changed = try changedByOldVersion(vault, uid)
+    guard let old = aside(uid), old.isUnlocked else { return changed }
     let now = Set(try vault.all().items.map(\.details.name))
-    return try old.all().items.map(\.details.name).filter { !now.contains($0) }.sorted()
+    return try Set(old.all().items.map(\.details.name).filter { !now.contains($0) } + changed).sorted()
+  }
+
+  /// Every change here also removes the older copy, so a copy that differs comes from v0.7.0.
+  func changedByOldVersion(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
+    guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
+    let all = try vault.all()
+    // Without them, a copy could only seem to differ.
+    guard !all.problems.contains(where: { $0.reason == .unreadable }) else { return [] }
+    let damaged = Set(all.problems.compactMap(\.name))
+    return try plain.all(uid: uid).entries.map(\.name).filter { name in
+      if damaged.contains(name) { return false }
+      let new = all.items.first { $0.details.name == name }
+      return try new.map { try vault.credential(id: $0.id).stored != plain.entry(name, uid: uid).stored }
+        ?? true
+    }.sorted()
   }
 }
 

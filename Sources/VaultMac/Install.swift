@@ -330,12 +330,14 @@ package enum Installer {
       for path in files { try remove(path + ".old") }
       return
     }
+    // Stopped first, so that the new version cannot take the vault it made for the finished one.
+    try stop()
+    try removeArriving()
     for path in files where exists(path + ".old") {
       // Renaming a file onto another name of the same file does nothing, so remove what is left.
       guard rename(path + ".old", path) == 0 else { throw Failure("Cannot restore \(path)") }
       try remove(path + ".old")
     }
-    try stop()
     try start()
   }
 
@@ -455,9 +457,27 @@ package enum Installer {
     }
   }
 
+  /// Whether a new vault is growing. One that waits for its user does not count.
   private static func isConverting() -> Bool {
     let users = (try? FileManager.default.contentsOfDirectory(atPath: data + "/users")) ?? []
-    return users.contains { exists(data + "/users/" + $0 + "/" + Vault.arrivingName) }
+    return users.contains { user in
+      ["", "/records", "/notes", "/history"].contains { folder in
+        var info = stat()
+        let path = data + "/users/" + user + "/" + Vault.arrivingName + folder
+        return lstat(path, &info) == 0 && time(nil) - info.st_mtimespec.tv_sec < 20
+      }
+    }
+  }
+
+  /// Tells the running service whether its update can still be taken back. An older version puts its own
+  /// program back before it stops this one, so the file itself is compared too.
+  package static func updateCheck() -> @Sendable () -> Bool {
+    @Sendable func number() -> UInt64? {
+      var info = stat()
+      return lstat(program, &info) == 0 ? info.st_ino : nil
+    }
+    let mine = number()
+    return { exists(program + ".old") || number() != mine }
   }
 
   private static func removeArriving() throws {

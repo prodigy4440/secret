@@ -732,23 +732,23 @@ class ServiceTests: ServiceTestCase {
         try send(.status, from: Peer(uid: 0, connection: UUID())),
         .status(version: VaultCore.version, enrolled: false, entries: number), line: line)
     }
-    // Bob's two, a key, two credentials and one for the vault. Alice's older folder no longer counts.
-    try check(6)
+    // Bob's two. For Alice a key and two credentials, the two that v0.7.0 would still find, and one.
+    try check(8)
     let file = folder.appendingPathComponent("records/\(first)")
     let good = try Disk.read(file)
     try Disk.write(Data("junk".utf8), to: file)
-    try check(5)
+    try check(7)
     // A copy of another credential is not a second one.
     try Disk.write(Disk.read(folder.appendingPathComponent("records/\(second)")), to: file)
-    try check(5)
+    try check(7)
     let newer = #"{"format":"secret-vault","id":"\#(first)","minimum":2,"type":"credential","version":2}"#
     try Disk.write(Data(newer.utf8) + [10], to: file)
-    try check(5)
+    try check(7)
     try Disk.write(good, to: file)
     try Disk.write(Data(), to: folder.appendingPathComponent("key"))
-    try check(6)
+    try check(8)
     try Disk.write(Data(), to: folder.appendingPathComponent("key.copy"))
-    try check(2)
+    try check(5)
   }
 
   func testOnlyTheServiceItselfCleansUp() throws {

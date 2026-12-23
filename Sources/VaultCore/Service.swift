@@ -236,6 +236,10 @@ package final class Service: @unchecked Sendable {
     case .downgrade:
       try vault.checkReady(for: .propose(change), uid: uid)
       try vault.prepareDowngrade(uid: uid)
+      for (peer, waiting) in pending where peer.uid == uid && waiting.request.changesVault {
+        pending[peer] = nil
+        try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
+      }
       try? vault.record("downgrade", ["service"], "success", uid: uid)
     case .signing(let key, let handle):
       try vault.replaceSigning(key, handle: handle, uid: uid)
@@ -712,6 +716,8 @@ package final class Service: @unchecked Sendable {
     let grant = waiting.grant
     do {
       let keys = try approve(waiting)
+      // An update or a downgrade may have begun since.
+      try vault.checkReady(for: request, uid: peer.uid)
       // The prompt may have been open for a while.
       guard try vault.keys(uid: peer.uid) == waiting.keys,
         try fingerprints(waiting, uid: peer.uid) == waiting.fingerprints
