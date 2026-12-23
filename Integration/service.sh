@@ -41,6 +41,8 @@ answers() { [[ "$("$link" service health)" = "$1 "* ]]; }
 content() { sudo find "$data/users" -type f -not -name history.log -exec shasum {} + | sort; }
 
 echo "Building test versions"
+# Together, because two fetches at the same time block each other.
+git fetch -q --depth 1 origin refs/tags/v0.6.0:refs/tags/v0.6.0 refs/tags/v0.7.0:refs/tags/v0.7.0
 variant() { # name, file to change, sed expression
   mkdir -p "$work/$1.src"
   cp -R Sources Integration "$work/$1.src/"
@@ -59,7 +61,6 @@ variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 variant blind VaultMac/Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Released versions, for the updates that people will really do.
 released() { # name, tag
-  git fetch -q --depth 1 origin "refs/tags/$2:refs/tags/$2"
   mkdir "$work/$1.src"
   git archive "$2" | tar -x -C "$work/$1.src"
   "$work/$1.src/Integration/build.sh" "$work/$1" "$work/$1.src"

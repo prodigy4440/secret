@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-# Other systems share this part, so it may use only what they have too.
-if grep -nE '^ *(@[A-Za-z_]+ )*(package |private |internal )?import ' Sources/VaultCore/*.swift |
-  grep -vE 'import (CryptoKit|Foundation)$'; then
+# Other systems share this part, so it may use only what they have too. Any other line with this word
+# is refused as well, even in a comment, so that no spelling gets past.
+if grep -rnE --include='*.swift' '(^|[[:space:];])import[[:space:]]' Sources/VaultCore |
+  grep -vE ':[0-9]+:import (CryptoKit|Foundation)$'; then
   echo "Sources/VaultCore may import only CryptoKit and Foundation." >&2
   exit 1
 fi
