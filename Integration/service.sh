@@ -208,11 +208,15 @@ for _ in $(seq 120); do ! leftovers && answers "$current" 2>/dev/null && break; 
 check "old version returns when the user's half dies" answers "$current"
 check "old program restored" test "$(shasum < "$folder/bin/secret")" = "$program"
 refuse "no files left behind" leftovers
+# Time to stop the user's half before it is asked.
+printf 'wait healthy' > "$plan-stage"
 (printf 'yes\n'; sleep 60) | "$work/newer" service update > "$work/output" 2>&1 &
 half=$!
 for _ in $(seq 100); do sudo cmp -s "$folder/bin/secret" "$work/newer" && break; sleep 0.2; done
 # It can no longer answer, so the administrator's half ends up waiting for it.
 kill -STOP "$half"
+rm "$plan-stage"
+sleep 7
 for _ in $(seq 60); do answers 99.0.0 2>/dev/null && break; sleep 0.5; done
 sleep 3
 check "control: the new version waits to be kept" answers 99.0.0
