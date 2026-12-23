@@ -85,9 +85,14 @@ package enum EnclaveKeys {
     }
     done.wait()
     switch (result.error as? LAError)?.code {
-    case .userFallback, .biometryLockout, .biometryNotAvailable, .biometryNotEnrolled: return true
+    case .userFallback, .biometryLockout, .biometryNotAvailable, .biometryNotEnrolled,
+      // A keyboard with Touch ID that has gone away.
+      .biometryDisconnected, .biometryNotPaired:
+      return true
     default:
       guard result.error == nil else { throw Denied("Authentication failed") }
+      // Should the key ask again, only a fingerprint helps.
+      context.localizedFallbackTitle = ""
       return false
     }
   }
