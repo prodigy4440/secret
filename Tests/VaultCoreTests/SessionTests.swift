@@ -303,8 +303,14 @@ final class SessionTests: ServiceTestCase {
     now = start + 600
     let both = ServiceRequest.read(names: ["app/ask", "app/key"], purpose: .show)
     XCTAssertNotNil(try use(both, from: first).prompt)
+    // Also if the approval opens a session for another credential.
+    try add("app/other")
+    try set("app/other", session)
+    let more = ServiceRequest.read(names: ["app/other", "app/key"], purpose: .show)
+    XCTAssertNotNil(try use(more, from: first).prompt)
     now = start + 901
     XCTAssertTrue(try isAsked(first))
+    XCTAssertFalse(try isAsked(first, read("app/other")))
   }
 
   func testOnlyUsesAreCovered() throws {
