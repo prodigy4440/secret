@@ -396,6 +396,15 @@ final class BackupTests: XCTestCase {
     ] {
       XCTAssertNotEqual(try opened(content), "accepted", content)
     }
+    // In other encodings, a part of a character can look like a quotation mark.
+    let hidden = row(#","kind":"password","kind":"decoy","mode":"open""#)
+      .replacingOccurrences(of: #""description":"""#, with: #""description":"\u{2200}::::""#)
+    for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian] {
+      let content = try XCTUnwrap(#"{"entries":[\#(hidden)]}"#.data(using: encoding))
+      let file = try Backup.encrypt(content, passphrase: Self.passphrase, cost: Self.cost)
+      XCTAssertTrue(
+        message { _ = try Backup.open(file, passphrase: Self.passphrase) }.contains("Not a supported"))
+    }
     // Text that only looks like a field is fine.
     let text = good.replacingOccurrences(of: #""description":"""#, with: #""description":"\",\"kind\":\"x""#)
     XCTAssertEqual(try opened(#"{"entries":[\#(text)]}"#), "accepted")

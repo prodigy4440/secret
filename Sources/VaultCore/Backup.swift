@@ -258,7 +258,8 @@ package enum Backup {
   }
 
   private static func decode(_ content: Data) throws -> [BackupEntry] {
-    guard let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
+    // The readers of JSON also accept UTF-16 and UTF-32, which always have zero bytes. UTF-8 never does here.
+    guard !content.contains(0), let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
       Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: Any]],
       // JSONDecoder below could choose another one of two equal fields.
       fields(in: content) == fields(of: json)

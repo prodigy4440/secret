@@ -262,7 +262,7 @@ versions 1-3    PBKDF2-HMAC-SHA256(passphrase, salt, rounds)
 Argon2id has version 19, one lane and a result of 32 bytes. A reader refuses less than 65,536 KiB or
 3 passes, and more than 524,288 KiB or 16 passes, **before it uses any memory**.
 
-The content is a JSON object with one field, `entries`, a list of objects. No name appears twice.
+The content is a JSON object in UTF-8 with one field, `entries`, a list of objects. No name appears twice.
 
 | Field | Since | Meaning |
 |---|---|---|

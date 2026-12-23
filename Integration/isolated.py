@@ -1099,7 +1099,7 @@ def backups_keep_modes():
         note.write_text("junk")
     assert "The settings of fits are damaged" in run("backup", str(file), steps=twice)
     # A file from a release has no modes.
-    old = work / "old.backup"
+    old = work / "release.backup"
     reset()
     put(l=("value-l", "", ""))
     run("set", "a", steps=[(HIDDEN, "value-a\n")])
