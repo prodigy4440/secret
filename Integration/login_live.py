@@ -1,5 +1,5 @@
 """Runs login-live.sh with a test build, playing the person and Claude Code:
-login_live.py NEW_PROGRAM keep|back [SCRIPT]"""
+login_live.py NEW_PROGRAM keep|back|broken|interrupt"""
 import os
 import pathlib
 import sys
@@ -13,13 +13,15 @@ import terminals  # noqa: E402
 
 CANCEL = pathlib.Path("/private/tmp/secret-fixture-software-keys-cancel")
 KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
-new, choice = sys.argv[1:3]
-script = sys.argv[3] if len(sys.argv) > 3 else str(here / "login-live.sh")
+new, mode = sys.argv[1:]
 CLAUDE = r'''#!/usr/bin/env python3
-"""Pretends to be Claude Code: starts the server and calls the tool it was asked to call."""
+"""Pretends to be Claude Code: starts the server, calls the tool and never repeats the answer."""
 import json, re, subprocess, sys
-server = json.load(open(sys.argv[sys.argv.index("--mcp-config") + 1]))["mcpServers"]["live"]
-name = re.search(r"with name (\S+?)\. ", sys.argv[sys.argv.index("-p") + 1])[1]
+def option(name): return sys.argv[sys.argv.index(name) + 1]
+assert option("--output-format") == "stream-json"
+server = json.load(open(option("--mcp-config")))["mcpServers"]["live"]
+tool = re.search(r"Call the (\w+) tool", option("-p"))[1]
+name = re.search(r"with name (\S+?)\. ", option("-p"))
 process = subprocess.Popen([server["command"], *server["args"]], stdin=-1, stdout=-1, text=True)
 def send(**message):
     process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
@@ -27,8 +29,11 @@ def send(**message):
 send(id=1, method="initialize", params={"protocolVersion": "2025-11-25"})
 process.stdout.readline()
 send(method="notifications/initialized")
-send(id=2, method="tools/call", params={"name": "secret_otp", "arguments": {"name": name}})
-print(json.loads(process.stdout.readline())["result"]["content"][0]["text"])
+send(id=2, method="tools/call", params={"name": tool, "arguments": {"name": name[1]} if name else {}})
+result = json.loads(process.stdout.readline())["result"]
+print(json.dumps({"type": "user", "message": {"role": "user", "content": [
+    {"type": "tool_result", "tool_use_id": "1", "content": result["content"]}]}}))
+print(json.dumps({"type": "result", "result": "Done."}))
 '''
 PASTE = """#!/usr/bin/env python3
 import subprocess
@@ -48,38 +53,57 @@ def approve(_):
 
 
 def shown_password(text):
-    return text.split("Password:   ")[1].split()[0] + "\n"
+    return text.split("Password:   ")[-1].split()[0] + "\n"
 
 
 def look(_):
-    """Leaves the script time to see the clipboard, as a person would."""
     time.sleep(4)
     return "\n"
 
 
+def interrupt(_):
+    """Ctrl-C, once the part with administrator rights is at work."""
+    time.sleep(3)
+    return "\x03"
+
+
+START = ("have a backup you made after your last change? Type yes to continue: ", "yes\n")
+APPROVE = ("will be able to use your isolated credentials", "")
+YES = ("Type yes to continue: ", "yes\n")
+COPIED = ("Press Return to clear early.", look)
+if mode == "broken":
+    steps = [START, APPROVE, YES]
+elif mode == "interrupt":
+    steps = [START, APPROVE, YES, ("macOS needs your administrator password.", interrupt)]
+else:
+    # The run before "back" was interrupted after it updated the service, so nothing is left to approve.
+    steps = [START, *([APPROVE, YES] if mode == "keep" else []),
+             ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
+             ("Is it the same? Type yes or no: ", "yes\n"), COPIED, COPIED,
+             ("6 of 9.", cancel), ("7 of 9.", approve),
+             ("Did the prompt say that? Type yes or no: ", "yes\n"),
+             ("Type keep or back: ", mode + "\n"), *([APPROVE, YES] if mode == "back" else [])]
 with tempfile.TemporaryDirectory() as folder:
     for name, text in (("claude", CLAUDE), ("pbpaste", PASTE)):
         path = pathlib.Path(folder) / name
         path.write_text(text)
         path.chmod(0o755)
-    wait = "Press Return to clear early."
-    steps = [("Type yes to continue: ", "yes\n"), ("Type yes to continue: ", "yes\n"),
-             ("Touch ID): ", "made-up\n"),
-             ("Password: ", shown_password),
-             ("skip): ", KEY + "\n"), ("Is it the same? Type yes or no: ", "yes\n"),
-             (wait, look),
-             (wait, look),
-             ("6 of 9.", cancel), ("7 of 9.", approve),
-             ("Did the prompt say that? Type yes or no: ", "yes\n"), ("Type keep or back: ", choice + "\n")]
-    if choice == "back":
-        steps.append(("Type yes to continue: ", "yes\n"))
     try:
-        status, output = terminals.drive(script, [new], steps, {
+        status, output = terminals.drive(str(here / "login-live.sh"), [new], steps, {
             "PATH": folder + ":" + os.environ["PATH"], "FIXTURE_AGENT": "claude"}, limit=150)
     finally:
         CANCEL.unlink(missing_ok=True)
 print(output)
-shown = output.split("== 3 of 9.")[1].split("== 4 of 9.")[0]
-expected = shown.split("It should be: ")[1].split("\n")[0].split(" or ")
-assert any(code in shown.split("It should be: ")[0] for code in expected), shown
-assert status == 0 and output.rstrip().endswith("PASSED") and "FAILED" not in output
+print("status", status)
+assert "Stopped unexpectedly" not in output
+if mode == "broken":
+    assert status != 0 and "FAILED  update" in output and "is still running" in output
+elif mode == "interrupt":
+    assert status != 0 and "may still be finishing" in output and "live-check/old' service update" in output
+else:
+    assert status == 0 and output.rstrip().endswith("PASSED") and "FAILED" not in output
+    assert ("An earlier run did not finish" in output) == (mode == "back")
+    shown, expected = output.split("== 3 of 9.")[1].split("== 4 of 9.")[0].split("It should be: ")
+    assert any(code in shown for code in expected.split("\n")[0].split(" or ")), shown
+    # The one that is cancelled never gets as far as showing its text.
+    assert output.count("Service prompt: ") == 8 - 1, "the script promises eight prompts"

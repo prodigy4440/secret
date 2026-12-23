@@ -82,7 +82,7 @@ The service accepts only the exact version you approved. Extract the new release
 
 ```sh
 ./install.sh               # Also updates the agent guide
-./secret service update    # Shows the version and code hash to approve
+./secret service update    # Only with the service. Shows the version and code hash to approve
 ```
 
 If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
@@ -90,7 +90,7 @@ If the new version does not start or cannot read your credentials, the old one i
 **Stay on v0.7.0 or later once you have [logins](#logins) or [codes](#authenticator-codes).** Going back works the same way with an older release, but v0.6.0 does not know about them:
 
 - Codes stay encrypted but cannot be used there. Never run `secret move NAME --to login` on one, because v0.6.0 would put the setup key in the login Keychain.
-- `secret backup` refuses while codes exist and leaves out usernames. Changing a password removes its username.
+- `secret backup` refuses while codes exist and leaves out usernames. Any change to a password there, including its name, description or protection, removes its username.
 - Before you go back, run `secret access revoke --all`. v0.6.0 cannot use agent access to a code, but does not remove it with the code either.
 
 ### Move to a new Mac

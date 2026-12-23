@@ -1,6 +1,6 @@
 ## Secret 0.7.0 for macOS 13 and later
 
-This release adds logins and authenticator codes. A login keeps a username, password and code under one name. Both need the isolated service from 0.6.0.
+This release adds logins and authenticator codes. A login keeps a username, password and code under one name. Both need the isolated service, which `secret service install` sets up.
 
 **New**
 
@@ -18,12 +18,12 @@ This release adds logins and authenticator codes. A login keeps a username, pass
 
 **Updating**
 
-Run `./install.sh`, then `./secret service update` inside the extracted folder. Your credentials and agent access stay as they are. Restart open agent sessions afterwards.
+Run `./install.sh` inside the extracted folder. If you use the isolated service, then run `./secret service update` there too. If you do not, nothing else changes. Run `secret service install` only if you want logins, codes or isolated credentials. Your credentials and agent access stay as they are. Restart open agent sessions afterwards.
 
 **Stay on 0.7.0 or later once you have logins or codes.** 0.6.0 does not know about them:
 
 - Never run `secret move NAME --to login` on a code in 0.6.0. It would put the setup key in the login Keychain.
-- 0.6.0 refuses to back up while codes exist. It leaves usernames out of backups, and removes a username when you change its password.
+- 0.6.0 refuses to back up while codes exist. It leaves usernames out of backups, and removes the username of a password when you change anything about it, including its name, description or protection.
 - 0.6.0 cannot open a backup that contains usernames or codes.
 - Before going back, run `secret access revoke --all`. Otherwise agent access to a code can return with a later code of the same name.
 

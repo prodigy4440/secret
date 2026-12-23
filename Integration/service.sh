@@ -232,18 +232,34 @@ sudo mv "$entry" "$data/users/$(id -u)/test.saved"
 if code_checks; then ok "logins and codes"; else bad "logins and codes"; fi
 
 echo "Checking the guided live check, from v0.6.0 and back"
+saved="$HOME/.local/state/secret/live-check"
+live() { FIXTURE_STORE="$work/commands/store.json" python3 Integration/login_live.py "$1" "$2" > "$work/output" 2>&1; }
 if service "$work/released" yes update; then ok "v0.6.0 runs"; else bad "v0.6.0 runs"; fi
 check "an entry saved by v0.6.0" isolated generate moving/kept
 value() { isolated run --env V=moving/kept -- /bin/sh -c 'printf %s "$V" | shasum -a 256'; }
 kept=$(value)
+if live "$work/broken" broken; then ok "live check with a broken version"; else bad "live check with a broken version"; fi
+check "v0.6.0 still answers" answers 0.6.0
+refuse "nothing saved is left" test -e "$saved"
+printf 'wait program' > "$plan-stage"
+if live "$secret" interrupt; then ok "live check stopped during the update"; else bad "live check stopped during the update"; fi
+rm "$plan-stage"
+check "the program to go back to was kept" cmp "$saved/old" "$work/released"
+for _ in $(seq 60); do answers "$current" 2>/dev/null && break; sleep 0.5; done
+check "the update finished by itself" answers "$current"
+# The next run still offers to go back to v0.6.0.
 for choice in back keep; do
-  if FIXTURE_STORE="$work/commands/store.json" python3 Integration/login_live.py "$secret" $choice > "$work/output" 2>&1; then
+  if live "$secret" $choice; then
     ok "live check, then $choice"
   else bad "live check, then $choice"; fi
   if [[ $choice = back ]]; then expected=0.6.0; else expected=$current; fi
   check "then version $expected answers" answers "$expected"
   check "the entry is unchanged" test "$(value)" = "$kept"
+  refuse "nothing saved is left" test -e "$saved"
+  # The second time with agent access that must survive.
+  if [[ $choice = back ]]; then check "agent access" isolated access allow codex moving/kept; fi
 done
+check "agent access kept" grep -q moving/kept <<< "$(isolated access list)"
 check "delete" isolated delete moving/kept --yes
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
 sudo mv "$data/users/$(id -u)/test.saved" "$entry"

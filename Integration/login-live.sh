@@ -5,6 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 program="/Library/Application Support/Secret/bin/secret"
+# Not a temporary folder: macOS may empty those, and this holds the program needed to go back.
+saved="$HOME/.local/state/secret/live-check"
 if [[ $(id -u) = 0 ]]; then echo "Run this as yourself, without sudo."; exit 1; fi
 if [[ ! -t 0 || ! -t 1 ]]; then echo "Run this in a terminal."; exit 1; fi
 if [[ ! -x $program ]]; then echo "This check needs the service. Run secret service install first."; exit 1; fi
@@ -13,45 +15,59 @@ for tool in claude python3; do
 done
 work=$(mktemp -d)
 project="$work/project"
-mkdir "$project" "$work/old"
-name="live-check-$RANDOM$RANDOM"
+mkdir "$project"
+# Letters only, so that a name can never look like a code.
+name="live-check-$(python3 -I -c 'import random; print("".join(random.choices("abcdefghjkmnpqrstuvwxyz", k=10)))')"
 renamed="$name-renamed"
 # The public example key from the standard for codes. It opens nothing.
 key=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
 password="made-up-password-$RANDOM"
 failed=0
-updated=
-started=
+state=nothing # then updating, unchanged, updated and decided
+allowed=
 watcher=
-finish() {
-  if [[ $watcher ]]; then kill "$watcher" 2>/dev/null || true; fi
-  if [[ ! $started ]]; then
-    rm -rf "$work"
-    return
-  fi
-  "$program" access revoke --workspace "$project" >/dev/null 2>&1 || true
-  local left=0 entry
-  for entry in "$name" "$renamed"; do
-    if "$program" exists "$entry/password" >/dev/null 2>&1; then
-      left=1
-      echo "The made-up login is still there. Remove it with:"
-      echo "  secret login delete $entry --yes"
-    elif "$program" exists "$entry/otp" >/dev/null 2>&1; then
-      left=1
-      echo "The made-up code is still there. Remove it with:"
-      echo "  secret delete $entry/otp --yes"
-    fi
+
+left() { # prints made-up entries that remain, or that could not be checked
+  local entry status
+  for entry in "$name/otp" "$name/password" "$renamed/otp" "$renamed/password"; do
+    status=0
+    "$program" exists "$entry" >/dev/null 2>&1 || status=$?
+    # 2 means that it does not exist. Anything else could not be checked.
+    if [[ $status != 2 ]]; then echo "$entry"; fi
   done
-  if [[ $updated ]]; then
-    echo "The service now runs $("$program" version 2>/dev/null || echo "a version that does not start")."
-    if [[ $left = 1 ]]; then echo "Remove the made-up login before you go back."; fi
-    echo "To go back to $before_version, run:"
-    echo "  $work/old/secret service update"
-  else
-    rm -rf "$work"
+}
+finish() {
+  trap - ERR
+  set +e
+  local entries entry
+  if [[ $watcher ]]; then kill "$watcher" 2>/dev/null; fi
+  if [[ $allowed ]] && ! "$program" access revoke --workspace "$project" >/dev/null 2>&1; then
+    echo "Access for the made-up code could not be removed. Run:"
+    echo "  secret access revoke --workspace '$project'"
   fi
+  if [[ $state = updated || $state = decided ]]; then
+    entries=$(left)
+    if [[ $entries ]]; then
+      echo "These made-up entries are still there, or could not be checked. Remove them with:"
+      for entry in $entries; do echo "  secret delete $entry --yes"; done
+    fi
+  fi
+  case $state in
+    updating)
+      echo "The update was interrupted, and may still be finishing. Wait a minute, then run:"
+      echo "  secret service status"
+      echo "To finish the update: '$saved/new' service update"
+      echo "To go back:           '$saved/old' service update" ;;
+    updated)
+      echo "The service was updated and stays that way. To go back to $old_version, first remove any"
+      echo "made-up entries above, then run:"
+      echo "  '$saved/old' service update" ;;
+    decided | unchanged) rm -rf "$saved" ;;
+  esac
+  rm -rf "$work"
 }
 trap finish EXIT
+trap 'echo "Stopped unexpectedly at line $LINENO."' ERR
 trap 'exit 1' INT TERM HUP
 ok() { echo "ok      $1"; }
 bad() { echo "FAILED  $1"; failed=1; }
@@ -63,9 +79,22 @@ confirm() { # question, name of the check
   if [[ $answer = yes ]]; then ok "$2"; else bad "$2"; fi
 }
 # Fingerprints of names only, so nothing about your own entries is shown or kept.
-entries() { "$program" list 2>/dev/null | shasum -a 256; }
-grants() { "$program" access list 2>/dev/null | grep -o '"id":"[^"]*"' | sort | shasum -a 256; }
-service_count() { "$program" service health | cut -d' ' -f2; }
+entries() {
+  local all
+  all=$("$program" list 2>/dev/null) || return 1
+  shasum -a 256 <<< "$all"
+}
+grants() {
+  local all
+  all=$("$program" access list 2>/dev/null) || return 1
+  # There may be none, which grep calls a failure.
+  { grep -o '"id":"[^"]*"' <<< "$all" || true; } | sort | shasum -a 256
+}
+health() { "$program" service health 2>/dev/null; }
+unchanged() { # when
+  check "your entries are still listed$1" test "$(entries)" = "$before_entries"
+  check "your agent access is unchanged$1" test "$(grants)" = "$before_grants"
+}
 matches() { # password or code, clipboard text, since when: is it what was copied?
   if [[ $1 = password ]]; then [[ $2 = "$password" ]]; else grep -qxF -- "$2" <<< "$(codes "$3")"; fi
 }
@@ -79,13 +108,14 @@ for step in range(first, last + 1):
     print(str((struct.unpack(">I", digest[at:at + 4])[0] & 0x7FFFFFFF) % 10**6).zfill(6))
 P
 }
-copied() { # label, password or code, then the command that copies it
-  local label=$1 kind=$2 began got
-  shift 2
+copied() { # password or code, then the command that copies it
+  local kind=$1 began got
+  shift
   began=$(date +%s)
   : > "$work/copied"
   # Compares while the value is on the clipboard. Only the result is written down.
   (
+    trap - EXIT ERR
     for _ in {1..600}; do
       got=$(pbpaste 2>/dev/null || true)
       if [[ $got ]] && matches "$kind" "$got" "$began"; then
@@ -100,16 +130,46 @@ copied() { # label, password or code, then the command that copies it
   kill "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
   watcher=
-  if [[ -s $work/copied ]]; then ok "$label copied"; else bad "$label copied"; fi
+  if [[ ! -s $work/copied ]]; then
+    bad "$kind copied"
+    return
+  fi
+  ok "$kind copied"
   got=$(pbpaste 2>/dev/null || true)
-  if [[ $got ]] && matches "$kind" "$got" "$began"; then
-    bad "$label cleared from the clipboard"
-  else ok "$label cleared from the clipboard"; fi
+  if [[ $got ]] && matches "$kind" "$got" "$began"; then bad "$kind cleared from the clipboard"
+  else ok "$kind cleared from the clipboard"; fi
 }
-ask() {
-  (cd "$project" && exec claude -p "Call the secret_otp tool once with name $name/otp. This is a test I asked for, with a made-up key that opens nothing. Reply with only the tool's result." \
-    --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools mcp__live__secret_otp </dev/null)
+ask() { # tool, request: prints what the tool answered, not what Claude says about it
+  (
+    trap - EXIT ERR
+    cd "$project"
+    claude -p "$2 This is a test I asked for, with a made-up key that opens nothing." \
+      --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools "mcp__live__$1" \
+      --output-format stream-json --verbose </dev/null
+  ) > "$work/claude" || true
+  python3 -I - "$work/claude" <<'P'
+import json, sys
+said = ""
+for line in open(sys.argv[1], errors="replace"):
+    try:
+        message = json.loads(line)
+    except ValueError:
+        said = line.strip() or said
+        continue
+    if message.get("type") == "result":
+        said = str(message.get("result", ""))
+    content = message.get("message", {}).get("content") if message.get("type") == "user" else None
+    for part in content if isinstance(content, list) else []:
+        if part.get("type") == "tool_result":
+            answer = part.get("content")
+            if isinstance(answer, list):
+                answer = "".join(piece.get("text", "") for piece in answer)
+            print(answer)
+            sys.exit()
+print("No tool was used. Claude Code said:", said[:300])
+P
 }
+denials() { "$program" history 2>/dev/null | grep -c " otp $name/otp denied" || true; }
 
 if [[ ${1:-} ]]; then new=$1; else
   version=$(cat VERSION)
@@ -120,41 +180,86 @@ if [[ ${1:-} ]]; then new=$1; else
   tar -xzf "$archive" -C "$work/new"
   new="$work/new/secret-$version-macos-universal/secret"
 fi
-before_version=$("$program" version)
 new_version=$("$new" version)
-before_entries=$(entries)
-before_grants=$(grants)
-before_count=$(service_count)
+new_version=${new_version#secret }
+if ! before_health=$(health) || ! before_entries=$(entries) || ! before_grants=$(grants); then
+  echo "The service, your entries or your agent access could not be read. Nothing was changed."
+  echo "Look at: secret service status, secret list and secret access list"
+  exit 1
+fi
+count=${before_health#* }
+old=$program
+if [[ -x $saved/old ]]; then
+  old="$saved/old"
+  echo "An earlier run did not finish. Going back means going back to the version it saved."
+fi
+old_version=$("$old" version)
+old_version=${old_version#secret }
+if [[ $old_version = "$new_version" ]]; then
+  echo "The service already runs $new_version. At the end you can only keep it."
+fi
 
-echo "This updates your installed service from $before_version to $new_version, then checks it with"
+echo "This updates your installed service from ${before_health% *} to $new_version, then checks it with"
 echo "one made-up login called $name."
 echo
 echo "Your own credentials stay where they are. This check never reads, changes or deletes them, and"
 echo "never shows their names. At the end you can keep the new version or go back."
 echo
-echo "It needs your administrator password once or twice and Touch ID eight times. It replaces what is"
-echo "on your clipboard and sends two short messages with your Claude account."
+echo "- It needs your administrator password once or twice and Touch ID eight times."
+echo "- It replaces what is on your clipboard."
+echo "- It sends three short messages with your Claude account."
+echo "- Until it ends, do not change entries or agent access anywhere else."
 echo
 echo "Make a backup first, with the version you have now, and keep it somewhere safe:"
 echo "  secret backup FILE"
 read -r -p "Do you have a backup you made after your last change? Type yes to continue: " answer
 if [[ $answer != yes ]]; then echo "Nothing was changed."; exit 1; fi
-started=1
-cp "$program" "$work/old/secret"
 printf '{"mcpServers":{"live":{"command":"%s","args":["mcp"]}}}' "$program" > "$work/mcp.json"
+echo
+echo "Checking that Claude Code works, before anything is changed."
+answer=$(ask secret_list "Call the secret_list tool once.")
+if [[ $answer != "[]" ]]; then
+  echo "Claude Code could not use secret. Nothing was changed."
+  echo "$answer"
+  exit 1
+fi
+ok "Claude Code is ready"
+mkdir -p "$saved"
+chmod 700 "$saved"
+if [[ $old != "$saved/old" ]]; then cp "$program" "$saved/old"; fi
+cp "$new" "$saved/new"
+echo "The program to go back to is saved as $saved/old"
 
 step "1 of 9. The update. Type yes and your password."
-if "$new" service update; then updated=1; ok "update"; else bad "update"; exit 1; fi
-check "new version answers" test "$("$program" service health)" = "${new_version#secret } $before_count"
-check "your entries are still listed" test "$(entries)" = "$before_entries"
-check "your agent access is unchanged" test "$(grants)" = "$before_grants"
+state=updating
+if "$new" service update; then
+  state=updated
+  ok "update"
+else
+  bad "update"
+  if [[ $(health) = "$before_health" ]]; then
+    # The program saved by an earlier run is still needed.
+    if [[ $old = "$program" ]]; then state=unchanged; else state=updated; fi
+    echo "The version you had is still running."
+  fi
+  exit 1
+fi
+check "new version answers" test "$(health)" = "$new_version $count"
+unchanged ""
 
 step "2 of 9. Add a made-up login. No Touch ID. The password and key stay hidden as you type."
-echo "  Username:   made-up"
-echo "  Password:   $password"
-echo "  Setup key:  $key"
-echo
-if "$program" login add "$name"; then ok "add"; else bad "add"; exit 1; fi
+for try in 1 2 3; do
+  echo "  Username:   made-up"
+  echo "  Password:   $password"
+  echo "  Setup key:  $key"
+  echo
+  if "$program" login add "$name"; then break; fi
+  if [[ $try = 3 || $(left) ]]; then
+    bad "add"
+    exit 1
+  fi
+  echo "Nothing was saved. Try again."
+done
 check "listed with its code" grep -qxF "$name  made-up  (code)" <<< "$("$program" login list 2>/dev/null)"
 
 step "3 of 9. Show a code. Approve Touch ID."
@@ -163,56 +268,91 @@ began=$(date +%s)
 echo "It should be: $(codes "$began" | paste -sd ' ' - | sed 's/ / or /g')"
 confirm "Is it the same?" "right code"
 
-step "4 of 9. Copy the password. Approve Touch ID, then press Return."
-copied password password "$program" login "$name" --password
+step "4 of 9. Copy the password. Approve Touch ID, wait three seconds, then press Return."
+copied password "$program" login "$name" --password
 
-step "5 of 9. Copy the code. Approve Touch ID, then press Return."
-copied code code "$program" login "$name" --otp
+step "5 of 9. Copy the code. Approve Touch ID, wait three seconds, then press Return."
+copied code "$program" login "$name" --otp
 
 step "6 of 9. Press CANCEL on this Touch ID prompt."
+before=$(denials)
 if "$program" otp "$name/otp"; then bad "cancelled"; else ok "cancelled"; fi
-check "history says so" grep -q " otp $name/otp denied" <<< "$("$program" history)"
+check "history says so" test "$(denials)" = $((before + 1))
 
-step "7 of 9. Let Claude Code ask for the code. Approve Touch ID."
+step "7 of 9. Let Claude Code ask for the code. Approve Touch ID twice."
+if [[ $failed = 1 ]]; then
+  echo "Three refused prompts pause approvals for a minute, so this waits first."
+  sleep 60
+fi
+allowed=1
 if (cd "$project" && "$program" access allow claude "$name/otp" --otp --expires 1h); then ok "allow"; else bad "allow"; fi
 echo
 echo "Now Claude Code asks for it. Before you approve, check that the prompt says:"
 echo "  Give claude the current code for $name/otp, which it will see, in ..."
 began=$(date +%s)
-answer=$(ask) || answer=
-if grep -qxF "$(codes "$began")" <<< "$(grep -oE '[0-9]{6}' <<< "$answer")"; then ok "Claude Code got the right code"
+answer=$(ask secret_otp "Call the secret_otp tool once with name $name/otp. Do not repeat the code.")
+if grep -qF "$(codes "$began" | sed 's/.*/"code":"&"/')" <<< "$answer"; then ok "Claude Code got the right code"
 else bad "Claude Code got the right code: $answer"; fi
 confirm "Did the prompt say that?" "clear prompt"
-check "history names the agent" grep -q " mcp/claude/.*/otp $name/otp success" <<< "$("$program" history)"
-check "history has no codes" test -z "$("$program" history | grep "$name" | grep -F "$(codes "$began")" || true)"
+history=$("$program" history 2>/dev/null) || history=
+check "history names the agent" grep -q " mcp/claude/.*/otp $name/otp success" <<< "$history"
+if grep -F "$name" <<< "$history" | grep -F "$(codes "$began")" >/dev/null; then bad "history has no codes"; else ok "history has no codes"; fi
 
 step "8 of 9. Remove that access. No Touch ID prompt should appear."
-if "$program" access revoke --workspace "$project"; then ok "revoke"; else bad "revoke"; fi
-answer=$(ask) || answer=
-if grep -q "access_denied" <<< "$answer" && ! grep -qE '[0-9]{6}' <<< "$answer"; then ok "Claude Code was refused"
-else bad "Claude Code was refused: $answer"; fi
+if "$program" access revoke --workspace "$project"; then
+  allowed=
+  ok "revoke"
+else bad "revoke"; fi
+answer=$(ask secret_otp "Call the secret_otp tool once with name $name/otp. It is expected to be refused.")
+if [[ $answer = access_denied ]]; then ok "Claude Code was refused"; else bad "Claude Code was refused: $answer"; fi
 
 step "9 of 9. Rename the login, then delete it. Approve Touch ID twice."
 if "$program" login rename "$name" "$renamed"; then ok "rename"; else bad "rename"; fi
 check "listed under the new name" grep -qxF "$renamed  made-up  (code)" <<< "$("$program" login list 2>/dev/null)"
 if "$program" login delete "$renamed" --yes; then ok "delete"; else bad "delete"; fi
-check "only your own entries are left" test "$(entries)" = "$before_entries"
-check "only your own agent access is left" test "$(grants)" = "$before_grants"
-check "as many isolated entries as before" test "$(service_count)" = "$before_count"
+remaining=$(left)
+if [[ $remaining ]]; then
+  echo "Some made-up entries are left. Approve Touch ID for each one to remove it."
+  for entry in $remaining; do "$program" delete "$entry" --yes || true; done
+  remaining=$(left)
+fi
+check "nothing made up is left" test -z "$remaining"
+unchanged ""
+check "as many isolated entries as before" test "$(health)" = "$new_version $count"
 
 echo
-if [[ $failed = 0 ]]; then echo "All checks passed."; else echo "Something FAILED. Going back is the safe choice."; fi
-echo "Keep $new_version, or go back to $before_version? Until you add logins or codes, both work the same."
-read -r -p "Type keep or back: " answer
+if [[ $failed = 0 ]]; then echo "All checks passed."
+else
+  echo "Something FAILED. If you changed entries or agent access meanwhile, that explains a changed list."
+  echo "Otherwise, going back is the safe choice."
+fi
+if [[ $remaining ]]; then
+  # The old version does not know about codes, and could not back up your credentials beside one.
+  echo "You cannot go back until the made-up entries are removed."
+  exit 1
+elif [[ $old_version = "$new_version" ]]; then answer=keep
+else
+  answer=
+  while [[ $answer != keep && $answer != back ]]; do
+    read -r -p "Keep $new_version, or go back to $old_version? Type keep or back: " answer
+  done
+fi
 if [[ $answer = back ]]; then
+  state=updating
   echo "Type yes and your password."
-  if "$work/old/secret" service update; then ok "went back"; updated=; else bad "went back"; fi
-  check "old version answers" test "$("$program" service health)" = "${before_version#secret } $before_count"
-  check "your entries are still listed" test "$(entries)" = "$before_entries"
-  check "your agent access is unchanged" test "$(grants)" = "$before_grants"
-elif [[ $answer = keep ]]; then
-  updated=
-  echo "Restart open agent sessions, so they use the new version."
+  if "$saved/old" service update; then
+    state=decided
+    ok "went back"
+  else
+    if [[ $(health) = "$new_version $count" ]]; then state=updated; fi
+    bad "went back"
+  fi
+  check "the old version answers" test "$(health)" = "$old_version $count"
+  unchanged " after going back"
+else
+  state=decided
+  echo "Restart open agent sessions, so they use the new version. The agent guide is still the old one."
+  echo "Once $new_version is published, run ./install.sh and ./secret service update from the release."
 fi
 echo
 if [[ $failed = 0 ]]; then echo "PASSED"; else echo "FAILED"; exit 1; fi
