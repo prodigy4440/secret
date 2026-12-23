@@ -14,13 +14,45 @@ final class VectorTests: XCTestCase {
   private struct Vectors: Decodable {
     let user: UserID, credential: String, value: String, privateKey: Data, indexKey: Data
     let files: [String: Data]
+    let backup: Data, backupPassphrase: String
+    /// The same private key, as a computer without a security chip keeps it.
+    let passphrase: String, lockFile: Data
+  }
+
+  private func published() throws -> Vectors {
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    return try JSONDecoder().decode(
+      Vectors.self, from: Data(contentsOf: source.appendingPathComponent("docs/vault-vectors.json")))
+  }
+
+  static let backup: [BackupEntry] = {
+    var session = BackupEntry(
+      name: "app/dev/key", value: "made-up välue", description: "note ✓", rule: "touch", isolated: true,
+      username: "zoé")
+    session.limits = Limits(mode: .session, minutes: 60)
+    session.expires = "2027-03-01"
+    var open = BackupEntry(
+      name: "app/token", value: "made_up", description: "", rule: "https://example.invalid", isolated: true)
+    open.limits = Limits(mode: .open)
+    var code = BackupEntry(
+      name: "app/dev/otp",
+      value:
+        "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
+      description: "", rule: "otp", isolated: true)
+    code.limits = .strictest
+    return [
+      session, open, code, BackupEntry(name: "plain", value: "made up", description: "", rule: ""),
+    ]
+  }()
+
+  func testThePublishedBackupCanBeRead() throws {
+    let vectors = try published()
+    XCTAssertEqual(try Backup.open(vectors.backup, passphrase: vectors.backupPassphrase), Self.backup)
   }
 
   func testThePublishedVaultCanBeRead() throws {
-    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
-    let vectors = try JSONDecoder().decode(
-      Vectors.self, from: Data(contentsOf: source.appendingPathComponent("docs/vault-vectors.json")))
+    let vectors = try published()
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? Disk.remove(root) }
     let folder = root.appendingPathComponent("vault")
@@ -40,6 +72,12 @@ final class VectorTests: XCTestCase {
         try chip.sharedSecretFromKeyAgreement(with: $0)
       }
     }
+    let (line, bytes, _) = try Record.split(vectors.lockFile)
+    XCTAssertEqual(Record.line(line), bytes)
+    let locked = try PassphraseLock(file: vectors.lockFile)
+    XCTAssertEqual(
+      try locked.open(Passphrase.bytes(vectors.passphrase))?.rawRepresentation, vectors.privateKey)
+
     let vault = SealedVault(folder: folder, files: Disk.system, uid: vectors.user)
     let lock = try vault.locks()[0]
     XCTAssertEqual(try vault.locks().count, 1)

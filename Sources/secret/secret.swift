@@ -52,6 +52,10 @@ let usage = """
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
   """
+  // Releases have no encrypted vault yet.
+  + (Platform.sealing
+    ? "\n  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"
+    : "")
 
 func mappings(_ options: [String], config: () throws -> String) throws -> [String: String] {
   var result = [String: String]()
@@ -197,6 +201,7 @@ struct CLI {
       let length = args.count == 3 ? Int(args[2]) ?? 0 : 32
       let value = try password(length: length)
       _ = try store.authorize(name, "generate", creating: true)
+      try places.freeName(name)
       try store.save(name, value, replace: false)
       print("Saved \(name)")
     case ("edit", 4) where args[2] == "--description":
@@ -267,6 +272,7 @@ struct CLI {
       try validate(args[2])
       _ = try store.authorize(name, "rename", force: production(args[2]), detail: args[2])
       try store.audit.begin("rename-to", args[2], native: store.native)
+      try places.freeName(args[2], renaming: name)
       try store.update(name, [kSecAttrAccount as String: args[2]])
     case ("copy", 2), ("pick", 1...2):
       let entry = args[0] == "copy" ? name : try pick(store.names(), query: name)
@@ -284,8 +290,10 @@ struct CLI {
       guard !rows.contains(where: { existing.contains($0.0.lowercased()) }) else {
         throw Failure("Existing entry, import cancelled")
       }
+      try places.checkGrants(for: rows.map(\.0))
       for (key, value) in rows {
         _ = try store.authorize(key, "import", creating: true)
+        try places.freeName(key)
         try store.save(key, value, replace: false)
         store.audit.finish("success")
       }
@@ -308,6 +316,7 @@ struct CLI {
       let value = try hiddenValue()
       let exists = try store.names().contains(name)
       _ = try store.authorize(name, "set", creating: !exists)
+      try places.freeName(name)
       try store.save(name, value, replace: exists, description: args.count == 4 ? args[3] : nil)
       print("Saved \(name)")
     case ("get", 2):
@@ -315,6 +324,7 @@ struct CLI {
       print(try store.read(name))
     case ("delete", 3) where args.last == "--yes":
       _ = try store.authorize(name, "delete")
+      try places.endAccess(to: name)
       try store.delete(name)
     default: throw Failure(usage)
     }

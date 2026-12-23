@@ -13,6 +13,7 @@ let uid = getuid()
 let mode = CommandLine.arguments[1]
 let folder = URL(fileURLWithPath: CommandLine.arguments[2])
 let backup = folder.appendingPathComponent("made-up.backup")
+let newest = folder.appendingPathComponent("version4.backup")
 let passphrase = "made-up pässphrase"
 let project = Workspace(path: "/tmp/project", device: 1, inode: 2)
 let code =
@@ -71,6 +72,14 @@ if mode == "write" {
   try vault.remember(attempt, uid: uid)
   try vault.record("show", ["made/up"], "success", uid: uid)
   try Backup.seal(rows, passphrase: passphrase).write(to: backup)
+  #if SPLIT
+    let kept = rows.map {
+      var row = $0
+      row.limits = .strictest
+      return row
+    }
+    try Backup.seal(kept, passphrase: passphrase, cost: .measured()).write(to: newest)
+  #endif
   exit(0)
 }
 
@@ -103,4 +112,10 @@ let opened = try Backup.open(Data(contentsOf: backup), passphrase: passphrase)
 check(
   "the backup opens",
   opened == rows && opened.map { Data($0.value.utf8) } == rows.map { Data($0.value.utf8) })
+#if !SPLIT
+  do {
+    _ = try Backup.open(Data(contentsOf: newest), passphrase: passphrase)
+    check("version 4 of a backup is refused", false)
+  } catch { check("version 4 of a backup is refused", "\(error)" == "Not a supported secret backup") }
+#endif
 exit(failed ? 1 : 0)

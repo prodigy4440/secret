@@ -22,7 +22,7 @@ package enum ServiceRequest: Codable, Equatable {
   case list(after: String)
   case add(
     name: String, value: String, description: String, rule: String, username: String? = nil,
-    limits: Limits? = nil)
+    limits: Limits? = nil, expires: String? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -38,6 +38,10 @@ package enum ServiceRequest: Codable, Equatable {
   case renameLogin(from: String, to: String, code: Bool)
   case deleteLogin(name: String, code: Bool)
   case protect(name: String, rule: String)
+  /// Before the client moves these from the login Keychain. It then adds each one, and may compare
+  /// each copy that an interrupted move left, once. None of them may open more freely than `limits`,
+  /// which has one for each name.
+  case moveIn(names: [String], limits: [Limits])
   /// Removes one entry that an approved move has just released on this connection.
   case finishMove(name: String)
   /// The next two let the client prove that an entry it has just added can be opened again.
@@ -97,6 +101,8 @@ package enum Proposal: Codable, Equatable {
   case signing(key: Data, handle: Data)
   /// A new passphrase, as UTF-8.
   case passphrase(Data)
+  /// A new vault on a computer without a security chip, locked with this passphrase.
+  case create(Data)
   /// One way to approve always stays.
   case removeSigning, removePassphrase
   /// Files that v0.7.0 can use, made from the vault.
@@ -106,6 +112,7 @@ package enum Proposal: Codable, Equatable {
 /// Lets the user's chip open the vault. The answer is the key that it makes from `lock`.
 package struct VaultLock: Codable, Equatable {
   package let lock: Data
+  /// Empty without a chip. The passphrase then opens the vault.
   package let unlockingHandle: Data
 }
 
@@ -160,6 +167,10 @@ package enum ClientMessage: Codable, Equatable {
   case status
   /// The answer to `locked`: what the chip made from each lock.
   case open(keys: [Data])
+  /// Whether the user can be asked for the passphrase now, and that they closed the window.
+  case askingForPassphrase, notTyped
+  /// The answer to `locked` without a chip: the passphrase, as UTF-8.
+  case unlock(Data)
   /// Only from an administrator, for what this user has proposed.
   case confirm(uid: UserID, code: String)
 }
@@ -167,6 +178,8 @@ package enum ClientMessage: Codable, Equatable {
 package indirect enum ServiceMessage: Codable, Equatable {
   /// The vault was not opened since the service started. Open it, then ask again.
   case locked([VaultLock])
+  /// The answer to `unlock`.
+  case wrongPassphrase
   case proposed(code: String)
   case downgrade(DowngradePlan)
   case names([String])

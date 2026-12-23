@@ -79,6 +79,7 @@ final class ModesTests: ServiceTestCase {
       // These always need an approval.
       for request: ServiceRequest in [
         .read(names: ["app/key"], purpose: .move), .compare(name: "app/key", value: "value-one"),
+        .moveIn(names: ["app/key"], limits: [.strictest]),
         .delete(name: "app/key"), .rename(name: "app/key", to: "b"), .rotate(name: "app/key", value: "two"),
         .describe(name: "app/key", text: "x"), .setUsername(name: "app/key", username: "x"),
         .protect(name: "app/key", rule: "https://a.example/me"),
@@ -263,6 +264,53 @@ final class ModesTests: ServiceTestCase {
     XCTAssertTrue(try history().contains("broker open app/key"))
   }
 
+  /// A backup must not leave out what only a later version can keep.
+  func testABackupRefusesDecoys() throws {
+    let export = ServiceRequest.export(login: 0, production: false, path: "/x")
+    try add("app/key")
+    _ = try isAsked(export)
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    var details = try sealed.credential("app/key").details
+    (details.name, details.kind) = ("app/made-up", .decoy)
+    try sealed.add("made up", details: details, for: vault.keys(uid: alice.uid).unlocking)
+    assertFailed(try send(.request(export)), "app/made-up needs a newer version of secret")
+  }
+
+  /// What a restore relies on.
+  func testAddingIsNeverLooserThanTheDefault() throws {
+    let all = [.strictest, session, Limits(mode: .session, minutes: 60), open]
+    for (index, normal) in all.enumerated() {
+      XCTAssertEqual(try send(.request(.setDefault(.strictest))), .done)
+      if normal != .strictest {
+        let change = ServiceRequest.setDefault(normal)
+        XCTAssertEqual(try send(.proof(proof(challenge(change), change))), .done)
+      }
+      for (number, limits) in all.enumerated() {
+        let name = "app/\(index)-\(number)"
+        XCTAssertEqual(
+          try send(
+            .request(.add(name: name, value: "v", description: "", rule: "touch", limits: limits))), .done)
+        XCTAssertEqual(try listed(name).mode, limits.stricter(normal).mode)
+        XCTAssertEqual(try listed(name).minutes, limits.stricter(normal).minutes)
+      }
+    }
+  }
+
+  func testAnExpiryDateIsAddedInOneStep() throws {
+    func adding(_ name: String, _ date: String?) -> ServiceRequest {
+      .add(name: name, value: "v", description: "", rule: "touch", limits: .strictest, expires: date)
+    }
+    XCTAssertEqual(try send(.request(adding("app/a", "2027-03-01"))), .done)
+    XCTAssertEqual(try listed("app/a").expires, "2027-03-01")
+    for date in ["", "2027-02-29", "none"] {
+      assertFailed(try send(.request(adding("app/b", date))), "Use a date")
+    }
+    assertFailed(try send(.request(.expire(name: "app/b", date: ""))), "Unknown")
+    // Messages without a date stay as they were.
+    let text = String(decoding: try Wire.encode(ClientMessage.request(adding("app/b", nil))), as: UTF8.self)
+    XCTAssertFalse(text.contains("expires"))
+  }
+
   // MARK: History
 
   func testRequestsWithoutAnApprovalCannotPushOutTheHistory() throws {
@@ -369,6 +417,13 @@ final class ModesTests: ServiceTestCase {
       guard more else { break }
     }
     XCTAssertGreaterThan(pages, 1)
+    // A request that arrives after its connection was closed must not keep the text for ever.
+    for _ in 0..<5 {
+      let closed = Peer(uid: alice.uid, connection: UUID())
+      service.disconnected(closed)
+      _ = try send(.request(.history(skip: 0)), from: closed)
+    }
+    XCTAssertLessThanOrEqual(service.shown.count, 3)
     let text = String(decoding: data, as: UTF8.self)
     XCTAssertEqual(text.components(separatedBy: "times/1 show open app/key success").count, 2)
     XCTAssertTrue(text.split(separator: "\n").allSatisfy { $0.hasPrefix("20") })
@@ -561,6 +616,7 @@ final class NoModesTests: ServiceTestCase {
     for request: ServiceRequest in [
       .limit(name: "app/key", to: Limits(mode: .open)), .setDefault(Limits(mode: .open)),
       .expire(name: "app/key", date: "2027-03-01"), .clearNotices,
+      .add(name: "b", value: "v", description: "", rule: "touch", expires: "2027-03-01"),
     ] { assertFailed(try send(.request(request)), "encrypted vault") }
     XCTAssertEqual(try send(.request(.notices)), .notices([]))
     XCTAssertEqual(try send(.request(.defaultLimits)), .limits(.strictest))

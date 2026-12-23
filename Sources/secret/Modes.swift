@@ -2,6 +2,13 @@ import Foundation
 import VaultCore
 import VaultMac
 
+extension Limits {
+  /// As `secret edit` takes them.
+  var options: String {
+    "--mode \(mode.rawValue)" + (minutes.map { " --minutes \($0)" } ?? "")
+  }
+}
+
 /// How isolated credentials are opened, and what is remembered about each one.
 extension Places {
   private static let sessionMinutes = 15
@@ -43,15 +50,23 @@ extension Places {
 
   /// `vault default [MODE]`, for credentials that are added later.
   func vaultCommand(_ args: [String]) throws {
-    guard args.first == "default" else { throw Failure(usage) }
-    guard case .limits(let old) = try request(.defaultLimits) else {
-      throw Failure("Unexpected answer from the secret service")
+    if args == ["import"] || args == ["import", "--apply"] {
+      return try Move(places: self).importAll(apply: args.count == 2)
     }
+    guard args.first == "default" else { throw Failure(usage) }
+    let old = try defaultLimits()
     guard args.count > 1 else { return print(old.text) }
     let limits = try Self.limits(Array(args.dropFirst()))
     if limits.mode == .open, old.mode != .open { try confirmOpen("get every credential you add from now on") }
     try change(.setDefault(limits))
     print("New credentials: \(limits.text)")
+  }
+
+  func defaultLimits() throws -> Limits {
+    guard case .limits(let limits) = try request(.defaultLimits) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    return limits
   }
 
   private static func limits(_ args: [String]) throws -> Limits {
@@ -66,8 +81,13 @@ extension Places {
     return Limits(mode: mode, minutes: minutes)
   }
 
-  private func confirmOpen(_ action: String) throws {
+  func confirmOpen(_ action: String) throws {
     print("Any program that runs as you will be able to \(action), without asking you.")
+    if !Platform.hasChip {
+      print(
+        "This Mac has no security chip, so the key of your vault then stays in memory until it restarts\n"
+          + "or you run secret lock, even while the screen is locked.")
+    }
     print("Type open to continue: ", terminator: "")
     fflush(stdout)
     guard readLine() == "open" else { throw Denied("Cancelled") }

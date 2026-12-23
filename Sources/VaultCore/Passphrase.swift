@@ -41,9 +41,18 @@ package struct SavedPassphrase: Codable, Equatable {
     var memory: Int
     var passes: Int
 
+    /// Chosen on this computer.
+    package static func measured() -> Cost { chosen(seconds) }
+
+    static func seconds(_ cost: Cost) -> TimeInterval {
+      let start = Date()
+      _ = try? cost.key([0], salt: Data(count: 16), label: "")
+      return Date().timeIntervalSince(start)
+    }
+
     static let minimum = Cost(memory: 65_536, passes: 3)
     /// Settings from elsewhere must not use up the memory or take minutes.
-    static let maximum = Cost(memory: 1_048_576, passes: 16)
+    static let maximum = Cost(memory: 524_288, passes: 16)
 
     func check() throws {
       guard (Self.minimum.memory...Self.maximum.memory).contains(memory),
@@ -52,7 +61,7 @@ package struct SavedPassphrase: Codable, Equatable {
     }
 
     /// Slow enough that one try takes about half a second here. Memory first, because that also slows
-    /// down special hardware.
+    /// down special hardware. At most half the memory that is accepted.
     static func chosen(_ seconds: (Cost) -> TimeInterval) -> Cost {
       var cost = minimum
       var taken = seconds(cost)
@@ -65,6 +74,24 @@ package struct SavedPassphrase: Codable, Equatable {
       cost.passes = min(maximum.passes, Int(passes.rounded(.up)))
       return cost
     }
+
+    /// Argon2id, then a label, so that no two uses of a passphrase get the same key.
+    func key(_ passphrase: [UInt8], salt: Data, label: String) throws -> Data {
+      try check()
+      var result = [UInt8](repeating: 0, count: 32)
+      defer { Derivation.clear(&result) }
+      let status = passphrase.withUnsafeBytes { passphrase in
+        salt.withUnsafeBytes { salt in
+          argon2id_hash_raw(
+            UInt32(passes), UInt32(memory), 1, passphrase.baseAddress, passphrase.count,
+            salt.baseAddress, salt.count, &result, result.count)
+        }
+      }
+      guard status == ARGON2_OK.rawValue else { throw Failure("The passphrase could not be checked") }
+      let key = HKDF<SHA256>.deriveKey(
+        inputKeyMaterial: SymmetricKey(data: result), info: Data(label.utf8), outputByteCount: 32)
+      return key.withUnsafeBytes { Data($0) }
+    }
   }
 
   var cost: Cost
@@ -75,30 +102,19 @@ package struct SavedPassphrase: Codable, Equatable {
   init(_ passphrase: [UInt8], cost: Cost) throws {
     self.cost = cost
     salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
-    check = try Self.derive(passphrase, salt: salt, cost: cost)
+    check = try Self.derive(passphrase, salt: salt, cost: cost, for: Self.purpose)
   }
 
   func accepts(_ passphrase: [UInt8]) throws -> Bool {
-    let found = try Self.derive(passphrase, salt: salt, cost: cost)
+    let found = try Self.derive(passphrase, salt: salt, cost: cost, for: Self.purpose)
     // Always takes the same time.
     return found.count == check.count && zip(found, check).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
   }
 
-  private static func derive(_ passphrase: [UInt8], salt: Data, cost: Cost) throws -> Data {
-    try cost.check()
-    var result = [UInt8](repeating: 0, count: 32)
-    defer { Derivation.clear(&result) }
-    let status = passphrase.withUnsafeBytes { passphrase in
-      salt.withUnsafeBytes { salt in
-        argon2id_hash_raw(
-          UInt32(cost.passes), UInt32(cost.memory), 1, passphrase.baseAddress, passphrase.count,
-          salt.baseAddress, salt.count, &result, result.count)
-      }
-    }
-    guard status == ARGON2_OK.rawValue else { throw Failure("The passphrase could not be checked") }
-    let key = HKDF<SHA256>.deriveKey(
-      inputKeyMaterial: SymmetricKey(data: result), info: Data("local.secret.passphrase.check.v1".utf8),
-      outputByteCount: 32)
-    return key.withUnsafeBytes { Data($0) }
+  private static let purpose = "local.secret.passphrase.check.v1"
+
+  /// `purpose` gives each use a different key.
+  static func derive(_ passphrase: [UInt8], salt: Data, cost: Cost, for purpose: String) throws -> Data {
+    try cost.key(passphrase, salt: salt, label: purpose)
   }
 }

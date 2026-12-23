@@ -73,6 +73,11 @@ package final class Audit {
     return try file.readToEnd() ?? Data()
   }
 
+  package static var hasHistory: Bool { access(path, F_OK) == 0 }
+  package static func deleteHistory() throws {
+    guard unlink(path) == 0 else { throw Failure("Could not delete \(path)") }
+  }
+
   private static func record(_ action: String, _ name: String, _ result: String) throws {
     try validate(name)
     try FileManager.default.createDirectory(

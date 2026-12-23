@@ -6,6 +6,8 @@ import VaultCore
 package struct MacComputer: Computer {
   package init() {}
 
+  package var hasChip: Bool { Platform.hasChip }
+
   /// The first process of the caller's session decides, because every program in the terminal has it.
   package func terminal(of process: Int32) -> Terminal? {
     let leader = getsid(process)

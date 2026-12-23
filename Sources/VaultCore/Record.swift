@@ -13,7 +13,7 @@ package struct NeedsNewerVersion: Error { package init() {} }
 /// See docs/vault-format.md.
 package enum Record {
   package enum Kind: String, CaseIterable {
-    case key, settings, tries, credential, grant, unresolved, note, history
+    case key, lock, settings, tries, credential, grant, unresolved, note, history
     /// The end of the history.
     case last
   }
@@ -46,6 +46,15 @@ package enum Record {
     return Data("{\(fields.joined(separator: ","))}\n".utf8)
   }
 
+  private static func fields(_ kind: Kind) -> Set<String> {
+    switch kind {
+    case .key: return IndexKey.fields
+    case .lock: return PassphraseLock.fields
+    case .tries: return ["wrong"]
+    default: return []
+    }
+  }
+
   /// The first line, its exact bytes and the rest.
   static func split(_ file: Data) throws -> (line: Line, bytes: Data, rest: Data) {
     let file = Data(file)
@@ -60,7 +69,7 @@ package enum Record {
     guard let kind = Kind(rawValue: name) else { throw NeedsNewerVersion() }
     var values: [String: String] = [:]
     for (key, value) in json where !["format", "id", "minimum", "type", "version"].contains(key) {
-      guard kind == .key, IndexKey.fields.contains(key) else { throw NeedsNewerVersion() }
+      guard fields(kind).contains(key) else { throw NeedsNewerVersion() }
       guard let text = value as? String else { throw Damaged() }
       values[key] = text
     }

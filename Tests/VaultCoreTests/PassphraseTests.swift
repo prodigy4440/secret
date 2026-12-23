@@ -69,7 +69,7 @@ final class PassphraseTests: XCTestCase {
   func testCostsOutsideTheLimitsAreRefused() throws {
     for cost in [
       SavedPassphrase.Cost(memory: 65_535, passes: 3), .init(memory: 65_536, passes: 2),
-      .init(memory: 1_048_577, passes: 3), .init(memory: 65_536, passes: 17), .init(memory: -1, passes: -1),
+      .init(memory: 524_289, passes: 3), .init(memory: 65_536, passes: 17), .init(memory: -1, passes: -1),
     ] {
       XCTAssertThrowsError(try cost.check())
       XCTAssertThrowsError(try SavedPassphrase(Passphrase.bytes(text), cost: cost))
@@ -91,6 +91,10 @@ final class PassphraseTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(Double(usual.memory * usual.passes) / 1_500_000, 0.5)
     XCTAssertLessThan(Double(usual.memory * usual.passes) / 1_500_000, 1.1)
     XCTAssertNoThrow(try chosen(1e12).check(), "never above the maximum")
+    // Another computer must be able to use what this one chooses.
+    for speed in [1e3, 1e6, 1e7, 1e12] {
+      XCTAssertLessThanOrEqual(chosen(speed).memory * 2, SavedPassphrase.Cost.maximum.memory)
+    }
   }
 
   func testWaits() {

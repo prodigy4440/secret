@@ -23,6 +23,8 @@ package protocol Computer: Sendable {
   func isPresent(_ uid: UserID) -> Bool?
   /// How long the computer has slept since it started.
   func secondsAsleep() -> Double
+  /// Whether a security chip can keep the keys.
+  var hasChip: Bool { get }
 }
 
 /// Knows nothing, so nothing is ever covered by an earlier approval.
@@ -31,6 +33,7 @@ package struct UnknownComputer: Computer {
   package func terminal(of process: Int32) -> Terminal? { nil }
   package func isPresent(_ uid: UserID) -> Bool? { nil }
   package func secondsAsleep() -> Double { 0 }
+  package var hasChip: Bool { true }
 }
 
 /// Approvals that cover one credential in one terminal for a while. Kept in memory only.

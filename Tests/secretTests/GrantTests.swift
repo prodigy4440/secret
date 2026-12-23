@@ -38,6 +38,39 @@ final class GrantTests: XCTestCase {
     XCTAssertThrowsError(try file.matching(.codex, project, now: start))
   }
 
+  func testWhichUnreadableFilesCouldAllowAccess() {
+    for (text, expected) in [
+      ("junk", false), ("", false), ("[]", false), (#"{"version":2,"grant":{"name":"a""#, false),
+      (#"{"version":3,"grant":{"name":"a"}}"#, true), (#"{"version":3,"grant":{"name":"b"}}"#, false),
+      (#"{"name":"a","new":1}"#, true), (#"{"name":"b"}"#, false), (#"{"version":3,"names":["b"]}"#, true),
+    ] { XCTAssertEqual(GrantFormat.couldAllow("a", Data(text.utf8)), expected, text) }
+  }
+
+  func testTheCommandThatAllowsTheSameAgain() throws {
+    func command(_ kind: AccessRule.Kind, minutes: Int = 0, hours: Double = 24, fields: String? = nil) throws
+      -> String?
+    {
+      AccessRule(
+        id: UUID(), agent: .codex, workspace: project, name: "app/key",
+        url: kind == .metadata || kind == .otp ? nil : "https://a.example/me", minutes: minutes, kind: kind,
+        fields: try fields.map { try FieldList($0) }, created: Date(timeIntervalSinceNow: -60),
+        expires: Date(timeIntervalSinceNow: hours * 3600 - 60)
+      ).command
+    }
+    for (found, expected) in [
+      (try command(.metadata), "--expires 1d"), (try command(.metadata, hours: 36), "--expires 36h"),
+      (try command(.check, minutes: 5), "--broker --minutes 5 --expires 1d"),
+      (try command(.fetch, fields: "a,b.c"), "--fetch a,b.c --expires 1d"),
+      (try command(.action), "--action FILE --expires 1d"), (try command(.otp), "--otp --expires 1d"),
+    ] {
+      let words = try XCTUnwrap(found).split(separator: " ").map(String.init)
+      XCTAssertEqual(words.joined(separator: " "), "secret access allow codex app/key " + expected)
+      let options = Array(words.dropFirst(3)).filter { $0 != "--action" && $0 != "FILE" }
+      XCTAssertNoThrow(try parseAllow(options))
+    }
+    XCTAssertNil(try command(.metadata, hours: 0), "already ended")
+  }
+
   func testEditedActionIsRefused() throws {
     let rule = try samples.actionGrant()
     try file.insert(rule)

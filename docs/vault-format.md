@@ -2,14 +2,15 @@
 
 How `secret` stores credentials from v0.8.0 on, for reviewers and for versions on other systems. The
 reasons are in the [design](superpowers/specs/2026-12-23-vault-design.md).
-[vault-vectors.json](vault-vectors.json) holds a small vault with made-up keys and values that every
-version must be able to read.
+[vault-vectors.json](vault-vectors.json) holds a small vault and a [backup](#backup-files) with made-up keys
+and values that every version must be able to read.
 
 ## Files
 
 ```
 vault/
   key, key.copy     the same file twice
+  lock, lock.copy   only without a security chip: the user's private key, locked with a passphrase
   settings
   tries                 only after a passphrase was set up
   records/ID        a credential, a grant or a change with an unknown result
@@ -36,10 +37,10 @@ bytes before the newline.
 | `format` | `secret-vault` |
 | `id` | The ID in the file name. 32 zeros for `settings`, `tries` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
 | `minimum` | The lowest version of this format that a reader must know. Now 1 |
-| `type` | `key`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `type` | `key`, `lock`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
 | `version` | The version of this format that wrote the file. Now 1 |
 
-Only the key file has more fields. They are described below.
+Only `key`, `lock` and `tries` have more fields. All of them are strings, and they are described below.
 
 A **box** is AES-256-GCM: a random nonce of 12 bytes, the encrypted content, and the tag of 16 bytes.
 The additional authenticated data is the readable line **including its newline**. A reader must check
@@ -73,6 +74,24 @@ encrypted with the key derived with the index label.
 
 If one copy is damaged, the other is used, and the damaged one is replaced after the vault has been
 opened. A copy with another `id` or a higher `minimum` is never replaced.
+
+**The lock file** exists only on a computer without a security chip. There, the user's private key is made
+by the service, and `handle` in the key file is empty. The fields of its line are:
+
+| Field | Meaning |
+|---|---|
+| `memory`, `passes` | The cost of Argon2id, with the same limits as in `settings` |
+| `number` | From 1, one higher after each new passphrase |
+| `public` | `U`, in Base64 |
+| `salt` | 16 random bytes for Argon2id, in Base64 |
+
+After the box follows the SHA-256 of everything before it, 32 bytes. It protects nothing, but tells damage
+from a wrong passphrase. The box holds the private key as 32 bytes. The box's key is HKDF-SHA256 of the result
+of Argon2id, without a salt, with the info `local.secret.passphrase.lock.v1`. A new passphrase encrypts the
+same private key again and writes `lock` and then `lock.copy`. Of those that are not damaged and whose
+`public` is also in the key file, the one with the higher `number` counts, and it replaces the other after it
+was opened. So the older passphrase opens the vault only if the newest file is damaged and the other one still
+has the older lock. Each has its own random `id`.
 
 ## Contents
 
@@ -154,17 +173,19 @@ A name with a `prod` or `production` part and a `code` always ask, whatever the 
 ### `settings`
 
 `signing` and `signingHandle` are Data: the public key that checks approvals, and what the chip needs to
-use it. Both are missing without Touch ID. `mode` and `minutes` are the default for new credentials.
+use it. Both are missing without Touch ID. Without a chip, `passphrase` is missing too, because the lock file
+checks it. `mode` and `minutes` are the default for new credentials.
 
 `passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`
 and `check`. `check` is HKDF-SHA256 of the result of Argon2id (version 19, one lane, 32 bytes), without a
 salt, with the info `local.secret.passphrase.check.v1`. The passphrase is UTF-8 in the form NFC. A reader
-refuses less than 65,536 KiB or 3 passes, and more than 1,048,576 KiB or 16 passes.
+refuses less than 65,536 KiB or 3 passes, and more than 524,288 KiB or 16 passes.
 
 ### `tries`
 
-`wrong` is how many wrong passphrases were tried since the last right one. It is counted before a
-passphrase is checked. If this file is damaged, the longest wait applies.
+This file has no box. `wrong` in its line is how many wrong passphrases were tried since the last right
+one, because without a chip it is needed while the vault is locked. It is counted before a passphrase is
+checked. If this file is damaged, the longest wait applies.
 
 ### `grant`
 
@@ -244,3 +265,70 @@ deleted instead. A note that was set aside is `note-ID`.
 - If the index key in one copy of the key file opens no settings, note or record, the other copy is tried.
 - If two credentials have the same name, neither is used.
 - A file that cannot be read for now, such as when too many files are open, is not damaged.
+
+## Backup files
+
+`secret backup` writes one file, which does not depend on the vault or its keys. It is a readable line, a
+newline (byte 10), and a [box](#a-file). The box also covers the line with its newline. A file has at most
+67,108,864 bytes, and its line fewer than 1,024.
+
+The line is a JSON object with exactly these fields:
+
+| Field | Meaning |
+|---|---|
+| `format` | `secret-backup` |
+| `version` | 1 to 4 |
+| `salt` | 16 random bytes in Base64 |
+| `memory`, `passes` | Only in version 4: the cost of Argon2id. `memory` is in KiB |
+| `rounds` | Only in versions 1 to 3: the rounds of PBKDF2, 600,000 to 10,000,000 |
+
+The passphrase is UTF-8 in the form NFC. The key of the box has 32 bytes:
+
+```
+version 4       HKDF-SHA256(input: Argon2id(passphrase, salt), no salt, info: local.secret.backup.v4)
+versions 1-3    PBKDF2-HMAC-SHA256(passphrase, salt, rounds)
+```
+
+Argon2id has version 19, one lane and a result of 32 bytes. A reader refuses less than 65,536 KiB or
+3 passes, and more than 524,288 KiB or 16 passes, **before it uses any memory**.
+
+The content is a JSON object in UTF-8 with one field, `entries`, a list of objects. No name appears twice.
+
+| Field | Since | Meaning |
+|---|---|---|
+| `name`, `value`, `description`, `rule` | 1 | As in the vault. All are always there |
+| `place` | 2 | `service` or `login`, for the login Keychain. Required |
+| `username` | 3 | Only for a password with the place `service` |
+| `kind` | 4 | As in the vault. Required, and must agree with `rule` |
+| `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
+| `minutes` | 4 | 5 to 480. Only with `session`, and required there |
+| `programs` | 4 | 1 to 20 objects with `path` and `identity`, only with the place `service`. If it is missing, every program |
+| `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
+
+- In version 4, optional fields without a value are left out. A file with a repeated field is refused.
+- **Allowed programs and decoys cannot be used yet.** A version that does not have them refuses a file with
+  `programs` or the kind `decoy`, and names the credential. It does the same for a field, kind or mode that
+  it does not know. Nothing of such a file is restored. It also refuses to back up such a credential.
+- Agent access, history and last use are not in a backup.
+- Until v0.8.0 is complete, releases write versions 1 to 3 as v0.7.0 does, and refuse version 4.
+
+### Restoring
+
+With the encrypted vault, everything goes there. These decide how each credential is opened:
+
+1. A production name and a code always ask, whatever the file says.
+2. Otherwise, the `mode` and `minutes` in the file.
+3. Without a mode, it asks every time if its place was `service` or it has a `rule`. Only the rest gets the
+   user's default.
+
+The preview shows the result for each one. If any would be `open`, the user must also type `open`. If the
+file allows more than the user's default, the credential is first saved with the stricter of both. The
+service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
+are, and each is named with the command that changes it. The expiry date is saved together with the
+credential.
+
+A credential that exists is never changed. If its mode or expiry date differs from the file, for example
+after a restore that was interrupted, both are shown with the command to use the file's.
+
+A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
+dates are left out and listed.

@@ -88,9 +88,10 @@ extension PlainVault {
 }
 
 extension Files {
-  /// Deletes a folder with everything in it.
+  /// Deletes a folder with everything in it, always in the same order. A vault without a chip that is only
+  /// partly deleted then never has a key without its lock, which would look like somebody's vault.
   func removeAll(_ folder: URL) throws {
-    for name in try list(folder) {
+    for name in try list(folder).sorted() {
       let item = folder.appendingPathComponent(name)
       if (try? checkFolder(item)) != nil { try removeAll(item) } else { try delete(item) }
     }

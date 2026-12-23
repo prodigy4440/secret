@@ -76,4 +76,33 @@ final class PassphraseWindowTests: XCTestCase {
       XCTAssertLessThan(input.alert.window.frame.height, 700)
     }
   }
+
+  /// Other programs may read what a window tells VoiceOver.
+  func testTheSuggestionIsNotReadable() throws {
+    let input = PassphraseInput(isNew: true, text: "", note: nil)
+    var found: [String] = []
+    var shown: [String] = []
+    func views(_ view: NSView) {
+      if let field = view as? NSTextField { shown.append(field.stringValue) }
+      view.subviews.forEach(views)
+    }
+    func walk(_ element: Any, _ depth: Int = 0) {
+      guard depth < 30, let element = element as? NSAccessibilityProtocol else { return }
+      if element.isAccessibilityElement() {
+        found += [element.accessibilityValue() as? String, element.accessibilityLabel()].compactMap { $0 }
+      }
+      element.accessibilityChildren()?.forEach { walk($0, depth + 1) }
+    }
+    let content = try XCTUnwrap(input.alert.window.contentView)
+    func button(_ view: NSView) -> NSButton? {
+      (view as? NSButton).flatMap { $0.title == "Suggest one" ? $0 : nil }
+        ?? view.subviews.lazy.compactMap(button).first
+    }
+    try XCTUnwrap(button(content)).performClick(nil)
+    views(content)
+    let suggestion = try XCTUnwrap(shown.first { $0.filter { $0 == "-" }.count >= 3 })
+    walk(input.alert.window)
+    XCTAssertTrue(found.contains { $0.contains("in a window like this one") }, "control")
+    XCTAssertFalse(found.contains { $0.contains(suggestion) })
+  }
 }
