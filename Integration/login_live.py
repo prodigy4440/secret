@@ -1,5 +1,5 @@
 """Runs login-live.sh with a test build, playing the person and Claude Code:
-login_live.py NEW_PROGRAM keep|back|broken|interrupt"""
+login_live.py NEW_PROGRAM keep|back|broken|interrupt|leave"""
 import os
 import pathlib
 import sys
@@ -15,7 +15,7 @@ CANCEL = pathlib.Path("/private/tmp/secret-fixture-software-keys-cancel")
 KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 new, mode = sys.argv[1:]
 CLAUDE = r'''#!/usr/bin/env python3
-"""Pretends to be Claude Code: starts the server, calls the tool and never repeats the answer."""
+"""Pretends to be Claude Code: looks the tool up, calls it and never repeats the answer."""
 import json, re, subprocess, sys
 def option(name): return sys.argv[sys.argv.index(name) + 1]
 assert option("--output-format") == "stream-json"
@@ -31,8 +31,13 @@ process.stdout.readline()
 send(method="notifications/initialized")
 send(id=2, method="tools/call", params={"name": tool, "arguments": {"name": name[1]} if name else {}})
 result = json.loads(process.stdout.readline())["result"]
-print(json.dumps({"type": "user", "message": {"role": "user", "content": [
-    {"type": "tool_result", "tool_use_id": "1", "content": result["content"]}]}}))
+def used(id, name, content):
+    for role, part in (("assistant", {"type": "tool_use", "id": id, "name": name, "input": {}}),
+                       ("user", {"type": "tool_result", "tool_use_id": id, "content": content})):
+        print(json.dumps({"type": role, "message": {"role": role, "content": [part]}}))
+used("1", "ToolSearch", [{"type": "tool_reference", "tool_name": "mcp__live__" + tool}])
+used("2", "Skill", "Launching skill: secret")
+used("3", "mcp__live__" + tool, result["content"])
 print(json.dumps({"type": "result", "result": "Done."}))
 '''
 PASTE = """#!/usr/bin/env python3
@@ -75,6 +80,9 @@ if mode == "broken":
     steps = [START, APPROVE, YES]
 elif mode == "interrupt":
     steps = [START, APPROVE, YES, ("macOS needs your administrator password.", interrupt)]
+elif mode == "leave":
+    steps = [START, ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
+             ("Is it the same? Type yes or no: ", "\x03")]
 else:
     # The run before "back" was interrupted after it updated the service, so nothing is left to approve.
     steps = [START, *([APPROVE, YES] if mode == "keep" else []),
@@ -100,10 +108,16 @@ if mode == "broken":
     assert status != 0 and "FAILED  update" in output and "is still running" in output
 elif mode == "interrupt":
     assert status != 0 and "may still be finishing" in output and "live-check/old' service update" in output
+elif mode == "leave":
+    assert status != 0 and output.count("  secret delete live-check-") == 2, "says what is left"
+    assert "live-check/old' service update" in output and "Do not go back if" in output
 else:
     assert status == 0 and output.rstrip().endswith("PASSED") and "FAILED" not in output
     assert ("An earlier run did not finish" in output) == (mode == "back")
     shown, expected = output.split("== 3 of 9.")[1].split("== 4 of 9.")[0].split("It should be: ")
     assert any(code in shown for code in expected.split("\n")[0].split(" or ")), shown
-    # The one that is cancelled never gets as far as showing its text.
-    assert output.count("Service prompt: ") == 8 - 1, "the script promises eight prompts"
+    # The one that is cancelled never gets as far as showing its text. "back" also removes the two
+    # entries of the run before it.
+    assert ("earlier entries removed" in output) == (mode == "back")
+    expected = 8 - 1 + (2 if mode == "back" else 0)
+    assert output.count("Service prompt: ") == expected, "the script promises eight prompts"

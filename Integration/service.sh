@@ -247,7 +247,8 @@ rm "$plan-stage"
 check "the program to go back to was kept" cmp "$saved/old" "$work/released"
 for _ in $(seq 60); do answers "$current" 2>/dev/null && break; sleep 0.5; done
 check "the update finished by itself" answers "$current"
-# The next run still offers to go back to v0.6.0.
+if live "$secret" leave; then ok "live check stopped after adding the login"; else bad "live check stopped after adding the login"; fi
+# The next run removes what that one left, and still offers to go back to v0.6.0.
 for choice in back keep; do
   if live "$secret" $choice; then
     ok "live check, then $choice"

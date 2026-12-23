@@ -26,15 +26,29 @@ failed=0
 state=nothing # then updating, unchanged, updated and decided
 allowed=
 watcher=
+old_version=
 
-left() { # prints made-up entries that remain, or that could not be checked
-  local entry status
-  for entry in "$name/otp" "$name/password" "$renamed/otp" "$renamed/password"; do
-    status=0
-    "$program" exists "$entry" >/dev/null 2>&1 || status=$?
-    # 2 means that it does not exist. Anything else could not be checked.
-    if [[ $status != 2 ]]; then echo "$entry"; fi
+left() { # prints made-up entries that remain, or that could not be checked, also from earlier runs
+  local names each entry status
+  names=$(cat "$saved/names" 2>/dev/null) || true
+  for each in $names; do
+    for entry in "$each/otp" "$each/password" "$each-renamed/otp" "$each-renamed/password"; do
+      status=0
+      "$program" exists "$entry" >/dev/null 2>&1 || status=$?
+      # 2 means that it does not exist. Anything else could not be checked.
+      if [[ $status != 2 ]]; then echo "$entry"; fi
+    done
   done
+}
+remove_left() { # tries to delete them, and prints those that remain
+  local entry
+  for entry in $(left); do "$program" delete "$entry" --yes >&2 || true; done
+  left
+}
+running() { "$program" service health 2>/dev/null | cut -d' ' -f1; }
+before_going_back() {
+  echo "Do not go back if you have added logins or codes of your own since the update. $old_version"
+  echo "cannot use codes or back up beside them, and it loses usernames. The README explains this."
 }
 finish() {
   trap - ERR
@@ -45,25 +59,22 @@ finish() {
     echo "Access for the made-up code could not be removed. Run:"
     echo "  secret access revoke --workspace '$project'"
   fi
-  if [[ $state = updated || $state = decided ]]; then
-    entries=$(left)
-    if [[ $entries ]]; then
-      echo "These made-up entries are still there, or could not be checked. Remove them with:"
-      for entry in $entries; do echo "  secret delete $entry --yes"; done
-    fi
+  entries=$(left)
+  if [[ $entries ]]; then
+    echo "These made-up entries are still there, or could not be checked. Remove them with:"
+    for entry in $entries; do echo "  secret delete $entry --yes"; done
   fi
-  case $state in
-    updating)
-      echo "The update was interrupted, and may still be finishing. Wait a minute, then run:"
-      echo "  secret service status"
-      echo "To finish the update: '$saved/new' service update"
-      echo "To go back:           '$saved/old' service update" ;;
-    updated)
-      echo "The service was updated and stays that way. To go back to $old_version, first remove any"
-      echo "made-up entries above, then run:"
-      echo "  '$saved/old' service update" ;;
-    decided | unchanged) rm -rf "$saved" ;;
-  esac
+  if [[ $state = updating ]]; then
+    echo "The update was interrupted, and may still be finishing. Wait a minute, then run:"
+    echo "  secret service status"
+    echo "To finish it: '$saved/new' service update"
+  fi
+  if [[ $state = decided || $state = unchanged ]] && [[ ! $entries ]]; then rm -rf "$saved"
+  elif [[ -x $saved/old && $old_version ]] && [[ $state = updating || $(running) != "$old_version" ]]; then
+    echo "To go back to $old_version, first remove any made-up entries above, then run:"
+    echo "  '$saved/old' service update"
+    before_going_back
+  fi
   rm -rf "$work"
 }
 trap finish EXIT
@@ -147,9 +158,11 @@ ask() { # tool, request: prints what the tool answered, not what Claude says abo
       --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools "mcp__live__$1" \
       --output-format stream-json --verbose </dev/null
   ) > "$work/claude" || true
-  python3 -I - "$work/claude" <<'P'
+  python3 -I - "$work/claude" "mcp__live__$1" <<'P'
 import json, sys
 said = ""
+# Claude Code often uses other tools first, for example to look this one up.
+calls = set()
 for line in open(sys.argv[1], errors="replace"):
     try:
         message = json.loads(line)
@@ -158,15 +171,17 @@ for line in open(sys.argv[1], errors="replace"):
         continue
     if message.get("type") == "result":
         said = str(message.get("result", ""))
-    content = message.get("message", {}).get("content") if message.get("type") == "user" else None
+    content = message["message"].get("content") if isinstance(message.get("message"), dict) else None
     for part in content if isinstance(content, list) else []:
-        if part.get("type") == "tool_result":
+        if part.get("type") == "tool_use" and part.get("name") == sys.argv[2]:
+            calls.add(part.get("id"))
+        if part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
             answer = part.get("content")
             if isinstance(answer, list):
                 answer = "".join(piece.get("text", "") for piece in answer)
             print(answer)
             sys.exit()
-print("No tool was used. Claude Code said:", said[:300])
+print("The tool was not used. Claude Code said:", said[:300])
 P
 }
 denials() { "$program" history 2>/dev/null | grep -c " otp $name/otp denied" || true; }
@@ -193,7 +208,12 @@ if [[ -x $saved/old ]]; then
   old="$saved/old"
   echo "An earlier run did not finish. Going back means going back to the version it saved."
 fi
-old_version=$("$old" version)
+if ! old_version=$("$old" version 2>/dev/null); then
+  old_version=
+  echo "$old does not start. Nothing was changed."
+  echo "If it is in $saved, an earlier run saved it incompletely. Delete that folder and start again."
+  exit 1
+fi
 old_version=${old_version#secret }
 if [[ $old_version = "$new_version" ]]; then
   echo "The service already runs $new_version. At the end you can only keep it."
@@ -226,9 +246,26 @@ fi
 ok "Claude Code is ready"
 mkdir -p "$saved"
 chmod 700 "$saved"
-if [[ $old != "$saved/old" ]]; then cp "$program" "$saved/old"; fi
-cp "$new" "$saved/new"
-echo "The program to go back to is saved as $saved/old"
+if [[ $(left) ]]; then
+  echo "An earlier run left made-up entries. Approve Touch ID for each one to remove it."
+  if [[ $(remove_left) ]]; then exit 1; fi
+  ok "earlier entries removed"
+  # Deleting an entry also ends any agent access to it.
+  before_entries=$(entries)
+  before_grants=$(grants)
+  before_health=$(health)
+  count=${before_health#* }
+fi
+keep_copy() { # program, name: complete or not there at all
+  cp "$1" "$saved/$2.tmp"
+  cmp "$1" "$saved/$2.tmp"
+  mv "$saved/$2.tmp" "$saved/$2"
+}
+keep_copy "$new" new
+if [[ $old_version != "$new_version" ]]; then
+  if [[ $old = "$program" ]]; then keep_copy "$program" old; fi
+  echo "The program to go back to is saved as $saved/old"
+fi
 
 step "1 of 9. The update. Type yes and your password."
 state=updating
@@ -238,8 +275,8 @@ if "$new" service update; then
 else
   bad "update"
   if [[ $(health) = "$before_health" ]]; then
-    # The program saved by an earlier run is still needed.
-    if [[ $old = "$program" ]]; then state=unchanged; else state=updated; fi
+    # Otherwise, the program saved by an earlier run is still needed.
+    if [[ $(running) = "$old_version" ]]; then state=unchanged; else state=updated; fi
     echo "The version you had is still running."
   fi
   exit 1
@@ -248,6 +285,8 @@ check "new version answers" test "$(health)" = "$new_version $count"
 unchanged ""
 
 step "2 of 9. Add a made-up login. No Touch ID. The password and key stay hidden as you type."
+# Written first, so that a later run can find what this one leaves behind.
+echo "$name" >> "$saved/names"
 for try in 1 2 3; do
   echo "  Username:   made-up"
   echo "  Password:   $password"
@@ -313,8 +352,7 @@ if "$program" login delete "$renamed" --yes; then ok "delete"; else bad "delete"
 remaining=$(left)
 if [[ $remaining ]]; then
   echo "Some made-up entries are left. Approve Touch ID for each one to remove it."
-  for entry in $remaining; do "$program" delete "$entry" --yes || true; done
-  remaining=$(left)
+  remaining=$(remove_left)
 fi
 check "nothing made up is left" test -z "$remaining"
 unchanged ""
@@ -332,6 +370,7 @@ if [[ $remaining ]]; then
   exit 1
 elif [[ $old_version = "$new_version" ]]; then answer=keep
 else
+  before_going_back
   answer=
   while [[ $answer != keep && $answer != back ]]; do
     read -r -p "Keep $new_version, or go back to $old_version? Type keep or back: " answer
