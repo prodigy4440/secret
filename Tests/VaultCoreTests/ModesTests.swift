@@ -11,6 +11,9 @@ final class ModesTests: ServiceTestCase {
   private let open = Limits(mode: .open)
   private let purposes: [ServiceRequest.Purpose] = [.show, .copy, .output, .run(program: "make")]
 
+  private let setupKey =
+    "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+
   // MARK: Helpers
 
   private func set(_ name: String, _ limits: Limits) throws {
@@ -56,8 +59,8 @@ final class ModesTests: ServiceTestCase {
     try add("app/key")
     try add("app/prod/key")
     let code = ServiceRequest.add(
-      name: "app/code", value: "otp:sha1:6:30:JBSWY3DPEHPK3PXP", description: "", rule: "otp")
-    _ = try send(.request(code))
+      name: "app/code", value: setupKey, description: "", rule: "otp")
+    XCTAssertEqual(try send(.request(code)), .done)
     XCTAssertEqual(try listed("app/key").mode, .ask)
     for limits in [.strictest, session, open] {
       try set("app/key", limits)
@@ -259,6 +262,36 @@ final class ModesTests: ServiceTestCase {
     XCTAssertEqual(try listed("app/key").expires, "2020-02-29")
     XCTAssertEqual(try send(.request(.expire(name: "app/key", date: ""))), .done)
     XCTAssertNil(try listed("app/key").expires)
+  }
+
+  func testCodesNeverOpen() throws {
+    let code = ServiceRequest.add(
+      name: "app/code", value: setupKey, description: "", rule: "otp")
+    XCTAssertEqual(try send(.request(code)), .done)
+    for limits in [session, open] {
+      assertDenied(try send(.request(.limit(name: "app/code", to: limits))), "always asks")
+    }
+    XCTAssertEqual(try send(.request(.limit(name: "app/code", to: .strictest))), .done)
+    // Not through the default either, for the code or for a production name.
+    try approve(.setDefault(open))
+    try add("app/plain")
+    try add("app/prod/key")
+    try approve(.rename(name: "app/code", to: "app/old"))
+    XCTAssertEqual(try send(.request(code)), .done)
+    XCTAssertEqual(try listed("app/plain").mode, .open)
+    for name in ["app/prod/key", "app/code", "app/old"] {
+      XCTAssertEqual(try listed(name).mode, .ask, name)
+    }
+    _ = try isAsked(.code(name: "app/code", purpose: .show))
+    _ = try isAsked(read("app/prod/key"))
+  }
+
+  func testAnOpenUseNeedsEveryKey() throws {
+    try add("app/key")
+    try set("app/key", open)
+    guard case .unlock(let id, _, _) = try send(.request(read("app/key"))) else { return XCTFail("Asked") }
+    assertDenied(try send(.unlocked(id: id, keys: [])))
+    XCTAssertEqual(try notices(), [])
   }
 
   func testLastUse() throws {
