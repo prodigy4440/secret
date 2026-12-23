@@ -200,7 +200,9 @@ final class Places {
     let name = entry.name ?? "with an unreadable name"
     switch entry.reason {
     case .newer: return "Isolated credential \(name) needs a newer version of secret"
-    case .unreadable: return "Isolated credential \(name) cannot be read now. Try again"
+    case .unreadable:
+      return "Isolated credential \(name) cannot be read now. Try again, also after restarting this Mac. "
+        + "If that does not help, set it aside with secret delete damaged:\(entry.id) --yes"
     case .repeated: return "Two isolated credentials have the name \(name), so neither can be used"
     case nil:
       return "Damaged isolated credential \(name). Remove it with secret delete damaged:\(entry.id) --yes"

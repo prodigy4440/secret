@@ -612,6 +612,45 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try vault.unresolved(uid: alice.uid), ["made-up"])
   }
 
+  func testAFileThatNeverGetsReadableCanBeSetAside() throws {
+    try put("a", "one")
+    try put("b", "two")
+    try Vault(root: root).remember("made-up", uid: alice.uid)
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    let known = try ["a", "b"].map { try record(of: $0, vault).lastPathComponent }
+    let warning = try XCTUnwrap(Disk.list(file("vault/records")).first { !known.contains($0) })
+    // On a bad place of the disk. Moving it does not need its content.
+    files.unreadable = [warning, "entry-" + warning]
+    vault = try start(files: files)
+    XCTAssertEqual(try damaged().map(\.reason), [.unreadable])
+    let backup = ServiceRequest.export(login: 0, production: false, path: "/x")
+    assertFailed(try send(.request(backup)), "damaged")
+    guard case .challenge(let challenge) = try send(.request(.deleteDamaged(id: warning))) else {
+      return XCTFail("Not asked")
+    }
+    XCTAssertTrue(challenge.text.contains("could be a good credential"), challenge.text)
+    XCTAssertEqual(try exchange(.cancel), .done)
+    XCTAssertEqual(try approve(.deleteDamaged(id: warning)), .done)
+    XCTAssertTrue(Disk.exists(file("vault/damaged/entry-" + warning)), "only set aside")
+    XCTAssertEqual(try damaged().map(\.id), [warning])
+    XCTAssertTrue(try vault.hasDamagedWarnings(uid: alice.uid))
+    XCTAssertEqual(try vault.grants(uid: alice.uid, complete: true).rules, [])
+    // The second time it is gone for good.
+    XCTAssertEqual(try approve(.deleteDamaged(id: warning)), .done)
+    XCTAssertEqual(try damaged(), [])
+    XCTAssertFalse(try vault.hasDamagedWarnings(uid: alice.uid))
+    guard case .challenge = try send(.request(backup)) else { return XCTFail("No backup") }
+    // One that is only named is never lost like this.
+    _ = try exchange(.cancel)
+    files.unreadable = [known[0]]
+    vault = try start(files: files)
+    _ = try names()
+    assertFailed(try send(.request(.delete(name: "a"))), "")
+    XCTAssertTrue(Disk.exists(file("vault/records/" + known[0])))
+  }
+
   func testADamagedWarningIsShownAndCanBeDeleted() throws {
     try put("a", "one")
     try Vault(root: root).remember("made-up", uid: alice.uid)

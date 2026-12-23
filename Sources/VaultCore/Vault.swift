@@ -226,10 +226,19 @@ package struct Vault: Sendable {
 
   /// Identifies the exact file, readable or not, so an approval applies only to that file. `id` is a
   /// hash of the name, or what `all` reports for a damaged entry.
-  func fingerprint(id: String, uid: UserID) throws -> (hash: Data, damaged: Bool) {
+  func fingerprint(id: String, uid: UserID, settingAside: Bool = false) throws
+    -> (hash: Data, damaged: Bool)
+  {
     guard let vault = try open(uid) else { return try plain.fingerprint(id: id, uid: uid) }
-    return try vault.fingerprint(of: vault.resolve(id))
+    return try vault.fingerprint(of: vault.resolve(id), settingAside: settingAside)
   }
+
+  /// Whether deleting this damaged entry only sets it aside.
+  func isUnreadable(id: String, uid: UserID) throws -> Bool {
+    try open(uid)?.all().problems.contains { $0.id == id && $0.reason == .unreadable } ?? false
+  }
+
+  func setAside(id: String, uid: UserID) throws { try open(uid)?.setAside(id) }
 
   func all(uid: UserID) throws -> (entries: [StoredEntry.Details], damaged: [DamagedEntry]) {
     guard let vault = try open(uid) else { return try plain.all(uid: uid) }

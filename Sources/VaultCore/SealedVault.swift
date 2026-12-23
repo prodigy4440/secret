@@ -441,6 +441,17 @@ package final class SealedVault {
     }
   }
 
+  /// For a file that stays unreadable, which would block backups and more. Its content does not matter
+  /// here, so nobody can tell what it was. It is kept, allows nothing and can then be deleted like any
+  /// damaged entry.
+  func setAside(_ id: String) throws {
+    let file = try file(id, in: records)
+    try files.makeFolder(damagedFolder)
+    try files.rename(file, to: damagedFolder.appendingPathComponent("entry-" + id))
+    try files.flush(damagedFolder)
+    try files.flush(records)
+  }
+
   package func delete(_ id: String) throws {
     _ = try file(id, in: records)
     try deleteGrants(of: id)
@@ -502,7 +513,8 @@ package final class SealedVault {
   }
 
   /// Identifies the exact file, so that an approval applies only to it.
-  func fingerprint(of place: Place) throws -> (hash: Data, damaged: Bool) {
+  /// With `settingAside`, also one that cannot be read, because that keeps the file.
+  func fingerprint(of place: Place, settingAside: Bool = false) throws -> (hash: Data, damaged: Bool) {
     let file: URL
     switch place {
     case .old(let id): file = damagedFolder.appendingPathComponent("entry-" + id)
@@ -511,7 +523,9 @@ package final class SealedVault {
       if problem == nil { return (try credential(id: id).fingerprint, false) }
       // Deleting it could lose a good credential.
       if problem?.reason == .newer { throw Failure("This entry needs a newer version of secret") }
-      if problem?.reason == .unreadable { throw Failure("This entry cannot be read now. Try again") }
+      if problem?.reason == .unreadable, !settingAside {
+        throw Failure("This entry cannot be read now. Try again")
+      }
       file = records.appendingPathComponent(id)
     }
     guard let info = files.state(file) else { throw Failure("Unknown entry") }
@@ -628,10 +642,7 @@ package final class SealedVault {
     }
     if kind == .grant { return try deleteRecord(id) }
     guard kind == nil, !files.exists(notes.appendingPathComponent(id)) else { throw Failure("Not a grant") }
-    try files.makeFolder(damagedFolder)
-    try files.rename(file, to: damagedFolder.appendingPathComponent("entry-" + id))
-    try files.flush(damagedFolder)
-    try files.flush(records)
+    try setAside(id)
   }
 
   /// Whether the same content was a grant when it could be read.

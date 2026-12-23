@@ -527,7 +527,7 @@ package final class Service: @unchecked Sendable {
     do {
       if let id = request.deletedID {
         // A damaged entry can still be deleted. The approval applies to that exact file.
-        let found = try vault.fingerprint(id: id, uid: peer.uid)
+        let found = try vault.fingerprint(id: id, uid: peer.uid, settingAside: request.setsAside)
         damaged = found.damaged
         if case .deleteDamaged = request, !damaged { throw Failure("That entry is not damaged") }
         fingerprints = [found.hash]
@@ -559,9 +559,12 @@ package final class Service: @unchecked Sendable {
     let limits = try self.limits(request, entries: entries, uid: peer.uid)
     let notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
     // Only where the limits matter, because other prompts can already be as long as allowed.
+    let isUnreadable =
+      try request.setsAside && vault.isUnreadable(id: request.deletedID ?? "", uid: peer.uid)
     let isIncomplete = request.dependsOnLimits && entries.contains { !$0.isComplete }
     let text =
       (warned ? "REPEAT: earlier result unknown. " : "") + (isIncomplete ? "SETTINGS DAMAGED: " : "")
+      + (isUnreadable ? "SET ASIDE a file that cannot be read now and could be a good credential: " : "")
       + request.prompt(
         damaged: damaged, grant: grant, entries: entries.map(\.details), open: isOpen ? [] : open,
         limits: limits, notices: notices)
@@ -775,7 +778,8 @@ package final class Service: @unchecked Sendable {
 
   private func fingerprints(_ waiting: Pending, uid: UserID) throws -> [Data] {
     if let id = waiting.request.deletedID {
-      return [(try? vault.fingerprint(id: id, uid: uid).hash) ?? Data()]
+      let found = try? vault.fingerprint(id: id, uid: uid, settingAside: waiting.request.setsAside)
+      return [found?.hash ?? Data()]
     }
     return waiting.entries.map {
       (try? vault.entry($0.details.name, uid: uid).fingerprint) ?? Data()
@@ -827,6 +831,8 @@ package final class Service: @unchecked Sendable {
       let code = try OTP(stored: values[0]).code(at: date())
       return .code(digits: code.digits, seconds: code.seconds)
     case .check, .export: break
+    case .deleteDamaged(let id) where try vault.isUnreadable(id: id, uid: uid):
+      try vault.setAside(id: id, uid: uid)
     case .delete, .deleteDamaged: try remove(id: waiting.request.deletedID!, uid: uid)
     // Opening the old value first proves that nobody changed the entry's rule on disk.
     case .rotate(_, let value): try save(value)
@@ -1070,6 +1076,12 @@ extension ServiceRequest {
   package var seconds: TimeInterval {
     if case .use(let use) = self, case .act = use.how { return 30 }
     return Approval.seconds
+  }
+
+  /// Whether it may also be used on a file that cannot be read.
+  var setsAside: Bool {
+    if case .deleteDamaged = self { return true }
+    return false
   }
 
   var deletedID: String? {
