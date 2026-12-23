@@ -69,12 +69,14 @@ Design: `docs/superpowers/specs/2026-12-22-isolated-service-design.md`. Works wi
 
 ## v0.7.0 — Logins and authenticator codes
 
-- [ ] Enroll TOTP credentials through hidden CLI input accepting a manual setup key or `otpauth://` URI
-- [ ] Support standalone TOTP credentials, and logins that group a username, password and optional TOTP under one name; keep password and OTP authorization separate
-- [ ] Store both only in the isolated service, and include them in backups
-- [ ] Generate TOTP codes locally on demand without logging or caching codes or exposing the seed
-- [ ] Allow explicitly granted agents to request a current code without exposing the TOTP seed; require a separate OTP grant from password access
-- [ ] Test RFC 6238 vectors, time-step rollover, malformed enrollment data and audit-log redaction
+Design: `docs/superpowers/specs/2026-12-22-logins-and-codes-design.md`. Needs the isolated service from v0.6.0.
+
+- [x] Enroll TOTP credentials through hidden CLI input accepting a manual setup key or `otpauth://` URI
+- [x] Support standalone TOTP credentials, and logins that group a username, password and optional TOTP under one name; keep password and OTP authorization separate
+- [x] Store both only in the isolated service, and include them in backups
+- [x] Generate TOTP codes locally on demand without logging or caching codes or exposing the seed
+- [x] Allow explicitly granted agents to request a current code without exposing the TOTP seed; require a separate OTP grant from password access
+- [x] Test RFC 6238 vectors, time-step rollover, malformed enrollment data and audit-log redaction
 
 Optional follow-up: decode a user-selected local QR image for services that provide no manual setup key. Process it locally and treat the image as a secret.
 
