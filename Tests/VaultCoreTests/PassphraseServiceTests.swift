@@ -19,8 +19,12 @@ final class PassphraseServiceTests: ServiceTestCase {
     try restart()
     try add("app/key")
   }
-  private func restart() throws {
-    vault = try openVault()
+  private func restart(_ files: any Files = Disk.system) throws {
+    vault = try Vault(root: root, files: files, cleaning: true, sealing: true, isUpdating: { false })
+    for (keys, peer) in [(keys, alice), (bobKeys, bob)] {
+      let locks = try vault.locks(uid: peer.uid)
+      try vault.unlock(with: locks.map { try keys.open($0.lock, for: .index) }, uid: peer.uid)
+    }
     service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     service.costs = { _ in SavedPassphrase.Cost.minimum }
   }
@@ -173,13 +177,39 @@ final class PassphraseServiceTests: ServiceTestCase {
 
   func testNothingIsCheckedIfTheTryCannotBeCounted() throws {
     try usePassphrase()
+    let files = FailingFiles(Disk.system)
+    try restart(files)
     let asked = try challenge(read("app/key"))
-    try Disk.remove(file("tries"))
-    try Disk.system.makeFolder(file("tries"))
     var checks = 0
     service.checking = { checks += 1 }
-    assertFailed(try send(typed(right, asked)))
+    files.left = 0
+    assertFailed(try send(typed(right, asked)), "cannot be checked now")
     XCTAssertEqual(checks, 0)
+  }
+
+  func testAPassphraseApprovesOnlyThePromptItWasTypedFor() throws {
+    try usePassphrase()
+    let asked = try challenge(read("app/key"))
+    service.checking = { [self] in
+      service.checking = {}
+      XCTAssertEqual(try? send(.cancel), .done)
+      XCTAssertNotNil(try? challenge(.delete(name: "app/key")))
+    }
+    assertDenied(try send(typed(right, asked)))
+    XCTAssertEqual(try names(), ["app/key"])
+  }
+
+  func testAPassphraseThatIsReplacedDuringTheCheck() throws {
+    try usePassphrase()
+    let asked = try challenge(read("app/key"))
+    service.checking = { [self] in
+      service.checking = {}
+      let sealed = try! vault.sealed(alice.uid)!
+      var settings = try! sealed.settings()
+      settings.passphrase = nil
+      try! sealed.save(settings)
+    }
+    assertDenied(try send(typed(right, asked)), "changed")
   }
 
   func testADamagedCountIsTheLongestWait() throws {
