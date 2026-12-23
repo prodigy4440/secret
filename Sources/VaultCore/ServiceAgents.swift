@@ -149,7 +149,10 @@ extension Service {
   func covers(_ grant: AccessRule, entry: Vault.Entry, request: ServiceRequest, from peer: Peer)
     -> Bool
   {
-    guard request.usesWeb, grant.action == nil, let limits = try? limits(grant, uid: peer.uid) else {
+    // Without its note, the prompt has to say each time that the limits are unknown.
+    guard request.usesWeb, grant.action == nil, entry.isComplete,
+      let limits = try? limits(grant, uid: peer.uid)
+    else {
       return false
     }
     return leases.isActive(
@@ -179,7 +182,7 @@ extension Service {
       } else {
         try vault.record(
           "\(label)/\(waiting.leased ? "reused" : "approved")", [grant.name], "success", uid: uid)
-        if !waiting.leased, canLast(waiting, uid: uid) {
+        if !waiting.leased, entry.isComplete, canLast(waiting, uid: uid) {
           leases.allow(
             name: grant.name, grant: grant.id, limits: try limits(grant, uid: uid),
             revision: entry.details.revision, connection: peer.connection, uid: uid,

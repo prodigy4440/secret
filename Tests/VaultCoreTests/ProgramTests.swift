@@ -124,12 +124,12 @@ final class ProgramTests: ServiceTestCase {
 
     XCTAssertEqual(
       try question(allow(tool)),
-      "let app/key also be used by the program /opt/bin/tool, exactly as it is now, "
-        + "besides /opt/bin/make")
+      "let app/key also be used by one more program, exactly as it is now, besides 1 other: "
+        + #""/opt/bin/tool". The other: "/opt/bin/make""#)
     XCTAssertEqual(
       try question(allow(shell)),
-      "let app/key also be used by the program /bin/sh and its updates, which can run any other program or script, "
-        + "besides /opt/bin/make")
+      "let app/key also be used by one more program and its updates, which can run any other program or "
+        + #"script, besides 1 other: "/bin/sh". The other: "/opt/bin/make""#)
     XCTAssertEqual(try programs(), [make])
     XCTAssertEqual(try approve(allow(tool)), .done)
     XCTAssertEqual(try programs(), [make, tool])
@@ -155,7 +155,7 @@ final class ProgramTests: ServiceTestCase {
     assertDenied(try send(.request(run(new, "app/key", label: "tool"))), "updated")
     XCTAssertEqual(
       try question(allow(new)),
-      "let app/key be used by the changed program /opt/bin/tool, exactly as it is now")
+      #"let app/key be used by a changed program, exactly as it is now: "/opt/bin/tool""#)
     XCTAssertEqual(try approve(allow(new)), .done)
     XCTAssertEqual(try programs(), [new])
     now += 61
@@ -247,11 +247,12 @@ final class ProgramTests: ServiceTestCase {
     try setPrograms([evil, tool])
     XCTAssertEqual(
       try question(allow(make)),
-      "let app/key also be used by the program /opt/bin/make and its updates, "
-        + "which can run any other program or script, besides /tmp/evil/git, /opt/bin/tool")
+      "let app/key also be used by one more program and its updates, which can run any other program or "
+        + #"script, besides 2 others: "/opt/bin/make". The others: "/tmp/evil/git", "/opt/bin/tool""#)
     XCTAssertEqual(
       try question(allow(Program(path: tool.path, identity: "new"))),
-      "let app/key be used by the changed program /opt/bin/tool and its updates, besides /tmp/evil/git")
+      "let app/key be used by a changed program and its updates, besides 1 other: "
+        + #""/opt/bin/tool". The other: "/tmp/evil/git""#)
 
     let long = String(repeating: "n", count: 80)
     try add(long)
@@ -260,7 +261,49 @@ final class ProgramTests: ServiceTestCase {
     let text = try question(
       allow(Program(path: "/" + String(repeating: "q", count: 1023), identity: "q"), for: long))
     XCTAssertLessThanOrEqual(text.utf8.count, 4096)
-    XCTAssertTrue(text.hasSuffix("p1 and 17 more"), String(text.suffix(40)))
+    XCTAssertTrue(text.contains("besides 19 others: "))
+    XCTAssertTrue(text.hasSuffix(#"p18""#), String(text.suffix(40)))
+
+    // Every character takes more space.
+    let wide = "/" + String(repeating: "\u{1F511}", count: 200)
+    try setPrograms((0..<19).map { Program(path: wide + "\($0)", identity: "p\($0)") }, of: long)
+    let short = try question(allow(Program(path: wide, identity: "q"), for: long))
+    XCTAssertLessThanOrEqual(short.utf8.count, 4096)
+    XCTAssertNotNil(short.firstMatch(of: #/" and [0-9]+ more$/#), String(short.suffix(40)))
+  }
+
+  /// A path can have almost any name, so it must not look like the rest of the prompt.
+  func testAPathCannotImitateOrPushAwayThePrompt() throws {
+    try add("app/key")
+    let imitating = Program(path: "/tmp/x and its updates, besides /usr/bin/git", identity: "cdhash H\"1\"")
+    try setPrograms([imitating])
+    XCTAssertEqual(
+      try question(allow(tool)),
+      "let app/key also be used by one more program, exactly as it is now, besides 1 other: "
+        + #""/opt/bin/tool". The other: "/tmp/x and its updates, besides /usr/bin/git""#)
+    try setPrograms([tool])
+    XCTAssertEqual(
+      try question(allow(imitating)),
+      "let app/key also be used by one more program, exactly as it is now, besides 1 other: "
+        + #""/tmp/x and its updates, besides /usr/bin/git". The other: "/opt/bin/tool""#)
+
+    let quotes = Program(path: #"/tmp/a". The other: "/b\c”"#, identity: "cdhash H\"2\"")
+    let quoted = try question(allow(quotes))
+    XCTAssertTrue(
+      quoted.hasSuffix(#": "/tmp/a\". The other: \"/b\\c\”". The other: "/opt/bin/tool""#), quoted)
+
+    let spaces = Program(path: "/tmp/start" + String(repeating: " ", count: 900) + "/sh", identity: "s")
+    let text = try question(allow(spaces))
+    XCTAssertTrue(
+      text.hasPrefix(
+        "let app/key also be used by one more program and its updates, which can run any other program or "
+          + #"script, besides 1 other: "/tmp/start "#), text)
+    XCTAssertTrue(text.hasSuffix(#"…/sh". The other: "/opt/bin/tool""#), text)
+    XCTAssertLessThan(text.count, 400)
+    // Also if the name itself is long.
+    let long = Program(path: "/tmp/start" + String(repeating: " ", count: 900) + "end", identity: "e")
+    XCTAssertTrue(try question(allow(long)).contains(#"end". The other"#))
+    XCTAssertTrue(try question(allow(long)).contains(#": "/tmp/start "#))
   }
 
   func testLongListsArriveInSeveralPages() throws {
@@ -349,8 +392,8 @@ final class ProgramTests: ServiceTestCase {
     let one = allow(make, for: "app/prod/key")
     XCTAssertEqual(
       try question(one),
-      unknown + "let app/prod/key be used only by the program /opt/bin/make and its updates, "
-        + "which can run any other program or script")
+      unknown + "let app/prod/key be used only by one program and its updates, "
+        + #"which can run any other program or script: "/opt/bin/make""#)
     XCTAssertEqual(try approve(one), .done)
     XCTAssertEqual(try programs("app/prod/key"), [make])
     XCTAssertEqual(try approve(run(make, "app/prod/key")), .values(["two"]))
@@ -377,6 +420,62 @@ final class ProgramTests: ServiceTestCase {
     XCTAssertEqual(try approve(run(tool, "app/key")), .values(["value-one"]))
     let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
     XCTAssertTrue(history.contains("run/sh app/key denied"))
+  }
+
+  func testTheAdviceAfterAChangeFitsTheEntry() throws {
+    try add("github/token", "tok_123456", rule: "https://a.example/me")
+    try add("app/key")
+    try add("site/password")
+    let key =
+      "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+    try add("site/otp", key, rule: "otp")
+    for name in ["github/token", "app/key", "site/password", "site/otp"] { try Disk.remove(note(name)) }
+    try restart()
+    let password = "--program PATH, or --mode ask, which drops any limit to certain programs"
+    func warning(_ request: ServiceRequest) throws -> String {
+      guard case .warning(let text, .done) = try approve(request) else { throw Failure("No warning") }
+      return text
+    }
+    let start = "The settings of github/token were damaged, and still are"
+    let text = try warning(.describe(name: "github/token", text: "new"))
+    XCTAssertTrue(text.hasPrefix(start) && text.hasSuffix("secret edit github/token --mode ask"), text)
+    // It says what fits afterwards, also the name.
+    XCTAssertTrue(
+      try warning(.protect(name: "app/key", rule: "https://a.example/me")).hasSuffix("app/key --mode ask"))
+    let both = try warning(.renameLogin(from: "site", to: "new", code: true))
+    XCTAssertTrue(both.contains("secret edit new/password " + password), both)
+    XCTAssertTrue(both.hasSuffix("secret edit new/otp --mode ask"), both)
+  }
+
+  func testCodesAndAgentsSayThatLimitsAreUnknown() throws {
+    let long = String(repeating: "n", count: 80)
+    let key =
+      "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
+    try add(long, key, rule: "otp")
+    let start = Date()
+    let rule = AccessRule(
+      id: UUID(), agent: .codex, workspace: Samples().project, name: long, url: nil, minutes: 0,
+      kind: .otp, created: start, expires: start.addingTimeInterval(3600))
+    try vault.save(rule, uid: alice.uid)
+    let agent = ServiceRequest.use(
+      GrantUse(grant: rule.id, agent: rule.agent, workspace: rule.workspace, how: .code))
+    let requests = [.show, .copy, .output].map { ServiceRequest.code(name: long, purpose: $0) } + [agent]
+    for request in requests { XCTAssertFalse(try question(request).contains("UNKNOWN")) }
+    try Disk.remove(note(long))
+    try restart()
+    for request in requests {
+      XCTAssertTrue(try question(request).hasPrefix(unknown), "\(request)")
+      guard case .code = try approve(request) else { return XCTFail("\(request)") }
+    }
+  }
+
+  /// The prompt did not say it.
+  func testANoteThatIsLostDuringTheApprovalStopsIt() throws {
+    try add("app/key")
+    let asked = try challenge(read("app/key"))
+    try Disk.remove(note("app/key"))
+    assertDenied(try send(.proof(proof(asked, read("app/key")))), "changed")
+    XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
   }
 
   func testUnknownLimitsAreSaidForTheLongestNames() throws {
@@ -423,8 +522,8 @@ final class ProgramTests: ServiceTestCase {
     let request = ServiceRequest.limit(name: "app/key", to: .strictest)
     XCTAssertEqual(
       try question(request),
-      unknown + "let app/key ask every time, and let it be used by /opt/bin/make, /opt/bin/tool. "
-        + "If it was limited to fewer programs, that limit is dropped")
+      unknown + "let app/key ask every time, and let it be used by 2 programs. If it was limited to "
+        + #"fewer, that limit is dropped. The programs: "/opt/bin/make", "/opt/bin/tool""#)
     XCTAssertEqual(try approve(request), .done)
     XCTAssertEqual(try programs(), [make, tool])
   }

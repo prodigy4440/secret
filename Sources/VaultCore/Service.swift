@@ -797,7 +797,7 @@ package final class Service: @unchecked Sendable {
           guard !all.entries.isEmpty else { throw Failure("No isolated credentials to back up") }
           names = all.entries.map(\.name)
         }
-        entries = try names.map { try vault.entry($0, uid: peer.uid) }
+        entries = try vault.entries(names, uid: peer.uid)
         fingerprints = entries.map(\.fingerprint)
       }
       try checkRules(request, entries: entries, uid: peer.uid)
@@ -1151,21 +1151,19 @@ package final class Service: @unchecked Sendable {
       // An update or a downgrade may have begun since.
       try vault.checkReady(for: request, uid: peer.uid)
       // The prompt may have been open for a while.
+      let names = waiting.entries.map(\.details.name)
       guard try vault.keys(uid: peer.uid) == waiting.keys,
-        try fingerprints(waiting, uid: peer.uid) == waiting.fingerprints
+        let entries = try? vault.entries(names, uid: peer.uid),
+        fingerprints(waiting, entries, uid: peer.uid) == waiting.fingerprints
       else { throw Denied("The entry changed while the approval was open") }
       guard isAllowed(waiting, uid: peer.uid) else { throw Denied("Access changed") }
-      let entries =
-        try waiting.limits.isEmpty
-        ? []
-        : waiting.entries.map {
-          try vault.entry($0.details.name, uid: peer.uid)
-        }
-      guard try limits(request, entries: entries, uid: peer.uid) == waiting.limits else {
+      guard try limits(request, entries: entries, uid: peer.uid) == waiting.limits,
+        !request.dependsOnLimits || entries.map(\.isComplete) == waiting.entries.map(\.isComplete)
+      else {
         throw Denied("The way this is opened was changed. Try again")
       }
       if waiting.leased {
-        guard covers(grant!, entry: waiting.entries[0], request: request, from: peer) else {
+        guard covers(grant!, entry: entries[0], request: request, from: peer) else {
           throw Denied("The earlier approval ended")
         }
       }
@@ -1218,18 +1216,18 @@ package final class Service: @unchecked Sendable {
     return .warning("The last use of \(failed.joined(separator: ", ")) could not be saved", reply)
   }
 
-  private func fingerprints(_ waiting: Pending, uid: UserID) throws -> [Data] {
+  /// `entries` are those of the request, as they are now.
+  private func fingerprints(_ waiting: Pending, _ entries: [Vault.Entry], uid: UserID) -> [Data] {
     if let id = waiting.request.deletedID {
       let found = try? vault.fingerprint(id: id, uid: uid, settingAside: waiting.request.setsAside)
       return [found?.hash ?? Data()]
     }
-    return waiting.entries.map {
-      (try? vault.entry($0.details.name, uid: uid).fingerprint) ?? Data()
-    }
+    return entries.map(\.fingerprint)
   }
 
   private func perform(_ waiting: Pending, keys: [Data], uid: UserID) throws -> ServiceMessage {
     let values = try zip(waiting.entries, keys).map { try $0.open(with: $1) }
+    var saved: [StoredEntry.Details] = []
     func save(
       _ value: String, of index: Int = 0, replacing: Bool = true, renaming: Bool = false,
       limits: Limits? = nil, _ change: (inout StoredEntry.Details) -> Void = { _ in }
@@ -1255,6 +1253,7 @@ package final class Service: @unchecked Sendable {
       try vault.write(
         StoredEntry(value, details: details, for: waiting.keys.unlocking), name: details.name,
         uid: uid, replacing: replacing, old: renaming ? old.details.name : nil, limits: limits)
+      saved.append(details)
     }
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
@@ -1341,12 +1340,13 @@ package final class Service: @unchecked Sendable {
       }
       try? vault.forget(warnings, uid: uid)
     }
-    let lost = waiting.entries.filter { !$0.isComplete }.map(\.details.name)
+    let lost = zip(waiting.entries, saved).filter { !$0.0.isComplete }.map(\.1)
     if waiting.request.keepsSettings, !lost.isEmpty {
       return .warning(
-        "The settings of \(lost.joined(separator: ", ")) were damaged, and still are. It asks every time "
-          + "until you choose again, with secret edit NAME --program PATH, or --mode ask, which "
-          + "drops any limit to certain programs", .done)
+        lost.map {
+          "The settings of \($0.name) were damaged, and still are. It asks every time until you choose "
+            + "again, with secret edit \($0.name) \(Vault.repair(EntryKind(rule: $0.rule)))"
+        }.joined(separator: ". "), .done)
     }
     return .done
   }
@@ -1549,8 +1549,9 @@ extension ServiceRequest {
 
   var dependsOnLimits: Bool {
     switch self {
-    // After a move or a restored backup, every program can use it.
-    case .limit, .allowProgram, .read(_, .move), .export: return true
+    // After a move or a restored backup, every program can use it. Agents and codes always ask, but the
+    // prompt has to say if the limits are unknown.
+    case .limit, .allowProgram, .read(_, .move), .export, .code, .use: return true
     default: return use?.followsMode == true
     }
   }
@@ -1692,8 +1693,9 @@ extension ServiceRequest {
       // Nobody knows whether there was a stricter list.
       if isIncomplete, entries.allSatisfy({ EntryKind(rule: $0.rule) == .password }) {
         if let programs = limits.first?.programs {
-          text += ", and let it be used by " + Self.paths(programs, besides: text)
-          text += ". If it was limited to fewer programs, that limit is dropped"
+          text += ", and let it be used by \(programs.count) program\(programs.count == 1 ? "" : "s")"
+          text += ". If it was limited to fewer, that limit is dropped. The programs: "
+          text += Self.paths(programs, besides: text)
         } else {
           text +=
             ", and let every program use it. If it was limited to certain programs, that limit is dropped"

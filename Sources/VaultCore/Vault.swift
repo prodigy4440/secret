@@ -222,12 +222,16 @@ package struct Vault: Sendable {
 
   // MARK: Entries
 
-  func entry(_ name: String, uid: UserID) throws -> Entry {
-    guard let vault = try open(uid) else { return try plain.entry(name, uid: uid) }
-    let found = try vault.credential(name)
-    return Entry(
-      id: found.id, details: found.details, stored: found.stored, fingerprint: found.fingerprint,
-      limits: found.limits, isComplete: found.note != nil)
+  func entry(_ name: String, uid: UserID) throws -> Entry { try entries([name], uid: uid)[0] }
+
+  /// In the order of `names`.
+  func entries(_ names: [String], uid: UserID) throws -> [Entry] {
+    guard let vault = try open(uid) else { return try names.map { try plain.entry($0, uid: uid) } }
+    return try vault.credentials(names).map { found in
+      Entry(
+        id: found.id, details: found.details, stored: found.stored, fingerprint: found.fingerprint,
+        limits: found.limits, isComplete: found.note != nil)
+    }
   }
 
   /// Identifies the exact file, readable or not, so an approval applies only to that file. `id` is a

@@ -103,7 +103,8 @@ extension Service {
 }
 
 extension ServiceRequest {
-  /// `old` is nil if every program was allowed, or if nobody knows.
+  /// `old` is nil if every program was allowed, or if nobody knows. Paths come last, because they can
+  /// be long and have almost any text in them.
   static func prompt(_ name: String, allowing program: Program?, _ old: [Program]?) -> String {
     guard let program else {
       let names = (old ?? []).map { programLabel($0.path) }.joined(separator: ", ")
@@ -112,26 +113,48 @@ extension ServiceRequest {
     let isUpdate = old?.contains { $0.path == program.path } == true
     let what =
       old?.isEmpty != false
-      ? "be used only by the program"
-      : isUpdate ? "be used by the changed program" : "also be used by the program"
-    let text =
-      "let \(name) \(what) \(program.path)"
-      + (program.survivesUpdates ? " and its updates" : ", exactly as it is now")
-      + (program.runsOthers ? ", which can run any other program or script" : "")
+      ? "be used only by one program"
+      : isUpdate ? "be used by a changed program" : "also be used by one more program"
     // Limiting a credential needs no approval, so the user may never have seen these.
     let others = (old ?? []).filter { $0.path != program.path }
-    return text + (others.isEmpty ? "" : ", besides " + paths(others, besides: text))
+    let text =
+      "let \(name) \(what)" + (program.survivesUpdates ? " and its updates" : ", exactly as it is now")
+      + (program.runsOthers ? ", which can run any other program or script" : "")
+      + (others.isEmpty ? "" : ", besides \(others.count) other\(others.count == 1 ? "" : "s")")
+      + ": \(quoted(program.path))"
+    guard !others.isEmpty else { return text }
+    return text + ". The other\(others.count == 1 ? "" : "s"): " + paths(others, besides: text)
   }
 
   /// As many as fit in the prompt with the other text.
   static func paths(_ programs: [Program], besides text: String) -> String {
     var room = 4096 - text.utf8.count - 200
-    let shown = programs.prefix { program in
-      room -= program.path.utf8.count + 2
+    let shown = programs.map { quoted($0.path) }.prefix { path in
+      room -= path.utf8.count + 2
       return room >= 0
     }
     let more = programs.count - shown.count
-    return shown.map(\.path).joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
+    return shown.joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
+  }
+
+  /// Nothing in a path can end the quotes. In the middle of a long one, some is left out, but its start and
+  /// its file name stay.
+  private static func quoted(_ path: String) -> String {
+    func shorten(_ text: Substring.UnicodeScalarView, _ start: Int, _ end: Int) -> String {
+      text.count <= start + end
+        ? String(text) : String(text.prefix(start)) + "…" + String(text.suffix(end))
+    }
+    var shown = String(path)
+    if path.unicodeScalars.count > 160 {
+      let name = path.lastIndex(of: "/") ?? path.startIndex
+      shown = shorten(path[..<name].unicodeScalars, 60, 0) + shorten(path[name...].unicodeScalars, 50, 49)
+    }
+    var result = ""
+    for scalar in shown.unicodeScalars {
+      if scalar == "\\" || scalar != "'" && scalar.properties.isQuotationMark { result += "\\" }
+      result.unicodeScalars.append(scalar)
+    }
+    return "\"\(result)\""
   }
 }
 

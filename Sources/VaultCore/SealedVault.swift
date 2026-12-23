@@ -345,21 +345,26 @@ package final class SealedVault {
     return (items.sorted { $0.details.name < $1.details.name }, problems.sorted { $0.id < $1.id })
   }
 
-  package func credential(_ name: String) throws -> Credential {
+  package func credential(_ name: String) throws -> Credential { try credentials([name])[0] }
+
+  /// Looks through the vault only once, because a backup can have thousands.
+  func credentials(_ names: [String]) throws -> [Credential] {
+    guard !names.isEmpty else { return [] }
     let all = try all()
-    if let problem = all.problems.first(where: { $0.name == name }) {
-      switch problem.reason {
-      case .damaged: throw Failure("\(name) is damaged")
-      case .newer: throw Failure("\(name) needs a newer version of secret")
-      case .unreadable: throw Failure("\(name) cannot be read now. Try again")
-      case .settings: throw Failure("The settings of \(name) cannot be read now. Try again")
-      case .repeated: throw Failure("Two credentials have the name \(name), so neither can be used")
+    let ids = Dictionary(all.items.map { ($0.details.name, $0.id) }) { first, _ in first }
+    return try names.map { name in
+      if let problem = all.problems.first(where: { $0.name == name }) {
+        switch problem.reason {
+        case .damaged: throw Failure("\(name) is damaged")
+        case .newer: throw Failure("\(name) needs a newer version of secret")
+        case .unreadable: throw Failure("\(name) cannot be read now. Try again")
+        case .settings: throw Failure("The settings of \(name) cannot be read now. Try again")
+        case .repeated: throw Failure("Two credentials have the name \(name), so neither can be used")
+        }
       }
+      guard let id = ids[name] else { throw Failure("Unknown entry") }
+      return try credential(id: id)
     }
-    guard let item = all.items.first(where: { $0.details.name == name }) else {
-      throw Failure("Unknown entry")
-    }
-    return try credential(id: item.id)
   }
 
   package func credential(id: String) throws -> Credential {

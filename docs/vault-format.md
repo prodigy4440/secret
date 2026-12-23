@@ -141,13 +141,14 @@ or read what it was given.
 | `used`, `use` | When and how it was last used |
 | `uses` | Only if it was used without an approval since the user last cleared the notices. An object: `count`, the times `first` and `last`, and `use` and `program` of the last one. `program` is missing if there was none. It is what the caller said, so it can be false |
 
-**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
-smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
-none, no program is allowed. If the note is missing, damaged or too new, the credential asks every time.
-The prompt for `get`, `copy`, `run`, `broker`, a move out, or a change of its mode or programs then says
-that its limits and programs are unknown. If the credential itself has `programs`,
-that list still counts: once the value is opened, any other use is refused, and the value is not released.
-Only a change of its mode or programs that the user approves writes a new note.
+**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the smaller
+number of minutes, and only the programs whose `identity` is in both lists. If the lists share none, no
+program is allowed. If the note is missing, damaged or too new, the credential asks every time. Every
+prompt for using it then says that its limits and programs are unknown, also for codes, agents, backups, a
+move out, and a change of its mode or programs. An approval never lasts for such a credential. If the
+credential itself has `programs`, that list still counts: once the value is opened, any other use is
+refused, and the value is not released. Only a change of its mode or programs that the user approves
+writes a new note.
 A name with a `prod` or `production` part and a `code` always ask, whatever the files say.
 
 ### `settings`

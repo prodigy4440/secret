@@ -1099,8 +1099,8 @@ def allowed_programs():
     run("edit", "app/a", "--program", "/bin/sh", ok=False, **denied)
     start_with("/bin/sh", "-c", ":", ok=False)
     out = run("edit", "app/a", "--program", "/bin/sh")
-    assert "Service prompt: let app/a also be used by the program /bin/sh and its updates" in out, out
-    assert f"besides {tool.resolve()}" in out, out
+    assert "Service prompt: let app/a also be used by one more program and its updates, which can run any other" in out, out
+    assert f'besides 1 other: "/bin/sh". The other: "{tool.resolve()}"' in out, out
     assert "can run any other program or script" in out.split("only secret run with")[1], out
     assert "<made-up-a>" in start_with("/bin/sh", "-c", 'echo "<$V>"')
 

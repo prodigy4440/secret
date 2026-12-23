@@ -413,7 +413,8 @@ final class ModesTests: ServiceTestCase {
       let folder = try XCTUnwrap(vault.sealed(alice.uid)).folder
       try Disk.remove(folder.appendingPathComponent("notes/" + id))
       guard case .warning(let text, .done) = try approve(change) else { return XCTFail("\(change)") }
-      XCTAssertTrue(text.contains("settings of app/key were damaged"), text)
+      // After a rename, only the new name helps.
+      XCTAssertTrue(text.contains("settings of \(try names()[0]) were damaged"), text)
       for name in try names() { try approve(.delete(name: name)) }
     }
   }
