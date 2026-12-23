@@ -1478,6 +1478,26 @@ def later_groups():
     assert "Nothing was moved" not in out and list(login()) == ["many/065"] and len(isolated()) == 69
 
 
+def stays_before_a_failure():
+    """What stays is also shown if a later one in the same group stops the move."""
+    if not SEALED:
+        return
+    reset()
+    put(a=("v", "", ""), b=("v", "", ""))
+    process, _ = start("vault", "import", "--apply", FIXTURE_CHANGE_MOVE="a", FIXTURE_PAUSE_MOVE="saved")
+    process.stdin.write("yes\n")
+    process.stdin.flush()
+    wait_until_paused(process)
+    (work / "paused").unlink()
+    wait_until_paused(process)
+    for file in vault.glob("users/*/vault/records/*"):
+        file.write_text("junk")
+    (work / "paused").unlink()
+    out = process.communicate(timeout=20)[0]
+    assert process.returncode and "then stopped at b" in out, out
+    assert out.count("  a: The two copies of a differ") == 1 and set(login()) == {"a", "b"}, out
+
+
 def approved_modes():
     if not SEALED:
         return
@@ -1725,13 +1745,13 @@ def help_names_the_vault():
         assert ("vault" in out or "passphrase" in out) == SEALED, out
     help = run("help")
     for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices"):
-        assert f"  secret {command} " in help, command
+        assert f"\nsecret {command} " in help, command
 
 
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
-              later_groups, approved_modes, imports_keep_what_differs, setting_up, ending_access,
+              later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, ending_access,
               old_access_and_new_entries, unreadable_access, help_names_the_vault,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
