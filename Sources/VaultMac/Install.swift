@@ -208,6 +208,9 @@ package enum Installer {
   package static func install() throws {
     let uid = try caller()
     let keys = try receiveKeys()
+    guard !keys.isEmpty || (Platform.sealing && !Platform.hasChip) else {
+      throw Failure("Setup was interrupted")
+    }
     try checkFolders((folder as NSString).deletingLastPathComponent)
     try checkFolders((launchPath as NSString).deletingLastPathComponent)
     try checkFolders((data as NSString).deletingLastPathComponent)
@@ -259,7 +262,8 @@ package enum Installer {
     undo.add { try FileManager.default.removeItem(atPath: data) }
     guard lchown(data, id, id) == 0 else { throw Failure("Cannot prepare \(data)") }
     try Platform.reached(.data)
-    try storeKeys(keys, uid: uid)
+    // Without a chip, the user creates the vault through the service once it runs.
+    if !keys.isEmpty { try storeKeys(keys, uid: uid) }
     try Platform.reached(.keys)
     undo.add { if exists(launchPath) { try remove(launchPath) } }
     try write(launchFile(), to: launchPath)
@@ -364,7 +368,11 @@ package enum Installer {
 
   private static func confirm(_ code: String, uid: uid_t) throws {
     guard code.utf8.count == 64 else { throw Failure("Nothing was changed") }
-    let reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    var reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    if case .warning(let text, let rest) = reply {
+      FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+      reply = rest
+    }
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard reply == .done else { throw Failure("Unexpected answer from the service") }
   }

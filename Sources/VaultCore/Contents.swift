@@ -88,13 +88,6 @@ package struct Settings: Codable, Equatable {
   }
 }
 
-/// How often a wrong passphrase was tried since the last right one.
-struct Tries: Codable {
-  let wrong: Int
-
-  static let fields: Set = ["wrong"]
-}
-
 /// Access of an agent, tied to a credential's ID, so that it ends with that credential.
 struct SavedGrant: Codable {
   let credential: String

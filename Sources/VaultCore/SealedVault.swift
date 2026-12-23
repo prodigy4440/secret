@@ -57,6 +57,8 @@ package final class SealedVault {
   private var others: [String: (state: FileState, kind: Record.Kind)] = [:]
   /// While a vault is being made, its files are put safely on disk all at once at the end.
   var isPreparing = false
+  /// Opens every value on a computer without a chip. Only while the vault is unlocked.
+  private(set) var software: P256.KeyAgreement.PrivateKey?
   /// For tests.
   private(set) var recordsRead = 0
   var historyLimit = 1_048_576
@@ -74,6 +76,7 @@ package final class SealedVault {
   private var notes: URL { folder.appendingPathComponent("notes") }
   private var keyFiles: [URL] { ["key", "key.copy"].map { folder.appendingPathComponent($0) } }
   private var settingsFile: URL { folder.appendingPathComponent("settings") }
+  private var lockFiles: [URL] { ["lock", "lock.copy"].map { folder.appendingPathComponent($0) } }
   private var triesFile: URL { folder.appendingPathComponent("tries") }
 
   // MARK: Key
@@ -88,7 +91,9 @@ package final class SealedVault {
     try files.makeFolder(notes)
     // Empty folders are what an interrupted attempt leaves. Anything else could belong to a vault.
     let content = try [folder, records, notes].flatMap { try files.list($0) }
-    guard content.allSatisfy({ ["records", "notes"].contains($0) || $0.hasPrefix(".tmp-") }) else {
+    guard
+      content.allSatisfy({ ["records", "notes", "lock", "lock.copy"].contains($0) || $0.hasPrefix(".tmp-") })
+    else {
       throw Failure("There is a vault already")
     }
     let (file, key) = try IndexKey.create(unlocking: unlocking, handle: handle)
@@ -136,6 +141,68 @@ package final class SealedVault {
     self.key = key
     // One good copy is enough. The next start tries again.
     try? repair(with: lock)
+  }
+
+  // MARK: Without a security chip
+
+  /// The newest undamaged one for the key of this vault, or nil if a chip opens it. An older one counts
+  /// only if the newest is damaged, because then the older passphrase is better than none.
+  func passphraseLock() throws -> PassphraseLock? {
+    guard lockFiles.contains(where: files.exists) else { return nil }
+    let keys = try locks().map(\.unlocking)
+    let found = try lockFiles.compactMap { file -> PassphraseLock? in
+      do { return try PassphraseLock(file: read(file)) } catch is Damaged { return nil } catch {
+        if files.exists(file) { throw error }
+        return nil
+      }
+    }
+    guard let newest = found.filter({ keys.contains($0.unlocking) }).max(by: { $0.number < $1.number }) else {
+      throw Failure("The key of the vault is damaged. Restore your credentials from a backup")
+    }
+    return newest
+  }
+
+  /// One file after the other, so that one of them is always complete. Fails only if nothing was changed,
+  /// because one new file already counts. Returns whether both are there.
+  @discardableResult
+  func save(_ lock: PassphraseLock) throws -> Bool {
+    var saved = 0
+    for file in lockFiles {
+      do {
+        if (try? read(file)) != lock.file { try write(lock.file, to: file, replacing: true) }
+      } catch {
+        guard (try? read(file)) == lock.file else {
+          if saved == 0 { throw error }
+          continue
+        }
+      }
+      saved += 1
+    }
+    return saved == lockFiles.count
+  }
+
+  func unlock(_ lock: PassphraseLock, with private: P256.KeyAgreement.PrivateKey) throws {
+    for index in try locks() where index.unlocking == lock.unlocking {
+      guard let derived = try? Self.derive(index.lock, with: `private`, for: .index),
+        (try? unlock(index, with: derived)) != nil
+      else { continue }
+      software = `private`
+      // Finishes an interrupted change. The next start tries again.
+      _ = try? save(lock)
+      return
+    }
+    throw Failure("The vault could not be opened")
+  }
+
+  private static func derive(
+    _ lock: Data, with key: P256.KeyAgreement.PrivateKey, for purpose: Lock.Purpose
+  ) throws -> Data {
+    try Lock.key(key.publicKey, lock: lock, for: purpose) { try key.sharedSecretFromKeyAgreement(with: $0) }
+  }
+
+  /// What a chip would make from an entry's lock, or nil if this vault has a chip.
+  func entryKey(_ lock: Data) throws -> Data? {
+    try software.map { try Self.derive(lock, with: $0, for: .entry) }
   }
 
   /// Whether a key fits what is in this vault. A new vault has nothing to compare it with.
@@ -208,6 +275,7 @@ package final class SealedVault {
 
   package func lock() {
     key = nil
+    software = nil
     forgetCache()
   }
 
@@ -257,14 +325,16 @@ package final class SealedVault {
     return settings
   }
 
-  /// How often a wrong passphrase was tried since the last right one.
+  /// How often a wrong passphrase was tried since the last right one. Not encrypted, because it is also
+  /// needed while the vault is locked.
   func wrongTries() throws -> Int {
     guard files.exists(triesFile) else { return 0 }
     do {
-      let data = try Record.open(read(triesFile), .tries, id: Self.settingsID, key: opened())
-      let tries = try Record.decode(Tries.self, from: data, fields: Tries.fields)
-      guard tries.wrong >= 0 else { throw Damaged() }
-      return tries.wrong
+      let (line, _, rest) = try Record.split(read(triesFile))
+      guard line.kind == .tries, line.id == Self.settingsID, rest.isEmpty,
+        let wrong = line.values["wrong"].flatMap(Int.init), wrong >= 0
+      else { throw Damaged() }
+      return wrong
     } catch is Damaged {
       // Losing the count must not give more tries.
       return 1000
@@ -272,10 +342,8 @@ package final class SealedVault {
   }
 
   func save(wrongTries: Int) throws {
-    try write(
-      Record.seal(
-        Record.encode(Tries(wrong: wrongTries)), .tries, id: Self.settingsID, key: opened()),
-      to: triesFile, replacing: true)
+    let line = Record.Line(kind: .tries, id: Self.settingsID, values: ["wrong": String(wrongTries)])
+    try write(Record.line(line), to: triesFile, replacing: true)
   }
 
   package func save(_ settings: Settings) throws {
@@ -316,7 +384,7 @@ package final class SealedVault {
           if kind == .unresolved { _ = try attempt(id, data, key) }
           others[id] = (state, kind)
           continue
-        case .key, .settings, .tries, .note, .history, .last: throw Damaged()
+        case .key, .lock, .settings, .tries, .note, .history, .last: throw Damaged()
         }
         let found = try load(id, data: data, key: key)
         let item = Item(id: id, details: found.details, limits: found.limits, note: found.note)

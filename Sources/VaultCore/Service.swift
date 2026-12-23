@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
 import Foundation
 
 /// The caller, as reported by the system. Never taken from a message.
@@ -161,6 +166,8 @@ package final class Service: @unchecked Sendable {
     case change(Proposal)
     /// Only what will be saved, never the passphrase itself.
     case passphrase(SavedPassphrase)
+    /// Without a chip: a new vault, or a new passphrase for it.
+    case create(PassphraseLock), lock(PassphraseLock)
   }
   /// Users whose passphrase is being checked or prepared, one at a time for each.
   private var deriving: Set<UserID> = []
@@ -259,6 +266,7 @@ package final class Service: @unchecked Sendable {
   private var watched: Set<UserID> {
     let asked = pending.filter { $0.value.isLasting }.map(\.key.uid)
     return sessions.users.union(vault.sealing ? leases.users.union(asked) : [])
+      .union(vault.openWithoutChip.filter { !vault.hasOpenCredentials(uid: $0) })
   }
 
   /// Ends what the user approved for a while, if they may have left since the last check.
@@ -267,10 +275,15 @@ package final class Service: @unchecked Sendable {
     let hasSlept = now - slept > 1
     if hasSlept { sleeps += 1 }
     slept = now
+    // Finding them reads the state of many files.
+    let watched = watched
     guard !watched.isEmpty else { return }
     sessions.clean(now: uptime(), computer)
     leases.clean(now: uptime())
-    for uid in watched where hasSlept || computer.isPresent(uid) != true { endApprovals(uid: uid) }
+    for uid in watched where hasSlept || computer.isPresent(uid) != true {
+      endApprovals(uid: uid)
+      if !vault.hasOpenCredentials(uid: uid) { lockWithoutChip(uid) }
+    }
   }
 
   private func ended(_ uid: UserID) -> Ended { Ended(sleeps: sleeps, locks: locks[uid] ?? 0) }
@@ -286,13 +299,24 @@ package final class Service: @unchecked Sendable {
     leases.end(uid: uid)
   }
 
+  /// Forgets the only key that opens the vault. With a chip there is nothing to forget.
+  private func lockWithoutChip(_ uid: UserID) {
+    guard vault.openWithoutChip.contains(uid) else { return }
+    for peer in pending.keys where peer.uid == uid { refuse(peer, counting: false) }
+    vault.lock(uid: uid)
+  }
+
   /// After something was approved for a while.
   func startWatching() { if !watched.isEmpty { watch?() } }
+
+  /// Whatever a message changed, an open vault without a chip must be locked when the user leaves.
+  private func watchOpenVaults() { if !vault.openWithoutChip.isEmpty { startWatching() } }
 
   // MARK: Requests
 
   private func respond(to data: Data, from peer: Peer) throws -> Reply {
     let message = try Wire.decode(ClientMessage.self, from: data)
+    defer { watchOpenVaults() }
     do { return try respond(to: message, from: peer) } catch is Locked {
       return .now(.locked(try vault.locks(uid: peer.uid)))
     }
@@ -310,7 +334,7 @@ package final class Service: @unchecked Sendable {
         guard waiting.needsNoApproval, waiting.challenge.id == id,
           keys.count == waiting.challenge.locks.count
         else { throw Denied("This needs an approval first") }
-        return keys
+        return try vault.entryKeys(keys, for: waiting.entries, uid: peer.uid)
       }
     case .waiting:
       guard let waiting = pending[peer], isAllowed(waiting, uid: peer.uid) else {
@@ -324,11 +348,22 @@ package final class Service: @unchecked Sendable {
       }
       try vault.unlock(with: keys, uid: peer.uid)
       return .now(.done)
+    case .askingForPassphrase:
+      guard try !vault.hasChip(uid: peer.uid) else { throw Failure("There is no passphrase to open") }
+      try checkRefusals(peer.uid)
+      let wait = try passphraseWait(peer.uid)
+      guard wait == 0 else { throw Self.tooMany(wait) }
+      return .now(.done)
+    case .notTyped:
+      if try !vault.hasChip(uid: peer.uid) { countRefusal(uid: peer.uid) }
+      return .now(.done)
+    case .unlock(let passphrase): return try unlock(passphrase, from: peer)
     case .confirm(let uid, let code): return .now(try confirm(code, for: uid, from: peer))
     case .request(.propose(let change)): return try propose(change, from: peer)
     case .request(.lock):
       // First of all, because a problem with the files must not stop it.
       endApprovals(uid: peer.uid)
+      defer { lockWithoutChip(peer.uid) }
       guard (try? vault.isSealed(uid: peer.uid)) != nil, vault.isEnrolled(uid: peer.uid) else {
         return .now(.done)
       }
@@ -359,6 +394,13 @@ package final class Service: @unchecked Sendable {
 
   /// Waits for the administrator's half of the same command, on its own connection.
   private func propose(_ change: Proposal, from peer: Peer) throws -> Reply {
+    if case .create(let data) = change {
+      guard peer.uid != 0, vault.sealing else { throw Failure("Unsupported message") }
+      try checkCanCreate(peer.uid)
+      return try prepare(data, uid: peer.uid) { bytes, cost in
+        .create(try PassphraseLock(P256.KeyAgreement.PrivateKey(), passphrase: bytes, cost: cost, number: 1))
+      }
+    }
     guard peer.uid != 0, try vault.isSealed(uid: peer.uid) else {
       throw Failure("The service is not set up for this user")
     }
@@ -366,11 +408,21 @@ package final class Service: @unchecked Sendable {
     do { _ = try vault.keys(uid: peer.uid) } catch let error as Locked { throw error } catch {}
     try vault.checkReady(for: .propose(change), uid: peer.uid)
     switch change {
+    case .create: throw Failure("Unsupported message")
     case .signing(let key, let handle):
+      guard try vault.hasChip(uid: peer.uid) else { throw Failure("Touch ID needs a security chip") }
       guard key.count == 65, (1...4096).contains(handle.count) else {
         throw Failure("Unsupported message")
       }
-    case .passphrase(let data): return try prepare(data, uid: peer.uid)
+    case .passphrase(let data):
+      // Damaged settings are repaired by this, so they are not read here.
+      guard let old = try vault.passphraseLock(uid: peer.uid) else {
+        return try prepare(data, uid: peer.uid) { .passphrase(try SavedPassphrase($0, cost: $1)) }
+      }
+      guard let key = try vault.softwareKey(uid: peer.uid) else { throw Locked() }
+      return try prepare(data, uid: peer.uid) {
+        .lock(try PassphraseLock(key, passphrase: $0, cost: $1, number: old.number + 1))
+      }
     case .removeSigning, .removePassphrase: try vault.checkCanRemove(change, uid: peer.uid)
     case .downgrade: try vault.checkTouchID(peer.uid)
     }
@@ -383,7 +435,15 @@ package final class Service: @unchecked Sendable {
     return .proposed(code: code)
   }
 
-  private func prepare(_ passphrase: Data, uid: UserID) throws -> Reply {
+  private func checkCanCreate(_ uid: UserID) throws {
+    // On a computer with a chip, a key outside it would only be weaker.
+    guard !computer.hasChip else { throw Failure("This computer has a security chip, so use that") }
+    try vault.checkCanCreate(uid: uid)
+  }
+
+  private func prepare(
+    _ passphrase: Data, uid: UserID, make: @escaping ([UInt8], SavedPassphrase.Cost) throws -> Prepared
+  ) throws -> Reply {
     guard let text = String(data: passphrase, encoding: .utf8) else { throw Failure("Unsupported message") }
     var bytes = try Passphrase.bytes(text)
     try startDeriving(uid)
@@ -395,15 +455,20 @@ package final class Service: @unchecked Sendable {
           _ = try? SavedPassphrase([0], cost: cost)
           return Date().timeIntervalSince(start)
         }
-        return try SavedPassphrase(bytes, cost: cost)
+        return try make(bytes, cost)
       }
       return lock.withLock {
         deriving.remove(uid)
         do {
-          let saved = try saved.get()
+          let change = try saved.get()
+          let content: Data
+          switch change {
+          case .passphrase(let saved): content = try Wire.encode(saved)
+          case .create(let lock), .lock(let lock): content = lock.file
+          case .change: throw Failure("Unsupported message")
+          }
           // The salt is part of it, so the code does not help to guess the passphrase.
-          let code = Vault.id(try Wire.encode(saved).base64EncodedString())
-          return proposed(.passphrase(saved), code: code, uid: uid)
+          return proposed(change, code: Vault.id(content.base64EncodedString()), uid: uid)
         } catch { return Self.failure(error) }
       }
     }
@@ -427,7 +492,19 @@ package final class Service: @unchecked Sendable {
       try vault.replacePassphrase(saved, uid: uid)
       tries[uid] = (0, 0)
       wayChanged(uid)
-    case .change(.passphrase): throw Failure("Unsupported message")
+    case .create(let lock):
+      try checkCanCreate(uid)
+      try vault.create(lock, uid: uid)
+      tries[uid] = nil
+    case .lock(let lock):
+      let isComplete = try vault.replace(lock, uid: uid)
+      wasRight(uid)
+      wayChanged(uid)
+      guard isComplete else {
+        return .warning(
+          "The new passphrase works, but its second copy is missing. The next start tries again", .done)
+      }
+    case .change(.passphrase), .change(.create): throw Failure("Unsupported message")
     case .change(let change) where change == .removeSigning || change == .removePassphrase:
       try vault.checkReady(for: .propose(change), uid: uid)
       try vault.remove(change, uid: uid)
@@ -556,6 +633,7 @@ package final class Service: @unchecked Sendable {
         entry.stored.lock, unlockingHandle: try vault.keys(uid: peer.uid).unlockingHandle)
     case .verify(let name, let value, let key):
       let entry = try unchanged(name, in: added[peer], uid: peer.uid)
+      let key = try vault.entryKeys([key], for: [entry], uid: peer.uid)[0]
       guard try entry.open(with: key).hasSameBytes(as: value) else {
         throw Failure("\(name) was not saved correctly")
       }
@@ -565,7 +643,7 @@ package final class Service: @unchecked Sendable {
         try unchanged(name, in: exported(peer), uid: peer.uid)
       }
       return try logged(request, uid: peer.uid) {
-        let value = try entry.open(with: key)
+        let value = try entry.open(with: vault.entryKeys([key], for: [entry], uid: peer.uid)[0])
         exporting[peer]?.entries[name] = nil
         return .values([value])
       }
@@ -734,15 +812,19 @@ package final class Service: @unchecked Sendable {
     }
   }
 
+  private func checkRefusals(_ uid: UserID) throws {
+    guard !refusals.isPaused(uid: uid, now: uptime()) else {
+      throw Denied("Too many refused approvals. Try again in a minute")
+    }
+  }
+
   /// Checks a request and prepares its prompt. Changes no entry.
   private func ask(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage {
     let now = uptime()
     let isBusy = pending.filter({ $0.key.uid == peer.uid && !$0.value.isFree }).count >= Self.maximumWaiting
     /// Without a question, it does not have to wait for prompts.
     func checkPrompts() throws {
-      guard !refusals.isPaused(uid: peer.uid, now: now) else {
-        throw Denied("Too many refused approvals. Try again in a minute")
-      }
+      try checkRefusals(peer.uid)
       guard !isBusy else { throw Failure("Another approval is still waiting") }
     }
     let canBeFree = try request.use?.followsMode == true && vault.isSealed(uid: peer.uid)
@@ -819,7 +901,7 @@ package final class Service: @unchecked Sendable {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
     let keys = try vault.keys(uid: peer.uid)
-    var takesPassphrase = try vault.passphrase(uid: peer.uid) != nil
+    var takesPassphrase = try vault.checker(uid: peer.uid) != nil
     if !isFree, !leased {
       if keys.signing.isEmpty {
         guard takesPassphrase else {
@@ -1033,21 +1115,14 @@ package final class Service: @unchecked Sendable {
     return Denied("Too many wrong passphrases. Try again in \(minutes) minute\(minutes == 1 ? "" : "s")")
   }
 
-  /// The slow part runs without the lock, so that a guess holds up nobody else.
-  private func checkPassphrase(_ proof: Proof, from peer: Peer) throws -> Reply {
-    let uid = peer.uid
-    guard let waiting = pending[peer], !waiting.needsNoApproval, waiting.challenge.id == proof.id,
-      proof.signature == nil, waiting.challenge.takesPassphrase, let saved = try vault.passphrase(uid: uid),
-      proof.keys.count == waiting.challenge.locks.count, let passphrase = proof.passphrase
-    else {
-      refuse(peer)
-      throw Denied("Approval could not be verified")
-    }
+  /// Checks a passphrase and calls `finish` with the answer. The slow part runs without the lock, so
+  /// that a guess holds up nobody else.
+  private func tryPassphrase<Answer>(
+    _ passphrase: Data, uid: UserID, check: @escaping ([UInt8]) throws -> Answer,
+    finish: @escaping (Answer, _ wrong: Int) throws -> Reply
+  ) throws -> Reply {
     let wait = try passphraseWait(uid)
-    guard wait == 0 else {
-      refuse(peer)
-      throw Self.tooMany(wait)
-    }
+    guard wait == 0 else { throw Self.tooMany(wait) }
     try startDeriving(uid)
     // Counted first, so that stopping the service during the check does not give another try.
     let wrong = tries[uid]!.wrong + 1
@@ -1059,14 +1134,15 @@ package final class Service: @unchecked Sendable {
     var bytes = [UInt8](passphrase)
     return .later { [self] in
       checking()
-      let isRight = (try? saved.accepts(bytes)) == true
+      let answer = Result { try check(bytes) }
       Derivation.clear(&bytes)
       let next = lock.withLock { () -> Reply in
         dropExpired()
         endIfAway()
         deriving.remove(uid)
+        defer { watchOpenVaults() }
         do {
-          return try checked(isRight, proof, saved, wrong: wrong, from: peer)
+          return try finish(answer.get(), wrong)
         } catch is Locked {
           return .now((try? .locked(vault.locks(uid: uid))) ?? Self.failure(Failure("The vault is locked")))
         } catch { return .now(Self.failure(error)) }
@@ -1078,25 +1154,76 @@ package final class Service: @unchecked Sendable {
     }
   }
 
+  private func wasRight(_ uid: UserID) {
+    tries[uid] = (0, 0)
+    try? vault.save(wrongTries: 0, uid: uid)
+  }
+
+  /// Seconds until the next try.
+  private func wasWrong(_ wrong: Int, _ uid: UserID) -> TimeInterval {
+    vault.recordAnyway("passphrase", ["service"], "wrong", uid: uid)
+    let wait = Passphrase.wait(after: wrong)
+    tries[uid] = (wrong, uptime() + wait)
+    return wait
+  }
+
+  /// Without a chip, after a start of the service or `secret lock`.
+  private func unlock(_ passphrase: Data, from peer: Peer) throws -> Reply {
+    let uid = peer.uid
+    guard case .lock(let saved)? = try vault.checker(uid: uid) else {
+      throw Failure("There is no passphrase to open")
+    }
+    let before = ended(uid)
+    return try tryPassphrase(passphrase, uid: uid, check: { try saved.open($0) }) { [self] key, wrong in
+      guard let key else {
+        let wait = wasWrong(wrong, uid)
+        return .now(wait == 0 ? .wrongPassphrase : Self.failure(Self.tooMany(wait)))
+      }
+      guard try vault.checker(uid: uid) == .lock(saved) else {
+        throw Denied("The passphrase was changed. Try again")
+      }
+      wasRight(uid)
+      // Whatever ended approvals during the check would also have locked the vault.
+      guard ended(uid) == before, computer.isPresent(uid) == true else {
+        throw Denied("The vault was locked again. Try again")
+      }
+      try vault.unlock(saved, with: key, uid: uid)
+      startWatching()
+      return .now(.done)
+    }
+  }
+
+  private func checkPassphrase(_ proof: Proof, from peer: Peer) throws -> Reply {
+    let uid = peer.uid
+    guard let waiting = pending[peer], !waiting.needsNoApproval, waiting.challenge.id == proof.id,
+      proof.signature == nil, waiting.challenge.takesPassphrase, let saved = try vault.checker(uid: uid),
+      proof.keys.count == waiting.challenge.locks.count, let passphrase = proof.passphrase
+    else {
+      refuse(peer)
+      throw Denied("Approval could not be verified")
+    }
+    if try passphraseWait(uid) > 0 { refuse(peer) }
+    return try tryPassphrase(passphrase, uid: uid, check: { try saved.accepts($0) }) { [self] in
+      try checked($0, proof, saved, wrong: $1, from: peer)
+    }
+  }
+
   private func checked(
-    _ isRight: Bool, _ proof: Proof, _ saved: SavedPassphrase, wrong: Int, from peer: Peer
+    _ isRight: Bool, _ proof: Proof, _ saved: Vault.Checker, wrong: Int, from peer: Peer
   ) throws -> Reply {
     // It may have been replaced during the check.
-    guard try vault.passphrase(uid: peer.uid) == saved else {
+    guard try vault.checker(uid: peer.uid) == saved else {
       refuse(peer)
       throw Denied("The passphrase was changed. Try again")
     }
     if isRight {
-      tries[peer.uid] = (0, 0)
-      try? vault.save(wrongTries: 0, uid: peer.uid)
+      wasRight(peer.uid)
       return try finish(from: peer) { waiting in
         guard waiting.challenge.id == proof.id else { throw Denied("Approval could not be verified") }
-        return proof.keys
+        return try vault.entryKeys(proof.keys, for: waiting.entries, uid: peer.uid)
       }
     }
-    try? vault.record("passphrase", ["service"], "wrong", uid: peer.uid)
-    let wait = Passphrase.wait(after: wrong)
-    tries[peer.uid] = (wrong, uptime() + wait)
+    let wait = wasWrong(wrong, peer.uid)
     guard wait == 0, let waiting = pending[peer], waiting.challenge.id == proof.id else {
       refuse(peer)
       throw wait == 0 ? Denied("Wrong passphrase") : Self.tooMany(wait)
@@ -1306,12 +1433,12 @@ package final class Service: @unchecked Sendable {
     return .done
   }
 
-  private func refuse(_ peer: Peer) {
+  private func refuse(_ peer: Peer, counting: Bool = true) {
     guard let waiting = pending.removeValue(forKey: peer) else { return }
     if waiting.request.usesWeb { leases.end(connection: peer.connection) }
     try? record(waiting, "denied", uid: peer.uid)
     // Nobody was asked, so nobody refused.
-    guard !waiting.needsNoApproval else { return }
+    guard !waiting.needsNoApproval, counting else { return }
     countRefusal(uid: peer.uid)
   }
 

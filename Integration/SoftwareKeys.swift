@@ -9,9 +9,13 @@ package enum Platform {
   package static func check() throws {}
   /// The pretend user types this file's content into the passphrase window, if there is one.
   fileprivate static var typed: Data? {
-    FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
+    setting["FIXTURE_PASSPHRASE"].map { Data($0.utf8) }
+      ?? FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
   }
-  package static var hasTouchID: Bool { access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
+  package static var hasChip: Bool {
+    setting["FIXTURE_NO_CHIP"] == nil && access("/private/tmp/\(marker)-no-chip", F_OK) != 0
+  }
+  package static var hasTouchID: Bool { hasChip && access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
@@ -73,12 +77,29 @@ package enum Platform {
     }
     if path == "broken" { throw Failure("Simulated service problem") }
     let vault = try Vault(root: URL(fileURLWithPath: path), sealing: sealing)
-    if !vault.isEnrolled(uid: getuid()) { try vault.enroll(EnclaveKeys.create(), uid: getuid()) }
-    let new = ServiceHost(service: Service(vault: vault), listener: .anonymous(), requirement: nil)
+    let service = Service(vault: vault)
+    if !vault.isEnrolled(uid: getuid()) {
+      if hasChip { try vault.enroll(EnclaveKeys.create(), uid: getuid()) } else { try create(in: service) }
+    }
+    let new = ServiceHost(service: service, listener: .anonymous(), requirement: nil)
     new.start()
     hosts.append(new)
-    return ServiceClient(
+    let client = ServiceClient(
       connection: NSXPCConnection(listenerEndpoint: new.listener.endpoint), requirement: nil)
+    client.asks = seconds >= 30
+    return client
+  }
+
+  /// What setup does without a chip: the user proposes a vault, and the administrator confirms it.
+  private static func create(in service: Service) throws {
+    func send(_ message: ClientMessage, _ uid: UserID) throws -> ServiceMessage {
+      try Wire.decode(
+        ServiceMessage.self,
+        from: service.handle(Wire.encode(message), from: Peer(uid: uid, connection: UUID())))
+    }
+    guard case .proposed(let code) = try send(.request(.propose(.create(PassphraseWindow.new()))), getuid()),
+      try send(.confirm(uid: getuid(), code: code), 0) == .done
+    else { throw Failure("The pretend vault was not created") }
   }
 
   /// Shows what the user would see.
@@ -102,6 +123,7 @@ package enum Platform {
     func terminal(of process: Int32) -> Terminal? { real.terminal(of: process) }
     func isPresent(_ uid: UserID) -> Bool? { access("/private/tmp/\(marker)-away", F_OK) != 0 }
     func secondsAsleep() -> Double { 0 }
+    var hasChip: Bool { Platform.hasChip }
   }
 
   /// Tests can keep the files of v0.7.0, as releases do for now. launchd passes no settings to the
@@ -119,7 +141,13 @@ package enum Platform {
 }
 
 package enum PassphraseWindow {
-  package static func new() throws -> Data {
+  static func ask(_ text: String, note: String?, seconds: TimeInterval) throws -> Data {
+    FileHandle.standardError.write(Data("Passphrase window: \(text)\n".utf8))
+    // Nobody types the same wrong passphrase twice into one window.
+    guard note == nil, let typed = Platform.typed else { throw Denied("Authentication failed") }
+    return typed
+  }
+  package static func new(hasChip: Bool = true) throws -> Data {
     guard let typed = Platform.typed else { throw Denied("Nothing was typed") }
     return typed
   }
@@ -165,6 +193,7 @@ package enum EnclaveKeys {
     if purpose == .entry, ProcessInfo.processInfo.environment["FIXTURE_WRONG_KEY"] != nil {
       return Data(count: 32)
     }
+    if handle.isEmpty { return Data() }
     let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: handle)
     return try Lock.key(key.publicKey, lock: lock, for: purpose) {
       try key.sharedSecretFromKeyAgreement(with: $0)

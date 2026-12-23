@@ -13,10 +13,15 @@ package enum PassphraseWindow {
   }
 
   /// Asks for a new passphrase, twice, until it can be used.
-  package static func new() throws -> Data {
+  /// Without a chip, nothing else opens the vault.
+  package static func new(hasChip: Bool = true) throws -> Data {
     var note: String?
     while true {
-      do { return try show(isNew: true, text: "", note: note, seconds: 600, cancellation: nil) } catch let
+      do {
+        return try show(
+          isNew: true, text: hasChip ? "" : " If you forget it, only a backup helps.", note: note,
+          seconds: 600, cancellation: nil)
+      } catch let
         error
         as Failure
       { note = error.description }
@@ -29,7 +34,7 @@ package enum PassphraseWindow {
     // Over SSH or without a desktop nobody could see the window.
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
       session[kCGSessionOnConsoleKey as String] as? Bool == true
-    else { throw Denied("A passphrase needs a logged-in desktop session") }
+    else { throw Denied(ServiceClient.noDesktop) }
     func ask() -> Result<Data, Error> {
       MainActor.assumeIsolated {
         let input = PassphraseInput(isNew: isNew, text: text, note: note)
@@ -72,7 +77,7 @@ final class PassphraseInput: NSObject, NSApplicationDelegate {
     let explanation =
       isNew
       ? "Use \(Passphrase.minimum) characters or more, and not the passphrase of a backup. "
-        + "secret asks for it only in a window like this one, never in a terminal."
+        + "secret asks for it only in a window like this one, never in a terminal.\(text)"
       : "secret is trying to \(text)."
     shownText = [note, explanation].compactMap { $0 }.joined(separator: "\n\n")
 
