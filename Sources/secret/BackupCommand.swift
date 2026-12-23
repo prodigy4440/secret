@@ -80,7 +80,7 @@ extension Places {
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
 
-  /// Releases keep the format of v0.7.0 until v0.8.0 is complete.
+  /// v0.7.0 reads up to version 3. Tests without the encrypted vault write the same.
   private static let newestBackup = Platform.sealing ? 4 : 3
 
   private func entriesToBackUp(besides login: [String]) throws -> [IsolatedEntry] {

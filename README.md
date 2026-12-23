@@ -505,7 +505,7 @@ secret restore ~/Documents/secrets.backup --apply
 
 The file also holds the usernames of your [logins](#logins) and the setup keys of your [authenticator codes](#authenticator-codes). **Passwords and codes are then together in one file**, so anyone who has it and its passphrase could sign in as you. Use a long passphrase that you use nowhere else, also not for the vault, and keep it apart from the file. The prompt says how many setup keys are included.
 
-If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--keychain` to back up only the login Keychain. macOS may then ask for permission once per entry, mainly after you update `secret`.
+If the service does not answer, nothing is saved, so that a partial backup is never mistaken for a complete one. Add `--keychain` to back up only the login Keychain. macOS may then ask for permission once per entry, mainly after you update `secret`. This needs Touch ID, so with only a passphrase leave out `--keychain`.
 
 `restore` lists the names in the file and whether each one already exists. Nothing changes until you add `--apply`, which asks for your approval and adds only the missing ones. It never changes an existing one, so you can run it again after an interruption. If an existing one differs from the file, it shows both and the command to change it.
 

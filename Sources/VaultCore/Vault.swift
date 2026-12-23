@@ -24,7 +24,7 @@ package struct Vault: Sendable {
   }
   var plain: PlainVault
   private let known = Known()
-  /// Whether to give every user an encrypted vault. Off in releases until v0.8.0.
+  /// Whether to give every user an encrypted vault. Off only in tests of the files of v0.7.0.
   let sealing: Bool
   /// Whether an update of the service can still be taken back.
   let isUpdating: @Sendable () -> Bool

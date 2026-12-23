@@ -88,7 +88,7 @@ weak & jobs+=($!)
 variant liar VaultMac/Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 secret="$work/secret"
-# Until the update from v0.7.0 below, the test versions keep its files, as releases do for now.
+# Until the update from v0.7.0 below, the test versions keep its files.
 touch "$plan-plain"
 
 echo "Checking the release build"
