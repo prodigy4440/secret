@@ -313,6 +313,13 @@ final class SessionTests: ServiceTestCase {
     XCTAssertFalse(try isAsked(first, read("app/other")))
   }
 
+  func testAnExpiredPromptIsNotWatched() throws {
+    _ = try send(.request(read("app/key")), from: first)
+    XCTAssertTrue(service.checkPresence())
+    now += 3600
+    XCTAssertFalse(service.checkPresence())
+  }
+
   func testOnlyUsesAreCovered() throws {
     try use(from: first)
     for request: ServiceRequest in [

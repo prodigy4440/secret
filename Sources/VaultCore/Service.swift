@@ -137,6 +137,7 @@ package final class Service: @unchecked Sendable {
   }
   /// The history that a user is reading, until the last page.
   var shown: [Peer: Data] = [:]
+  private var shownOrder: [Peer] = []
   private var quiet: [UserID: Quiet] = [:]
   var pending: [Peer: Pending] = [:] {
     didSet {
@@ -248,6 +249,7 @@ package final class Service: @unchecked Sendable {
   /// Returns whether there is still something to watch.
   package func checkPresence() -> Bool {
     lock.withLock {
+      dropExpired()
       endIfAway()
       return !watched.isEmpty
     }
@@ -1386,6 +1388,11 @@ package final class Service: @unchecked Sendable {
     let counted = (quiet?.lines(of: quiet?.counts ?? [:]) ?? [])
       .map { "\(date) \($0.action) \($0.name) \($0.result)\n" }.joined()
     let text = try vault.history(uid: peer.uid) + Data(counted.utf8)
+    shownOrder.removeAll { $0 == peer || shown[$0] == nil }
+    // A connection can close just before this, and then nobody asks for the rest.
+    let mine = shownOrder.filter { $0.uid == peer.uid }
+    if mine.count >= 3 { shown[mine[0]] = nil }
+    shownOrder.append(peer)
     shown[peer] = text
     return text
   }

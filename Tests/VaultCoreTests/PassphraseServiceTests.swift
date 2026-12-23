@@ -175,8 +175,7 @@ final class PassphraseServiceTests: ServiceTestCase {
     try usePassphrase()
     let asked = try challenge(read("app/key"))
     try Disk.remove(file("tries"))
-    try FileManager.default.createDirectory(
-      at: file("tries"), withIntermediateDirectories: false)
+    try Disk.system.makeFolder(file("tries"))
     var checks = 0
     service.checking = { checks += 1 }
     assertFailed(try send(typed(right, asked)))
@@ -186,7 +185,7 @@ final class PassphraseServiceTests: ServiceTestCase {
   func testADamagedCountIsTheLongestWait() throws {
     try usePassphrase()
     try wrong(1)
-    try Data("damaged".utf8).write(to: file("tries"))
+    try Data("damaged".utf8).save(to: file("tries"))
     try restart()
     XCTAssertFalse(try takes())
     now += 899
@@ -292,7 +291,7 @@ final class PassphraseServiceTests: ServiceTestCase {
   }
 
   func testDamagedSettingsCanBeRepairedWithAPassphrase() throws {
-    try Data("damaged".utf8).write(to: file("settings"))
+    try Data("damaged".utf8).save(to: file("settings"))
     try restart()
     try usePassphrase()
     let asked = try challenge(read("app/key"))
@@ -321,7 +320,7 @@ final class PassphraseServiceTests: ServiceTestCase {
     try wrong(1)
     XCTAssertEqual(try type(right), .values(["value-one"]))
     for file in try files() {
-      let data = try Data(contentsOf: file)
+      let data = try Disk.read(file)
       XCTAssertNil(data.range(of: bytes(right)), file.path)
       XCTAssertNil(data.range(of: bytes(Data(right.utf8).base64EncodedString())), file.path)
     }

@@ -5,7 +5,10 @@ import VaultMac
 /// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
 enum ServiceCommand {
   static let usage =
-    "secret service install | status | check | update | enroll [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase] | uninstall"
+    "secret service install | status | check | update | enroll"
+    // The files of v0.7.0 know only Touch ID.
+    + (Platform.sealing ? " [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase]" : "")
+    + " | uninstall"
 
   static func run(_ args: [String]) throws {
     switch args {
@@ -14,7 +17,7 @@ enum ServiceCommand {
     case ["update"]: try update()
     case ["enroll"]: try enroll(nil)
     case _ where args.count == 2 && args[0] == "enroll":
-      guard let way = Way(rawValue: args[1]) else { throw Failure(usage) }
+      guard Platform.sealing, let way = Way(rawValue: args[1]) else { throw Failure(usage) }
       try enroll(way)
     case ["downgrade"]: try downgrade()
     case ["downgrade", "--cancel"]:
@@ -219,7 +222,6 @@ enum ServiceCommand {
     }
     try Platform.check()
     guard Platform.sealing else {
-      guard chosen == nil || chosen == .touchID else { throw Failure("This version knows only Touch ID") }
       print("This creates a new Touch ID key. Your isolated credentials stay readable.")
       try sendKeys()
       return try checkApproval()

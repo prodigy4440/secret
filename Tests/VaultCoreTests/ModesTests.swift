@@ -363,6 +363,13 @@ final class ModesTests: ServiceTestCase {
       guard more else { break }
     }
     XCTAssertGreaterThan(pages, 1)
+    // A request that arrives after its connection was closed must not keep the text for ever.
+    for _ in 0..<5 {
+      let closed = Peer(uid: alice.uid, connection: UUID())
+      service.disconnected(closed)
+      _ = try send(.request(.history(skip: 0)), from: closed)
+    }
+    XCTAssertLessThanOrEqual(service.shown.count, 3)
     let text = String(decoding: data, as: UTF8.self)
     XCTAssertEqual(text.components(separatedBy: "times/1 show open app/key success").count, 2)
     XCTAssertTrue(text.split(separator: "\n").allSatisfy { $0.hasPrefix("20") })

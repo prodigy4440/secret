@@ -265,7 +265,7 @@ refuse "no files left behind" leftovers
 echo "Checking a new Touch ID key"
 key() { sudo plutil -extract "$1" raw -o - "$data/users/$(id -u)/keys.json"; }
 signing=$(key signing); unlocking=$(key unlocking)
-if service "$link" '' enroll --touch-id; then ok "enroll"; else bad "enroll"; fi
+if service "$link" '' enroll; then ok "enroll"; else bad "enroll"; fi
 refuse "signing key replaced" test "$(key signing)" = "$signing"
 check "unlocking key kept" test "$(key unlocking)" = "$unlocking"
 
