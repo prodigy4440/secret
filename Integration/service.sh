@@ -55,6 +55,8 @@ Integration/build.sh "$work/secret" & jobs+=($!)
 variant newer VaultCore/Basics.swift 's/^package let version = .*/package let version = "99.0.0"/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 jobs=()
+# Tells each user that nothing is stored, but not the administrator.
+variant empty VaultCore/Service.swift 's/entries: try vault.ids(uid: peer.uid).count)/entries: 0)/' & jobs+=($!)
 # Starts, but never answers.
 variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
@@ -184,11 +186,35 @@ check "old program restored" test "$(shasum < "$folder/bin/secret")" = "$program
 check "old version answers" answers "$current"
 if ! service "$work/blind" yes update && says "cannot read all isolated credentials"; then ok "update that cannot read the data refused"; else bad "update that cannot read the data refused"; fi
 check "old version answers" answers "$current"
-for stage in folder program; do
+if ! service "$work/empty" yes update && says "Some of your isolated credentials are missing" && says "is running again"; then ok "update that hides credentials from their owner refused"; else bad "update that hides credentials from their owner refused"; fi
+check "old version answers" answers "$current"
+for stage in folder program started healthy; do
+  printf 'fail %s' $stage > "$plan-stage"
+  if ! service "$work/newer" yes update && says "Stopped at $stage" && says "is running again"; then ok "update that failed at $stage undone"
+  else bad "update that failed at $stage undone"; fi
+  rm "$plan-stage"
+  check "old program restored" test "$(shasum < "$folder/bin/secret")" = "$program"
+  check "old version answers" answers "$current"
+done
+printf 'wait healthy' > "$plan-stage"
+(printf 'yes\n'; sleep 30) | "$work/newer" service update > "$work/output" 2>&1 &
+half=$!
+# The new version is at work, but not yet kept.
+for _ in $(seq 100); do sudo cmp -s "$folder/bin/secret" "$work/newer" && break; sleep 0.2; done
+check "control: update was under way" sudo cmp "$folder/bin/secret" "$work/newer"
+kill -9 "$half"
+rm "$plan-stage"
+for _ in $(seq 120); do ! leftovers && answers "$current" 2>/dev/null && break; sleep 0.5; done
+check "old version returns when the user's half dies" answers "$current"
+check "old program restored" test "$(shasum < "$folder/bin/secret")" = "$program"
+refuse "no files left behind" leftovers
+for stage in folder program healthy; do
   printf 'kill %s' $stage > "$plan-stage"
   service "$work/newer" yes update || true
   rm "$plan-stage"
-  refuse "control: a crash at $stage stops the service" "$link" service health
+  # Before that, the crash also stops the service.
+  if [[ $stage = healthy ]]; then check "control: a crash at $stage leaves the new version" answers 99.0.0
+  else refuse "control: a crash at $stage stops the service" "$link" service health; fi
   if service "$secret" yes update; then ok "repaired after a crash at $stage"; else bad "repaired after a crash at $stage"; fi
   check "old version answers" answers "$current"
   check "data unchanged" test "$(content)" = "$before"
@@ -247,8 +273,9 @@ printf 'wait program' > "$plan-stage"
 if live "$secret" interrupt; then ok "live check stopped during the update"; else bad "live check stopped during the update"; fi
 rm "$plan-stage"
 check "the program to go back to was kept" cmp "$saved/old" "$work/released"
-for _ in $(seq 60); do answers "$current" 2>/dev/null && break; sleep 0.5; done
-check "the update finished by itself" answers "$current"
+for _ in $(seq 120); do ! leftovers && answers 0.6.0 2>/dev/null && break; sleep 0.5; done
+check "the old version returned by itself" answers 0.6.0
+refuse "no files left behind" leftovers
 if live "$secret" leave; then ok "live check stopped after adding the login"; else bad "live check stopped after adding the login"; fi
 # The next run removes what that one left, and still offers to go back to v0.6.0.
 for choice in back keep; do

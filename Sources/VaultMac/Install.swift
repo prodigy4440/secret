@@ -266,6 +266,7 @@ package enum Installer {
 
   // MARK: Update
 
+  /// Waits for `keep` at the end, and otherwise returns to the old version.
   package static func update() throws {
     _ = try caller()
     try restoreInterrupted()
@@ -305,6 +306,9 @@ package enum Installer {
       try start()
       try Platform.reached(.started)
       try checkHealth(version, readable: before?.readable ?? 0)
+      try Platform.reached(.healthy)
+      try say("ready")
+      guard readLine() == "keep" else { throw Failure("The update was not finished") }
     } catch {
       guard undo.run() == 0, (try? checkHealth(old.version)) != nil else {
         throw Failure("\(error). The old version could not be restored. Run the update again")
@@ -564,9 +568,9 @@ package enum Installer {
   }
 
   /// Asks the installed copy, because the service refuses every other version. For root, the answer
-  /// counts what the service can read for every user.
-  private static func health() throws -> (version: String, readable: Int) {
-    let answer = try Command.check(program, ["service", "health"])
+  /// counts what the service can read for every user. Otherwise, it counts this user's credentials.
+  package static func health(quiet: Bool = false) throws -> (version: String, readable: Int) {
+    let answer = try Command.check(program, ["service", "health"], quiet: quiet)
     let fields = answer.split(whereSeparator: \.isWhitespace)
     guard fields.count == 2, let readable = Int(fields[1]) else { throw Failure("Unexpected answer") }
     return (String(fields[0]), readable)

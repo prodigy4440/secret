@@ -673,6 +673,48 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertEqual(try readable(), count(2))
   }
 
+  /// After a restart, nobody has opened the vault yet. An update must still see that all is there.
+  func testRootCountsALockedVault() throws {
+    try add("a")
+    try add("c", from: bob)
+    let folder = entryFile("a").deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("vault")
+    let sealed = SealedVault(folder: folder, files: Disk.system, uid: alice.uid)
+    let own = SoftwareKeys().record
+    try sealed.create(
+      unlocking: own.unlocking, handle: own.unlockingHandle,
+      settings: Settings(signing: own.signing, signingHandle: own.signingHandle))
+    func details(_ name: String) -> StoredEntry.Details {
+      StoredEntry.Details(
+        uid: alice.uid, name: name, description: "", rule: "", created: 1, modified: 1, revision: UUID())
+    }
+    let first = try sealed.add("one", details: details("one"), for: own.unlocking)
+    let second = try sealed.add("two", details: details("two"), for: own.unlocking)
+    try sealed.remember("not a credential")
+    func check(_ number: Int, line: UInt = #line) throws {
+      XCTAssertEqual(
+        try send(.status, from: Peer(uid: 0, connection: UUID())),
+        .status(version: VaultCore.version, enrolled: false, entries: number), line: line)
+    }
+    // Bob's two, a key and two credentials. Alice's older folder no longer counts.
+    try check(5)
+    let file = folder.appendingPathComponent("records/\(first)")
+    let good = try Disk.read(file)
+    try Disk.write(Data("junk".utf8), to: file)
+    try check(4)
+    // A copy of another credential is not a second one.
+    try Disk.write(Disk.read(folder.appendingPathComponent("records/\(second)")), to: file)
+    try check(4)
+    let newer = #"{"format":"secret-vault","id":"\#(first)","minimum":2,"type":"credential","version":2}"#
+    try Disk.write(Data(newer.utf8) + [10], to: file)
+    try check(4)
+    try Disk.write(good, to: file)
+    try Disk.write(Data(), to: folder.appendingPathComponent("key"))
+    try check(5)
+    try Disk.write(Data(), to: folder.appendingPathComponent("key.copy"))
+    try check(2)
+  }
+
   func testOnlyTheServiceItselfCleansUp() throws {
     try add("a")
     let file = entryFile("a").deletingLastPathComponent().appendingPathComponent(".tmp-one")

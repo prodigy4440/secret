@@ -65,9 +65,10 @@ finish() {
     for entry in $entries; do echo "  secret delete $entry --yes"; done
   fi
   if [[ $state = updating ]]; then
-    echo "The update was interrupted, and may still be finishing. Wait a minute, then run:"
+    echo "The update was interrupted. Unless it had finished, the version you had returns by itself."
+    echo "Wait a minute, then run:"
     echo "  secret service status"
-    echo "To finish it: '$saved/new' service update"
+    echo "To update again: '$saved/new' service update"
   fi
   if [[ $state = decided || $state = unchanged ]] && [[ ! $entries ]]; then rm -rf "$saved"
   elif [[ -x $saved/old && $old_version ]] && [[ $state = updating || $(running) != "$old_version" ]]; then

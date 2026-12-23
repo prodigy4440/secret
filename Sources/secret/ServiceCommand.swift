@@ -134,11 +134,28 @@ enum ServiceCommand {
       Continue only if you trust it.
       """)
     try ask("yes", "Type yes to continue: ")
+    // Nothing to compare with if the old version no longer works. Updating may be the repair.
+    let before = try? Installer.health(quiet: true)
     let admin = try administrator("update", program: program, hashes: hashes)
-    try? admin.input.close()
+    // The administrator's half returns to the old version unless it receives "keep".
+    guard admin.line() == "ready" else { throw stopped(admin, "The service was not updated") }
+    do { try confirm(entries: before?.readable ?? 0) } catch {
+      try? admin.input.close()
+      _ = admin.wait()
+      throw Failure("\(error). The service was not updated")
+    }
+    try? admin.input.write(contentsOf: Data("keep\n".utf8))
     guard admin.wait() == 0 else { throw Failure("The service was not updated") }
     print("Version \(version) is approved.")
     linkProgram()
+  }
+
+  /// The user's half of an update. Only this one can see the credentials as their owner.
+  private static func confirm(entries: Int) throws {
+    guard case .status(let now, _, let found) = try ServiceClient.installed().send(.status),
+      now == version
+    else { throw Failure("Unexpected answer from the service") }
+    guard found >= entries else { throw Failure("Some of your isolated credentials are missing") }
   }
 
   private static func enroll() throws {

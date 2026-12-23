@@ -81,10 +81,10 @@ if mode == "broken":
 elif mode == "interrupt":
     steps = [START, APPROVE, YES, ("macOS needs your administrator password.", interrupt)]
 elif mode == "leave":
-    steps = [START, ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
-             ("Is it the same? Type yes or no: ", "\x03")]
+    steps = [START, APPROVE, YES, ("Touch ID): ", "made-up\n"), ("Password: ", shown_password),
+             ("skip): ", KEY + "\n"), ("Is it the same? Type yes or no: ", "\x03")]
 else:
-    # The run before "back" was interrupted after it updated the service, so nothing is left to approve.
+    # The run before "back" stopped after it updated the service, so nothing is left to approve.
     steps = [START, *([APPROVE, YES] if mode == "keep" else []),
              ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
              ("Is it the same? Type yes or no: ", "yes\n"), COPIED, COPIED,
@@ -107,7 +107,7 @@ assert "Stopped unexpectedly" not in output
 if mode == "broken":
     assert status != 0 and "FAILED  update" in output and "is still running" in output
 elif mode == "interrupt":
-    assert status != 0 and "may still be finishing" in output and "live-check/old' service update" in output
+    assert status != 0 and "the version you had returns by itself" in output and "live-check/old' service update" in output
 elif mode == "leave":
     assert status != 0 and output.count("  secret delete live-check-") == 2, "says what is left"
     assert "live-check/old' service update" in output and "Do not go back if" in output
