@@ -1,0 +1,80 @@
+import XCTest
+
+@testable import VaultCore
+
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
+
+/// Reads the vault in docs/vault-vectors.json. If this fails, existing vaults cannot be read. Change
+/// the code, not the file.
+final class VectorTests: XCTestCase {
+  private struct Vectors: Decodable {
+    let user: UserID, credential: String, value: String, privateKey: Data, indexKey: Data
+    let files: [String: Data]
+  }
+
+  func testThePublishedVaultCanBeRead() throws {
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let vectors = try JSONDecoder().decode(
+      Vectors.self, from: Data(contentsOf: source.appendingPathComponent("docs/vault-vectors.json")))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? Disk.remove(root) }
+    let folder = root.appendingPathComponent("vault")
+    for folder in [root, folder] + ["records", "notes", "history"].map(folder.appendingPathComponent) {
+      try Disk.system.makeFolder(folder)
+    }
+    for (name, data) in vectors.files {
+      try Disk.system.write(data, to: folder.appendingPathComponent(name), replacing: false) { _ in }
+      // Every system writes the same first line.
+      let (line, bytes, _) = try Record.split(data)
+      XCTAssertEqual(Record.line(line), bytes, name)
+    }
+
+    let chip = try P256.KeyAgreement.PrivateKey(rawRepresentation: vectors.privateKey)
+    func derive(_ lock: Data, _ purpose: Lock.Purpose) throws -> Data {
+      try Lock.key(chip.publicKey, lock: lock, for: purpose) {
+        try chip.sharedSecretFromKeyAgreement(with: $0)
+      }
+    }
+    let vault = SealedVault(folder: folder, files: Disk.system, uid: vectors.user)
+    let lock = try vault.locks()[0]
+    XCTAssertEqual(try vault.locks().count, 1)
+    XCTAssertEqual(lock.handle, Data("made-up unlocking handle".utf8))
+    let key = try derive(lock.lock, .index)
+    XCTAssertEqual(try lock.open(with: key).withUnsafeBytes { Data($0) }, vectors.indexKey)
+    try vault.unlock(lock, with: key)
+
+    let entry = try vault.credential("app/dev/key")
+    XCTAssertEqual(entry.id, vectors.credential)
+    XCTAssertEqual(try entry.stored.open(with: derive(entry.stored.lock, .entry)), vectors.value)
+    let program = Program(path: "/opt/made-up", identity: "made-up identity")
+    XCTAssertEqual(entry.details.limits, Limits(mode: .session, minutes: 60, programs: [program]))
+    XCTAssertEqual(entry.limits, Limits(mode: .session, minutes: 5, programs: [program]))
+    XCTAssertEqual(entry.details.kind, .password)
+    XCTAssertEqual(entry.details.username, "zoé")
+    XCTAssertEqual(entry.details.description, "note ✓")
+    XCTAssertEqual(entry.details.created, 1_800_000_000_000)
+    XCTAssertEqual(entry.note?.expires, "2027-03-01")
+    XCTAssertEqual(entry.note?.used, 1_800_000_000_500)
+    XCTAssertEqual(entry.note?.use, "run")
+
+    let settings = try vault.settings()
+    XCTAssertEqual(settings.limits, Limits(mode: .session, minutes: 15))
+    XCTAssertEqual(settings.signingHandle, Data("made-up signing handle".utf8))
+    let grants = try vault.grants()
+    XCTAssertEqual(grants.grants.map(\.credential), [vectors.credential])
+    XCTAssertEqual(grants.grants.first?.rule.url, "https://example.invalid")
+    XCTAssertEqual(try vault.unresolved().attempts, ["made-up attempt"])
+    let history = try vault.history()
+    XCTAssertEqual(
+      history.lines,
+      [
+        "2027-01-15T08:00:00Z run app/dev/key success", "2027-01-15T08:00:01Z show app/dev/key denied",
+      ])
+    XCTAssertTrue(history.warnings.isEmpty)
+  }
+}

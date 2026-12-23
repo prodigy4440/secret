@@ -100,8 +100,8 @@ struct DiskFiles: Files {
     guard unlink(file.path) == 0 else { throw Failure("Cannot delete a service file") }
   }
 
-  func flush(_ folder: URL) throws {
-    let fd = open(folder.path, O_RDONLY | O_CLOEXEC)
+  func flush(_ item: URL) throws {
+    let fd = open(item.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw Failure("Cannot save a service folder") }
     defer { close(fd) }
     guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else {

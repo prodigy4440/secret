@@ -127,9 +127,9 @@ final class MemoryFiles: Files, @unchecked Sendable {
     }
   }
 
-  func flush(_ folder: URL) throws {
+  func flush(_ item: URL) throws {
     try lock.withLock {
-      guard items[path(folder)] != nil else { throw Failure("Cannot save a service folder") }
+      guard items[path(item)] != nil else { throw Failure("Cannot save a service folder") }
     }
   }
 

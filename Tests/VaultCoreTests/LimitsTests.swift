@@ -1,0 +1,44 @@
+import XCTest
+
+@testable import VaultCore
+
+final class LimitsTests: XCTestCase {
+  private let one = Program(path: "/bin/one", identity: "one")
+  private let two = Program(path: "/bin/two", identity: "two")
+
+  func testTheStricterModeAndMinutesApply() {
+    let open = Limits(mode: .open)
+    let long = Limits(mode: .session, minutes: 60)
+    let short = Limits(mode: .session, minutes: 5)
+    let ask = Limits(mode: .ask)
+    for (left, right, expected) in [
+      (open, open, open), (open, long, long), (long, short, short), (open, ask, ask),
+      (short, ask, ask), (long, long, long),
+    ] {
+      XCTAssertEqual(left.stricter(right), expected)
+      XCTAssertEqual(right.stricter(left), expected)
+    }
+  }
+
+  func testOnlyProgramsInBothListsAreAllowed() {
+    func limits(_ programs: [Program]?) -> Limits { Limits(mode: .ask, programs: programs) }
+    XCTAssertNil(limits(nil).stricter(limits(nil)).programs)
+    XCTAssertEqual(limits(nil).stricter(limits([one])).programs, [one])
+    XCTAssertEqual(limits([one]).stricter(limits(nil)).programs, [one])
+    XCTAssertEqual(limits([one, two]).stricter(limits([two])).programs, [two])
+    // None at all, which must not turn into "every program".
+    XCTAssertEqual(limits([one]).stricter(limits([two])).programs, [])
+  }
+
+  func testImpossibleLimitsAreRefused() throws {
+    for bad in [
+      Limits(mode: .session), Limits(mode: .session, minutes: 4), Limits(mode: .session, minutes: 481),
+      Limits(mode: .ask, minutes: 15), Limits(mode: .open, minutes: 15), Limits(mode: .ask, programs: []),
+      Limits(mode: .ask, programs: Array(repeating: one, count: 21)),
+    ] { XCTAssertThrowsError(try bad.check(), "\(bad)") }
+    for good in [
+      Limits(mode: .session, minutes: 5), Limits(mode: .session, minutes: 480), Limits(mode: .open),
+      Limits(mode: .ask, programs: [one]),
+    ] { XCTAssertNoThrow(try good.check(), "\(good)") }
+  }
+}

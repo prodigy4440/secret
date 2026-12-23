@@ -9,6 +9,7 @@ import Foundation
 /// have no file storage yet, so there they are in memory.
 enum Disk {
   #if canImport(VaultMac)
+    static let system: any Files = DiskFiles()
     static func read(_ file: URL) throws -> Data { try Data(contentsOf: file) }
     static func write(_ data: Data, to file: URL) throws { try data.write(to: file) }
     static func remove(_ file: URL) throws { try FileManager.default.removeItem(at: file) }
@@ -26,6 +27,7 @@ enum Disk {
       return all.compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath }
     }
   #else
+    static let system: any Files = MemoryFiles.shared
     static func read(_ file: URL) throws -> Data { try MemoryFiles.shared.content(file) }
     static func write(_ data: Data, to file: URL) throws { MemoryFiles.shared.put(data, at: file) }
     static func remove(_ file: URL) throws { try MemoryFiles.shared.remove(file) }

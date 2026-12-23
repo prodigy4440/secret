@@ -49,8 +49,8 @@ package protocol Files: Sendable {
   func rename(_ file: URL, to new: URL) throws
   /// Not safely on disk before `flush`.
   func delete(_ file: URL) throws
-  /// Puts new and deleted names safely on disk.
-  func flush(_ folder: URL) throws
+  /// Puts new and deleted names of a folder, or the content of a file, safely on disk.
+  func flush(_ item: URL) throws
 }
 
 extension Files {
