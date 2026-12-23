@@ -488,6 +488,9 @@ package final class Service: @unchecked Sendable {
         return .done
       }
     case .defaultLimits: return .limits(try vault.defaultLimits(uid: peer.uid))
+    case .ways:
+      let ways = try vault.ways(uid: peer.uid)
+      return .ways(touchID: ways.touchID, passphrase: ways.passphrase)
     case .notices: return .notices(try vault.notices(uid: peer.uid))
     case .setDefault(let limits):
       try vault.checkModern(uid: peer.uid)
@@ -964,7 +967,7 @@ package final class Service: @unchecked Sendable {
       try vault.checkModern(uid: uid)
       guard try !vault.notices(uid: uid).isEmpty else { throw Failure("No notices to clear") }
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
-      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .expire,
+      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
       .notices, .lock:
       throw Failure("Unexpected approval")
     }
@@ -1216,7 +1219,7 @@ package final class Service: @unchecked Sendable {
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade,
-      .defaultLimits, .expire, .notices, .lock:
+      .defaultLimits, .ways, .expire, .notices, .lock:
       throw Failure("Unexpected approval")
     case .limit(_, let limits): try save(values[0], limits: limits)
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
@@ -1444,7 +1447,8 @@ extension ServiceRequest {
   package func names(existing: Bool) -> [String] {
     switch self {
     case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld,
-      .downgradePlan, .leftBehind, .cancelDowngrade, .setDefault, .defaultLimits, .notices, .clearNotices,
+      .downgradePlan, .leftBehind, .cancelDowngrade, .setDefault, .defaultLimits, .ways, .notices,
+      .clearNotices,
       .lock:
       return []
     case .allow(let rule): return [rule.name]
@@ -1485,7 +1489,7 @@ extension ServiceRequest {
     case .read(_, .move), .list, .history, .grants, .check, .compare, .export, .exportValue, .reopen,
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
-      .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .expire, .notices,
+      .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .ways, .expire, .notices,
       .clearNotices, .lock:
       return nil
     }
@@ -1502,7 +1506,7 @@ extension ServiceRequest {
     switch self {
     // A move out deletes the original only with `finishMove`.
     case .list, .history, .grants, .check, .compare, .export, .exportValue, .read, .code, .broker,
-      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .notices, .lock:
+      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .ways, .notices, .lock:
       return false
     case .use(let use):
       if case .act = use.how { return true }
@@ -1582,7 +1586,7 @@ extension ServiceRequest {
     case .cancelDowngrade: return "cancel-downgrade"
     case .limit(_, let limits): return "mode/\(limits.mode.rawValue)"
     case .setDefault(let limits): return "default/\(limits.mode.rawValue)"
-    case .defaultLimits: return "list"
+    case .defaultLimits, .ways: return "list"
     case .expire: return "expires"
     case .notices: return "notices"
     case .lock: return "lock"
@@ -1635,6 +1639,7 @@ extension ServiceRequest {
       return "clear the notices about \(count) use\(count == 1 ? "" : "s") of open credentials"
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits,
+      .ways,
       .expire, .notices, .lock:
       return action()
     case .export(let login, let risky, let path):

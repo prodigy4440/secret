@@ -7,6 +7,11 @@ import VaultCore
 package enum Platform {
   package static let marker = "secret-fixture-software-keys"
   package static func check() throws {}
+  /// The pretend user types this file's content into the passphrase window, if there is one.
+  fileprivate static var typed: Data? {
+    FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
+  }
+  package static var hasTouchID: Bool { access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
@@ -113,9 +118,16 @@ package enum Platform {
   }
 }
 
+package enum PassphraseWindow {
+  package static func new() throws -> Data {
+    guard let typed = Platform.typed else { throw Denied("Nothing was typed") }
+    return typed
+  }
+}
+
 package enum EnclaveKeys {
   package static func create() throws -> UserKeys {
-    let signing = try createSigning()
+    let signing = Platform.hasTouchID ? try createSigning() : (key: Data(), handle: Data())
     let unlocking = P256.KeyAgreement.PrivateKey()
     return UserKeys(
       signing: signing.key, signingHandle: signing.handle,
@@ -132,7 +144,14 @@ package enum EnclaveKeys {
     guard access("/private/tmp/\(Platform.marker)-cancel", F_OK) != 0 else {
       throw Denied("Authentication failed")
     }
-    try Platform.prompt(challenge.text, cancellation)
+    try Platform.prompt(challenge.text + (challenge.note.map { " (\($0))" } ?? ""), cancellation)
+    if challenge.takesPassphrase, let typed = Platform.typed {
+      // Nobody types the same wrong passphrase twice into one window.
+      guard challenge.note == nil else { throw Denied("Authentication failed") }
+      return Proof(
+        id: challenge.id, passphrase: typed,
+        keys: try challenge.locks.map { try unlock($0, handle: challenge.unlockingHandle) })
+    }
     let signing = try P256.Signing.PrivateKey(rawRepresentation: challenge.signingHandle)
     let statement = try Approval.statement(challenge, request: request, uid: uid)
     return Proof(

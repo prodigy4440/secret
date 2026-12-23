@@ -225,13 +225,16 @@ package final class ServiceClient {
   ) throws -> ServiceMessage {
     let message = ClientMessage.request(request)
     var reply = try send(message)
-    if case .challenge(let challenge) = reply {
-      let proof: Proof
-      do { proof = try prove(challenge, Wire.encode(message)) } catch {
-        _ = try? send(.cancel)
-        throw error
+    if case .challenge = reply {
+      // A wrong passphrase brings the same question again.
+      while case .challenge(let challenge) = reply {
+        let proof: Proof
+        do { proof = try prove(challenge, Wire.encode(message)) } catch {
+          _ = try? send(.cancel)
+          throw error
+        }
+        reply = try send(.proof(proof))
       }
-      reply = try send(.proof(proof))
     } else if case .unlock(let id, let locks, let handle) = reply {
       let keys: [Data]
       do { keys = try locks.map { try unlock($0, handle) } } catch {

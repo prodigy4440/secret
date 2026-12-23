@@ -451,6 +451,13 @@ package struct Vault: Sendable {
     try vault.save(settings)
   }
 
+  /// None if the settings are damaged, because then neither can be used.
+  func ways(uid: UserID) throws -> (touchID: Bool, passphrase: Bool) {
+    guard let vault = try open(uid) else { return (try !plain.keys(uid: uid).signing.isEmpty, false) }
+    let settings = try vault.settingsOrNil()
+    return (settings?.signing != nil, settings?.passphrase != nil)
+  }
+
   func passphrase(uid: UserID) throws -> SavedPassphrase? { try open(uid)?.settings().passphrase }
 
   func replacePassphrase(_ new: SavedPassphrase, uid: UserID) throws {

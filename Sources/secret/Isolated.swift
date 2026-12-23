@@ -69,7 +69,7 @@ final class Places {
     }
     hasAsked = true
     switch request {
-    case .list, .grants, .history, .notices, .defaultLimits: break
+    case .list, .grants, .history, .notices, .defaultLimits, .ways: break
     default: saved = nil
     }
     // A website may take up to 30 seconds.

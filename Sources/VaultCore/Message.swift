@@ -74,6 +74,8 @@ package enum ServiceRequest: Codable, Equatable {
   /// The same for credentials that are added later.
   case setDefault(Limits)
   case defaultLimits
+  /// Which ways to approve are set up.
+  case ways
   /// The last day a credential works, or empty. Blocks and allows nothing.
   case expire(name: String, date: String)
   /// Uses of open credentials.
@@ -169,6 +171,7 @@ package indirect enum ServiceMessage: Codable, Equatable {
   /// This needs no approval now, so only the key for each entry is needed.
   case unlock(id: UUID, locks: [Data], unlockingHandle: Data)
   case limits(Limits)
+  case ways(touchID: Bool, passphrase: Bool)
   case notices([Notice])
   /// The request was carried out, but the user should know this.
   case warning(String, ServiceMessage)
