@@ -507,9 +507,8 @@ final class DecoyTests: ServiceTestCase {
     }
     let kept = try [alertsFile, moreFile].map(Disk.read)
     XCTAssertEqual(try allow(.clearAlerts).reply, .done)
-    XCTAssertEqual(
-      try aside().map(Disk.read).sorted { $0.hashValue < $1.hashValue },
-      kept.sorted { $0.hashValue < $1.hashValue })
+    XCTAssertEqual(try aside().count, 2)
+    XCTAssertEqual(Set(try aside().map(Disk.read)), Set(kept))
     files.unreadable = []
     XCTAssertEqual(try alerts(), [])
     guard case .values = try allow(read("app/one")).reply else { return XCTFail("Not released") }
