@@ -257,6 +257,45 @@ final class ModesTests: ServiceTestCase {
     assertFailed(try send(.request(.setDefault(limits))), "Unsupported")
   }
 
+  /// A backup must not leave out what only a later version can keep.
+  func testABackupRefusesProgramsAndDecoys() throws {
+    let export = ServiceRequest.export(login: 0, production: false, path: "/x")
+    try add("app/key")
+    _ = try isAsked(export)
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let program = Program(path: "/bin/made", identity: "made")
+    var note = try XCTUnwrap(sealed.credential("app/key").note)
+    note.programs = [program]
+    try sealed.save(note, id: sealed.credential("app/key").id)
+    assertFailed(try send(.request(export)), "app/key needs a newer version of secret")
+    note.programs = nil
+    try sealed.save(note, id: sealed.credential("app/key").id)
+    _ = try isAsked(export)
+    var details = try sealed.credential("app/key").details
+    (details.name, details.kind) = ("app/made-up", .decoy)
+    try sealed.add("made up", details: details, for: vault.keys(uid: alice.uid).unlocking)
+    // The same words, so that they do not say which one is made up.
+    assertFailed(try send(.request(export)), "app/made-up needs a newer version of secret")
+  }
+
+  /// What a restore relies on.
+  func testAddingIsNeverLooserThanTheDefault() throws {
+    for (index, normal) in [Limits.strictest, session, open].enumerated() {
+      XCTAssertEqual(try send(.request(.setDefault(.strictest))), .done)
+      if normal != .strictest {
+        let change = ServiceRequest.setDefault(normal)
+        XCTAssertEqual(try send(.proof(proof(challenge(change), change))), .done)
+      }
+      for (number, limits) in [Limits.strictest, session, open].enumerated() {
+        let name = "app/\(index)-\(number)"
+        XCTAssertEqual(
+          try send(
+            .request(.add(name: name, value: "v", description: "", rule: "touch", limits: limits))), .done)
+        XCTAssertEqual(try listed(name).mode, limits.stricter(normal).mode)
+      }
+    }
+  }
+
   // MARK: History
 
   func testRequestsWithoutAnApprovalCannotPushOutTheHistory() throws {

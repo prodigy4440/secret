@@ -2,8 +2,8 @@
 
 How `secret` stores credentials from v0.8.0 on, for reviewers and for versions on other systems. The
 reasons are in the [design](superpowers/specs/2026-12-23-vault-design.md).
-[vault-vectors.json](vault-vectors.json) holds a small vault with made-up keys and values that every
-version must be able to read.
+[vault-vectors.json](vault-vectors.json) holds a small vault and a [backup](#backup-files) with made-up keys
+and values that every version must be able to read.
 
 ## Files
 
@@ -214,3 +214,66 @@ deleted instead. A note that was set aside is `note-ID`.
 - If the index key in one copy of the key file opens no settings, note or record, the other copy is tried.
 - If two credentials have the same name, neither is used.
 - A file that cannot be read for now, such as when too many files are open, is not damaged.
+
+## Backup files
+
+`secret backup` writes one file, which does not depend on the vault or its keys. It is a readable line, a
+newline (byte 10), and a [box](#a-file). The box also covers the line with its newline. A file has at most
+67,108,864 bytes, and its line fewer than 1,024.
+
+The line is a JSON object with exactly these fields:
+
+| Field | Meaning |
+|---|---|
+| `format` | `secret-backup` |
+| `version` | 1 to 4 |
+| `salt` | 16 random bytes in Base64 |
+| `memory`, `passes` | Only in version 4: the cost of Argon2id. `memory` is in KiB |
+| `rounds` | Only in versions 1 to 3: the rounds of PBKDF2, 600,000 to 10,000,000 |
+
+The passphrase is UTF-8 in the form NFC. The key of the box has 32 bytes:
+
+```
+version 4       HKDF-SHA256(input: Argon2id(passphrase, salt), no salt, info: local.secret.backup.v4)
+versions 1-3    PBKDF2-HMAC-SHA256(passphrase, salt, rounds)
+```
+
+Argon2id has version 19, one lane and a result of 32 bytes. A reader refuses less than 65,536 KiB or
+3 passes, and more than 1,048,576 KiB or 16 passes, **before it uses any memory**.
+
+The content is a JSON object with one field, `entries`, a list of objects. No name appears twice.
+
+| Field | Since | Meaning |
+|---|---|---|
+| `name`, `value`, `description`, `rule` | 1 | As in the vault. All are always there |
+| `place` | 2 | `service` or `login`, for the login Keychain. Required |
+| `username` | 3 | Only for a password with the place `service` |
+| `kind` | 4 | As in the vault. Required, and must agree with `rule` |
+| `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
+| `minutes` | 4 | 5 to 480. Only with `session`, and required there |
+| `programs` | 4 | 1 to 20 objects with `path` and `identity`, only with the place `service`. If it is missing, every program |
+| `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
+
+- In version 4, optional fields without a value are left out.
+- **Allowed programs and decoys cannot be used yet.** A version that does not have them refuses a file with
+  `programs` or the kind `decoy`, and names the credential. It does the same for a field, kind or mode that
+  it does not know. Nothing of such a file is restored. It also refuses to back up such a credential.
+- Agent access, history and last use are not in a backup.
+- Until v0.8.0 is complete, releases write versions 1 to 3 as v0.7.0 does, and refuse version 4.
+
+### Restoring
+
+With the encrypted vault, everything goes there. These decide how each credential is opened:
+
+1. A production name and a code always ask, whatever the file says.
+2. Otherwise, the `mode` and `minutes` in the file.
+3. Without a mode, it asks every time if its place was `service` or it has a `rule`. Only the rest gets the
+   user's default.
+
+The preview shows the result for each one. If any would be `open`, the user must also type `open`. If the
+file allows more than the user's default, the credential is first saved with the stricter of both. The
+service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
+are.
+
+A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
+dates are left out and listed.

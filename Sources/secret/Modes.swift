@@ -48,7 +48,7 @@ extension Places {
     return Limits(mode: mode, minutes: minutes)
   }
 
-  private func confirmOpen(_ action: String) throws {
+  func confirmOpen(_ action: String) throws {
     print("Any program that runs as you will be able to \(action), without asking you.")
     print("Type open to continue: ", terminator: "")
     fflush(stdout)
