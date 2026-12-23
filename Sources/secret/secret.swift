@@ -281,6 +281,7 @@ struct CLI {
       guard !rows.contains(where: { existing.contains($0.0.lowercased()) }) else {
         throw Failure("Existing entry, import cancelled")
       }
+      try places.checkGrants(for: rows.map(\.0))
       for (key, value) in rows {
         _ = try store.authorize(key, "import", creating: true)
         try places.freeName(key)

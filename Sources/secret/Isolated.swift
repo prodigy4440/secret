@@ -495,17 +495,26 @@ final class Places {
     warn(damaged)
   }
 
+  /// Before several entries are created, so that a grant that cannot be read stops all of them or none.
+  func checkGrants(for names: [String]) throws {
+    guard !store.native else { return }
+    let access = AccessFile()
+    let damaged = try access.readable().damaged
+    for name in names {
+      if let file = damaged.first(where: { access.couldAllow(name, $0) }) {
+        throw Failure(
+          "This grant cannot be read, but could allow access to \(name) later. Update secret, or remove the "
+            + "file: \(file.path)")
+      }
+    }
+  }
+
   /// Just before a login entry gets a free name, by creating it or by renaming `old`. An older version or
   /// Keychain Access may have left access to that name.
   func freeName(_ name: String, renaming old: String? = nil) throws {
     // A taken name is refused later, and then nothing may end.
     guard !store.native, try !store.names().contains(name) else { return }
-    let access = AccessFile()
-    if let file = try access.readable().damaged.first(where: { access.couldAllow(name, $0) }) {
-      throw Failure(
-        "This grant cannot be read, but could allow access to \(name) later. Update secret, or remove the "
-          + "file: \(file.path)")
-    }
+    try checkGrants(for: [name])
     let damaged = try end([name] + (old.map { [$0] } ?? []))
     if old != nil { warn(damaged) }
   }
