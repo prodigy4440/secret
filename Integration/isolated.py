@@ -196,7 +196,7 @@ assert not bad.exists()
 # Moving in: rules and descriptions survive, and old agent access ends.
 reset()
 grants = work / "audit" / "access"
-start = {"app/plain": ("v1", "a note", ""), "app/touch": ("v2", "", "touch"), "github/token": ("tok_1", "", URL)}
+start = {"app/plain": ("value-one", "a note", ""), "app/touch": ("v2", "", "touch"), "github/token": ("tok_1", "", URL)}
 put(app__plain=start["app/plain"], app__touch=start["app/touch"], github__token=start["github/token"],
     stays=("s", "", ""))
 run("access", "allow", "codex", "app/plain")
@@ -209,11 +209,11 @@ assert isolated() == [] and len(login()) == 4 and len(list(grants.glob("*.json")
 out = run("move", *moved, "--to", "service", steps=YES)
 assert out.count("rompt: ") == 1 and MOVING in out, out
 assert "secret backup FILE" in out and "Removed agent access" in out
-assert "v1" not in out and "tok_1" not in out
+assert "value-one" not in out and "tok_1" not in out
 assert isolated() == moved and set(login()) == {"stays"}
 assert json.loads(next(iter(grants.glob("*.json"))).read_text())["grant"]["name"] == "stays"
 assert "a note" in run("info", "app/plain") and URL in run("info", "github/token")
-assert value("app/plain") == "v1"
+assert value("app/plain") == "value-one"
 assert "already isolated" in run("move", "app/plain", "--to", "service")
 
 # Moving out: one approval for all, including broker-only entries.
@@ -222,7 +222,7 @@ assert isolated() == moved
 out = run("move", *moved, "--to", "login")
 assert out.count("Service prompt: ") == 1 and "tok_1" not in out
 assert isolated() == []
-assert login() == {"stays": ("s", "", ""), "app/plain": ("v1", "a note", "touch"),
+assert login() == {"stays": ("s", "", ""), "app/plain": ("value-one", "a note", "touch"),
                    "app/touch": start["app/touch"], "github/token": start["github/token"]}
 
 # An interrupted move never loses the entry, is not used halfway, and finishes when repeated.
