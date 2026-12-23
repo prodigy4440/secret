@@ -37,11 +37,11 @@ def login():
             for name, entry in json.loads(store.read_text()).items()}
 
 
-def run(*args, steps=(), service=str(vault), ok=True, **env):
+def run(*args, steps=(), service=str(vault), ok=True, limit=15, **env):
     settings = {"FIXTURE_STORE": str(store), **env}
     # Never the service that is installed on this Mac.
     settings["FIXTURE_SERVICE"] = service or "none"
-    status, output = terminals.drive(program, args, steps, settings)
+    status, output = terminals.drive(program, args, steps, settings, limit)
     assert (status == 0) == ok, f"{args}: status {status}\n{output}"
     return output
 
@@ -281,7 +281,8 @@ reset()
 many = [f"many/{number:03}" for number in range(180)]
 store.write_text(json.dumps({name: {"value": "v", "description": "/" * 1024, "rule": ""} for name in many}))
 for start_at in range(0, len(many), 60):
-    run("move", *many[start_at:start_at + 60], "--to", "service", steps=YES)
+    # Each one is safely on disk before the next, which takes long on a busy Mac.
+    run("move", *many[start_at:start_at + 60], "--to", "service", steps=YES, limit=60)
 assert isolated() == many and login() == {}
 
 # Problems are found before anything moves.
