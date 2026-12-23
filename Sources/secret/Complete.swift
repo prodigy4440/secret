@@ -65,6 +65,7 @@ struct Completion {
     case ("service", 0):
       return ["check", "downgrade", "enroll", "install", "status", "uninstall", "update"]
     case ("service", 1) where args == ["downgrade"]: return ["--cancel"]
+    case ("service", 1) where args == ["update"]: return ["--no-import"]
     case ("service", 1) where args == ["enroll"]:
       return ["--passphrase", "--remove-passphrase", "--remove-touch-id", "--touch-id"]
     case ("move", _):

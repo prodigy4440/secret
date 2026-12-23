@@ -18,13 +18,12 @@
 **Updating**
 
 1. Run `secret backup FILE` with your current version.
-2. Run `./install.sh` inside the extracted folder. If you use the service, then run `./secret service update` there too.
+2. Run `./install.sh` inside the extracted folder. If you use the service, this also updates it, and then offers to move what is still in the login Keychain into the vault.
 3. Restart open agent sessions.
-4. Run `secret vault import` to see what is still in the login Keychain.
 
 Your isolated credentials keep asking every time, and agent access stays. If the update fails, your old version is put back.
 
-**Going back.** `secret service downgrade` prepares the return to v0.7.0, and v0.7.0 then takes over with its own `service update`. New and changed credentials come along. All agent access ends, and modes, expiry dates, program limits and decoys are lost.
+**Going back.** `secret service downgrade` returns to v0.7.0 with one command, using a copy that the update keeps. New and changed credentials come along. All agent access ends, and modes, expiry dates, program limits and decoys are lost.
 
 **What changes without the service**
 

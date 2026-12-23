@@ -5,9 +5,8 @@ keep, back   everything passes, then the new version stays or v0.7.0 returns
 skip         the same without step 8
 broken       the new version does not answer
 refuse       one prompt is refused and tried again, another one is refused for good
-update, passphrase, prepared, older
-             Control-C during the update, with the made-up passphrase set, with everything ready to go
-             back, and while v0.7.0 runs again
+update, passphrase, older
+             Control-C during the update, with the made-up passphrase set, and while v0.7.0 runs again
 v0.7.0 has to be installed. After a run that was stopped, the new version may be, too."""
 import filecmp
 import os
@@ -84,15 +83,14 @@ FORWARD = "Go back and forward again? Type yes or no: "
 CHOICE = "Type keep or back: "
 beginning = [START, *([] if starts_with_new else [CHANGE])]
 steps = {
-    "keep": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, CHANGE, CHANGE, (CHOICE, "keep\n")],
-    "back": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, CHANGE, CHANGE, (CHOICE, "back\n"), CHANGE, CHANGE],
+    "keep": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, CHANGE, (CHOICE, "keep\n")],
+    "back": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, CHANGE, (CHOICE, "back\n"), CHANGE],
     "skip": [*MIDDLE, *PASSED, (FORWARD, "no\n"), (CHOICE, "keep\n")],
     "broken": [],
     "refuse": [(AGAIN, approving), (CLEAR[0], refusing(YES)), (AGAIN, "no\n")],
     "update": [("macOS needs your administrator password.", interrupt)],
     "passphrase": [*MIDDLE, (USED, STOP)],
-    "prepared": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, (CHANGE[0], STOP)],
-    "older": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, CHANGE, (CHANGE[0], STOP)],
+    "older": [*MIDDLE, *PASSED, (FORWARD, YES), CHANGE, (CHANGE[0], STOP)],
 }[mode]
 if mode == "refuse":
     # Updating needs no approval, so this is for the first use after it.
@@ -134,7 +132,7 @@ if mode in ("keep", "back", "skip"):
     expected = 12 - starts_with_new + 1 + {"skip": 0, "keep": 5, "back": 6}[mode] + removed + earlier
     assert output.count("Service prompt: ") == expected, "the script promises how many prompts there are"
     assert output.count("macOS needs your administrator password.") == (
-        2 + (not starts_with_new) + earlier + {"skip": 0, "keep": 3, "back": 5}[mode])
+        2 + (not starts_with_new) + earlier + {"skip": 0, "keep": 2, "back": 3}[mode])
 else:
     assert status != 0 and "PASSED" not in ended and ended.count("' delete live-check-") >= 1
     assert "Your credentials are ready" not in ended
@@ -142,7 +140,6 @@ else:
     assert (RUNS + ("v0.7.0" if old_runs else "the new version")) in ended
     assert ("live-check/new' service update" if old_runs else "live-check/old' service update") in ended
     assert ("service enroll --remove-passphrase" in ended) == (mode == "passphrase")
-    assert ("Everything is as before." in ended) == (mode == "prepared")
     if mode == "broken":
         assert "FAILED  update" in output
     if mode == "refuse":

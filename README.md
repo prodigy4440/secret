@@ -84,7 +84,8 @@ After that, new credentials go into the vault. Use `--keychain` with `add`, `set
 | `secret vault import` | Show what would move from the login Keychain. Add `--apply` to move it |
 | `secret service status` | Version, number of credentials and whether the service works |
 | `secret service check` | Test an approval without using a credential |
-| `secret service update` | Approve a new version |
+| `secret service update` | Approve a new version. `./install.sh` does this for you |
+| `secret service downgrade` | Go back to v0.7.0 with your credentials |
 | `secret service enroll` | Change how you approve, also after you change your fingerprints |
 | `secret service uninstall` | Remove the service |
 | `secret move NAME... --to keychain` | Move credentials back |
@@ -110,25 +111,27 @@ Touch ID is the safer choice. **A program on your Mac can show a false window an
 
 **From v0.7.0, make a backup first**, with `secret backup FILE` and before you run anything below. v0.7.0 cannot read newer ones.
 
-The service accepts only the exact version you approved. Extract the new release and run this inside its folder:
+Extract the new release and run this inside its folder:
 
 ```sh
-./install.sh               # Also updates the agent guide
-./secret service update    # Only with the service. Shows the version and code hash to approve
+./install.sh
 ```
+
+If you use the service, this also updates it and converts what it has stored. The service accepts only the exact version you approved, so it shows the version and code hash and asks for your password. Then it offers to move what is still in the login Keychain into the vault. For scripts, `./secret service update --no-import` leaves out that question.
 
 If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
 
-**From v0.7.0**, the update puts your isolated credentials into the encrypted vault. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. Afterwards, run `secret vault import` for what is still in the login Keychain. The older files, with readable names, stay for at least 14 days in case you go back. `secret vault forget-old` deletes them now. It needs your approval, and names credentials that only they still have.
+**From v0.7.0**, the update puts your isolated credentials into the encrypted vault. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. The older files, with readable names, stay for at least 14 days in case you go back. `secret vault forget-old` deletes them now. It needs your approval, and names credentials that only they still have.
 
 ### Go back to v0.7.0
 
 ```sh
-secret service downgrade      # Shows what changes, then prepares your credentials
-./secret service update       # In the folder of v0.7.0
+secret service downgrade      # Shows what changes, then goes back
 ```
 
-New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. To stay after all, run `secret service downgrade --cancel` before the second step. v0.7.0 refuses to start on the vault without this preparation.
+The update keeps a copy of v0.7.0 that only an administrator can change, and this installs it again. If v0.7.0 does not work, this version returns. Without a copy, or if other users of this Mac also have credentials, the command only prepares yours and says what is left to do.
+
+New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. If it was only prepared, `secret service downgrade --cancel` ends that. v0.7.0 refuses to start on the vault without this preparation.
 
 After you return to v0.8.0, the vault from before is kept too, still encrypted. It stays if it could have the only copy of a credential, for example one that you deleted with v0.7.0. If you went back more than once, a credential that you delete can also remain in the oldest of these. The same goes for an older credential with the same name as a new one. Run `secret vault forget-old` to remove every copy.
 
@@ -171,7 +174,7 @@ Check these claims on your own Mac by running `Integration/attack.sh --live` fro
 
 ### Build your own version
 
-A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout, followed by `secret service install`, or `~/.local/bin/secret service update` for an existing service. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/VaultMac/Install.swift`, so that both can be installed.
+A fork gets the same protection without an Apple account. Change what you like, then run `./install.sh` from the checkout. It updates an existing service. Without one, run `secret service install` afterwards. The service then accepts your build and refuses every other one, including the official release. If you distribute a fork, change the names and folders at the top of `Installer` in `Sources/VaultMac/Install.swift`, so that both can be installed.
 
 ## How often to approve
 

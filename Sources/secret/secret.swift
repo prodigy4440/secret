@@ -25,7 +25,7 @@ let usage = """
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials in an encrypted vault, away from other programs
-  secret service downgrade [--cancel]    Prepare the way back to v0.7.0
+  secret service downgrade [--cancel]    Go back to v0.7.0 with your credentials
   secret vault import [--apply]          Move the login Keychain into the vault. Preview by default
   secret vault default [ask | session [--minutes N] | open]
                                          How often new credentials ask for approval

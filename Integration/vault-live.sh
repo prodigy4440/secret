@@ -20,6 +20,7 @@ new=${1:-}
 if [[ $new && $new != /* ]]; then new="$(pwd -P)/$new"; fi
 cd "$(dirname "$0")/.."
 program="/Library/Application Support/Secret/bin/secret"
+kept="/Library/Application Support/Secret 0.7.0/secret"
 # Not a temporary folder: macOS may empty those, and this holds the program needed to go back.
 saved="$home/.local/state/secret/live-check"
 if [[ $(id -u) = 0 ]]; then echo "Run this as yourself, without sudo."; exit 1; fi
@@ -172,6 +173,7 @@ report() { # what is there now, and how to repair it
   if is_new && [[ -x $saved/old ]]; then
     echo "You can stay with the new version. To go back to v0.7.0 after that, which ends all agent access:"
     echo "  '$program' service downgrade"
+    echo "If it only prepares your credentials, then also run:"
     echo "  '$saved/old' service update"
   elif is_old; then
     echo "You can stay with v0.7.0. To install the new version after that:"
@@ -244,16 +246,17 @@ approved() { # name of the check, command
 same_count() { check "as many credentials as before$2" test "$(count)" = "$1"; } # number, when
 install_new() {
   echo "Type yes, and your password when macOS asks."
-  "$saved/new" service update && is_new
+  # Without the question about the login Keychain, because this check must not touch it.
+  "$saved/new" service update --no-import && is_new
 }
 go_back() {
   if [[ $(access) ]]; then
     kept_access="$saved/agent-access-$(date +%Y%m%d-%H%M%S).json"
     "$program" access list > "$kept_access"
   fi
-  echo "First everything is prepared, then v0.7.0 is installed. Type yes and your password for each."
-  echo "In between, approve the prompt that shows which credentials are decoys."
-  if "$program" service downgrade && "$saved/old" service update && is_old; then return; fi
+  echo "Type yes, approve the prompt that shows which credentials are decoys, and type your password."
+  # The update from v0.7.0 keeps a copy. Without one, this only prepares, and v0.7.0 does the rest.
+  if "$program" service downgrade && { is_old || "$saved/old" service update; } && is_old; then return; fi
   settle || true
   cancel_going_back || true
   return 1
@@ -322,7 +325,8 @@ echo "Your own credentials stay where they are. This check never opens, changes 
 echo "shows a value. You can stop at any time with Control-C. It then says what is there and what to do."
 echo
 echo "- Touch ID: 12 times, 5 more with step 8, and once more if you go back at the end. Twice more you use a passphrase instead."
-echo "- Administrator password: 3 times, 3 more with step 8, and 2 more if you go back at the end."
+echo "- Administrator password: 3 times, 2 more with step 8, and once more if you go back at the end."
+if [[ $starts_with_new && ! -e $kept ]]; then echo "  Going back the first time needs it once more."; fi
 echo "- It takes about 15 minutes. You lock the screen once."
 echo "- It ends open sessions and approvals of agents, as secret lock does."
 echo "- Until it ends, do not change credentials or agent access anywhere else."
@@ -534,7 +538,7 @@ step "8 of 9. Going back to v0.7.0, and forward again."
 if ! can_go_back; then skip "going back"
 else
   warn_going_back
-  echo "It needs your password three times and Touch ID four times."
+  echo "It needs your password two or three times and Touch ID four times."
   if yes_no "Go back and forward again?"; then back_and_forward; else skip "going back"; fi
 fi
 
@@ -565,6 +569,6 @@ if can_go_back; then
 fi
 if is_new; then
   echo "Restart open agent sessions, so they use the new version. Once $new_version is published, run"
-  echo "./install.sh and ./secret service update from the release."
+  echo "./install.sh from the release."
 fi
 finished=1

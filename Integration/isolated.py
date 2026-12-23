@@ -1786,6 +1786,30 @@ def setting_up():
     assert out.strip().splitlines()[-1].strip() == "passphrase" and "Type a number" not in out, out
 
 
+def after_an_update():
+    """What `service update` offers at the end."""
+    if not SEALED:
+        return
+    reset()
+    assert "Type yes" not in run("service", "finish-update"), "nothing to move"
+    put(a=("value-a", "", ""), b=("value-b", "", "touch"))
+    out = run("service", "finish-update", steps=[("Type yes to move them", "\n")])
+    assert "a  ask\n" in out and "secret vault import" in out and "rompt: " not in out, out
+    assert set(login()) == {"a", "b"} and isolated() == []
+    # The update has succeeded, so a refusal here is not a failure of it.
+    out = run("service", "finish-update", steps=[("Type yes to move them", "yes\n")] + BACKED_UP, FIXTURE_SERVICE_DENY="1")
+    assert "Authentication failed" in out and "secret vault import" in out and set(login()) == {"a", "b"}, out
+    # A script cannot answer, and must not wait.
+    settings = {**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)}
+    done = subprocess.run([program, "service", "finish-update"], input="yes\nyes\n", env=settings,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "Type yes" not in done.stdout and "secret vault import" in done.stdout, done
+    assert set(login()) == {"a", "b"}
+    (work / "audit" / "audit.log").unlink(missing_ok=True)  # Otherwise, it asks about that too.
+    out = run("service", "finish-update", steps=[("Type yes to move them", "yes\n")] + BACKED_UP)
+    assert login() == {} and set(isolated()) == {"a", "b"}, out
+
+
 def ending_access():
     """Deleting or renaming a login entry ends its agent access, in every kind of build."""
     names = lambda: sorted(rule["name"] for rule in json.loads(run("access", "list", service=None)))
@@ -2333,7 +2357,7 @@ def existing_names_get_no_advice_from_decoys():
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
-              later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, ending_access,
+              later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, after_an_update, ending_access,
               old_access_and_new_entries, unreadable_access, closed_terminal, help_names_the_vault,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,

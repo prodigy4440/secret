@@ -275,7 +275,7 @@ fi
 
 step "1 of 9. The update. Type yes and your password."
 state=updating
-if "$new" service update; then
+if "$new" service update --no-import; then
   state=updated
   ok "update"
 else
