@@ -131,7 +131,7 @@ if mode in ("keep", "back", "skip"):
     assert (RUNS + ("v0.7.0" if mode == "back" else "the new version")) in ended
     # The program that types is not shown. Neither is the passphrase that it could not use.
     removed = output.split("== 2 of 9.")[0].count("Service prompt: delete ")
-    expected = 12 - starts_with_new + 1 + (0 if mode == "skip" else 4) + removed + earlier
+    expected = 12 - starts_with_new + 1 + {"skip": 0, "keep": 5, "back": 6}[mode] + removed + earlier
     assert output.count("Service prompt: ") == expected, "the script promises how many prompts there are"
     assert output.count("macOS needs your administrator password.") == (
         2 + (not starts_with_new) + earlier + {"skip": 0, "keep": 3, "back": 5}[mode])

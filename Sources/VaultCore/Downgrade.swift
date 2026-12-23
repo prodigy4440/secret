@@ -134,17 +134,21 @@ extension Vault {
   /// A vault that v0.7.0 has replaced. Kept as long as the files of v0.7.0 are after an update.
   static let asideName = "vault.old"
 
-  /// After a return from v0.7.0. Runs before anything else looks at a user's files.
-  func settleDowngrade(_ uid: UserID) throws {
-    guard sealing, plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return }
+  /// After a return from v0.7.0. Runs before anything else looks at a user's files. False if that has to
+  /// wait for the end of the update.
+  func settleDowngrade(_ uid: UserID) throws -> Bool {
+    guard sealing, plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return true }
     let folder = plain.user(uid).appendingPathComponent(Self.sealedName)
     let vault = SealedVault(folder: folder, files: plain.files, uid: uid)
     // Its files can hold newer values, or be all that is left, so they are converted again. Otherwise the
     // vault goes on, and `noticeOldVersion` ends all access.
     if try vault.exists && (plain.hasTakenOver(uid: uid) || vault.hasLostKey()) {
       try plain.files.rename(folder, to: free(Self.asideName, uid))
+    } else if vault.exists, isUpdating() {
+      return false
     }
     try plain.cancelPrepared(uid: uid)
+    return true
   }
 
   /// v0.7.0 has run beside this vault, for example because this version did not start any more. What it
@@ -168,6 +172,9 @@ extension Vault {
   /// Before anything about access. A problem with one file must not keep the user from the credentials,
   /// but access that ended with v0.7.0 must not go on either.
   func checkNoticed(_ vault: SealedVault, _ uid: UserID) throws {
+    guard !plain.isPrepared(uid: uid) || !plain.hasStarted(uid: uid) else {
+      throw Failure("Agent access is off until the update of the service is finished")
+    }
     do { try noticeOldVersion(vault, uid) } catch {
       throw Failure("Agent access is off, because v0.7.0 was started and this cannot be saved. \(error)")
     }
@@ -197,6 +204,8 @@ extension Vault {
     if !plain.isPrepared(uid: uid) {
       try checkNoticed(vault, uid)
       try checkOldFiles(vault, uid)
+      // Before the user is asked for anything.
+      try checkTouchID(uid)
     }
     return DowngradePlan(
       isPrepared: plain.isPrepared(uid: uid), left: try sorted(vault).left, others: others)
@@ -240,6 +249,10 @@ extension Vault {
 
   func cancelDowngrade(uid: UserID) throws {
     guard plain.isPrepared(uid: uid) else { throw Failure("Nothing was prepared") }
+    // Then v0.7.0 has run since, and may go on if the update fails.
+    guard !plain.hasStarted(uid: uid) else {
+      throw Failure("The update of the service is not finished. Try again in a moment")
+    }
     try plain.cancelPrepared(uid: uid)
   }
 

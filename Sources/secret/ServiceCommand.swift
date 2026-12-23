@@ -417,14 +417,15 @@ enum ServiceCommand {
         print("\nThese cannot be included, because they are damaged or need a newer version:")
         for name in before.left { print("  " + name) }
       }
+      print("\nDecoys cannot be included either. Approve the next prompt to see which ones are decoys.")
+      print("Nothing is prepared before you have also entered your password.")
+      try ask("yes", "Type yes to continue: ")
       // Always asked, or this would tell any program whether there are some.
-      print("\nDecoys cannot be included either. Approve this to see which credentials are decoys.")
       let reply = try ServiceClient.installed().perform(.decoys) {
         try EnclaveKeys.prove($0, request: $1, uid: getuid())
       }
       guard case .names(let decoys) = reply else { throw Failure("Unexpected answer from the service") }
       print(decoys.isEmpty ? "You have no decoys." : decoys.map { "  " + $0 }.joined(separator: "\n"))
-      try ask("yes", "Type yes to continue: ")
       try confirm(.downgrade, "Nothing was prepared")
     }
     print("Your credentials are ready for v0.7.0.")

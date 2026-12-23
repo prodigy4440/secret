@@ -108,6 +108,8 @@ Touch ID is the safer choice. **A program on your Mac can show a false window an
 
 ### Update
 
+**From v0.7.0, make a backup first**, with `secret backup FILE` and before you run anything below. v0.7.0 cannot read newer ones.
+
 The service accepts only the exact version you approved. Extract the new release and run this inside its folder:
 
 ```sh
@@ -117,7 +119,7 @@ The service accepts only the exact version you approved. Extract the new release
 
 If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
 
-**From v0.7.0**, the update puts your isolated credentials into the encrypted vault. Make a backup with v0.7.0 first, because v0.7.0 cannot read newer ones. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. Afterwards, run `secret vault import` for what is still in the login Keychain. The older files, with readable names, stay for 14 days in case you go back. `secret vault forget-old` deletes them now.
+**From v0.7.0**, the update puts your isolated credentials into the encrypted vault. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. Afterwards, run `secret vault import` for what is still in the login Keychain. The older files, with readable names, stay for at least 14 days in case you go back. `secret vault forget-old` deletes them now. If only they still have a version of a credential, it names that one and needs your approval.
 
 ### Go back to v0.7.0
 
@@ -127,6 +129,8 @@ secret service downgrade      # Shows what changes, then prepares your credentia
 ```
 
 New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. To stay after all, run `secret service downgrade --cancel` before the second step. v0.7.0 refuses to start on the vault without this preparation.
+
+After you return to v0.8.0, the vault from before is kept for a while too, still encrypted. If you went back more than once, a credential that you delete can remain in the oldest of these. Run `secret vault forget-old` to remove every copy.
 
 Versions before v0.7.0 do not know logins and codes. Do not go back that far while you have any.
 
@@ -197,7 +201,7 @@ Setup asks for the default and suggests a session of 15 minutes. Changing it lat
 - Set macOS to ask for your password immediately after the screen turns off (System Settings, Lock Screen). Some programs keep a Mac awake, and then only the locked screen ends your sessions.
 - **Any program running as you can use an `open` credential.** `secret` tells you how often that happened, and `secret notices` shows the details. Program names there come from the caller and can be false.
 - On a Mac without a security chip, an `open` credential keeps the vault's key in memory until the next restart or `secret lock`, even while the screen is locked.
-- Agents that use [MCP](#agent-access-through-mcp) have their own rules, whatever the mode.
+- Agents that use [MCP](#agent-access-through-mcp) have their own rules, whatever the mode. For a credential in the login Keychain, `secret lock`, a locked screen or sleep does not end an agent's approval. It ends after its minutes, or when you revoke the access.
 
 ### Expiry dates
 
@@ -369,7 +373,7 @@ Field and action limits apply to MCP only. `secret broker NAME` still prints the
 
 After updating secret, restart open agent sessions. A v0.4.0 server that is still running refuses every request once a new grant exists, rather than ignoring its limits.
 
-A grant binds an exact credential name, project directory device and inode, verified Apple code signature, and optional fixed broker URL. A zero minute duration asks on every request. Reuse up to 15 minutes applies to non-production checks and fetches. Production names always require fresh approval. Reuse is held in server memory, bound to the exact rule and Keychain modification time, and cleared on denial, `secret lock`, a locked screen or sleep. Revoking or changing the entry invalidates it.
+A grant binds an exact credential name, project directory device and inode, verified Apple code signature, and optional fixed broker URL. A zero minute duration asks on every request. Reuse up to 15 minutes applies to non-production checks and fetches. Production names always require fresh approval. For a credential in the vault, the service holds the approval and ends it on denial, `secret lock`, a locked screen or sleep. For one in the login Keychain, the agent's own `secret` process holds it, bound to the exact rule and Keychain modification time. It ends on denial, when the agent calls `secret_lock`, or after its minutes. Revoking or changing the entry invalidates it.
 
 The client signature check uses the installed vendor identities for Codex, Claude Code and OMP. The server walks up to eight same-user parent processes to find one of those signed clients, so a client wrapper can sit between the agent and this server. The server's own working directory is still bound into each grant. Orca-hosted agents do not have a supported local MCP identity; they can use the shared CLI skill for local commands instead. Run `secret agents verify` to check the client executables on disk.
 

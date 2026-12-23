@@ -280,7 +280,7 @@ copy, or removed all of it.
 | Name | Meaning |
 |---|---|
 | `vault.new` | Made from the files of v0.7.0. Those stay the real ones until the user's own chip has opened it and the update is finished. Then it is renamed to `vault` |
-| `vault.old` | Replaced after v0.7.0 had taken over again. Kept only to say which credentials it alone has. Older ones get a number, as in `vault.old.2` |
+| `vault.old` | Replaced after v0.7.0 had taken over again. Kept only to say which credentials it alone has. Older ones get a number, as in `vault.old.2`. Deleting or changing a credential removes its copy from `vault.old`, but not from those |
 | `downgrade.json` | The files beside it were made for v0.7.0. `digest` and `history` tell whether it has used them. Until then, nothing in `vault` can be changed |
 | `entries/.tmp-downgrade` | v0.7.0 deletes it when it starts, so its absence beside `vault` shows that it did |
 

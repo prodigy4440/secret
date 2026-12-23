@@ -165,7 +165,14 @@ struct CLI {
     if args == ["vault", "forget-old"] {
       defer { Places(Store()).mentionAlerts() }
       let client = try ServiceClient.installed()
-      if case .failed(let text, _) = try client.send(.request(.forgetOld)) { throw Failure(text) }
+      if case .names(let names) = try client.send(.request(.leftBehind)), !names.isEmpty {
+        print("Only the older files have a version of these. It will be gone for good:")
+        for name in names { print("  " + name) }
+      }
+      let reply = try client.perform(.forgetOld) {
+        try EnclaveKeys.prove($0, request: $1, uid: getuid())
+      }
+      if case .failed(let text, _) = reply { throw Failure(text) }
       return print("The files from v0.7.0 were deleted.")
     }
     let native = args.first == "--native"

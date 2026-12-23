@@ -52,6 +52,8 @@ package final class Service: @unchecked Sendable {
     /// What the prompt said about each entry, or about the default.
     let limits: [Limits]
     let notices: [Notice]
+    /// Credentials that only the older files have, if those will be deleted.
+    let leftBehind: [String]
     /// What clearing them would clear.
     let alerts: AlertReport
     /// What is wrong with the entry that will be deleted or set aside.
@@ -575,6 +577,8 @@ package final class Service: @unchecked Sendable {
       try allowed(request, uid: peer.uid) {
         guard try vault.isSealed(uid: peer.uid) else { throw Failure("Nothing to delete") }
       }
+      // These would be gone for good.
+      guard try vault.namesLeftBehind(uid: peer.uid).isEmpty else { return nil }
       return try logged(request, uid: peer.uid) {
         try vault.forgetOld(uid: peer.uid)
         return .done
@@ -762,7 +766,7 @@ package final class Service: @unchecked Sendable {
   /// Checked before anything is stored, shown or logged.
   private func checkNames(_ request: ServiceRequest) throws {
     switch request {
-    case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts: return
+    case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts, .forgetOld: return
     case .export(let login, _, let path):
       guard (0...1_000_000).contains(login), path.hasPrefix("/"), !hasHiddenText(path) else {
         throw Failure("Unsupported backup request")
@@ -999,6 +1003,7 @@ package final class Service: @unchecked Sendable {
       canOpen ? entries.filter { $0.limits.mode == .session && !inSession.contains($0.details.name) } : []
     let limits = try self.limits(request, entries: entries, uid: peer.uid)
     let notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
+    let leftBehind = request == .forgetOld ? try vault.namesLeftBehind(uid: peer.uid) : []
     let alerts = request == .clearAlerts ? try vault.alerts(uid: peer.uid) : AlertReport()
     // Only where the limits matter, because other prompts can already be as long as allowed.
     var problem: DamagedEntry?
@@ -1010,7 +1015,8 @@ package final class Service: @unchecked Sendable {
       + (problem.flatMap(Self.prompt)
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
-          limits: limits, isIncomplete: isIncomplete, notices: notices, alerts: alerts))
+          limits: limits, isIncomplete: isIncomplete, notices: notices, alerts: alerts,
+          leftBehind: leftBehind))
     if request == .check, vault.sealing { text = "check that approving works with isolated credentials" }
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
     if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
@@ -1056,8 +1062,7 @@ package final class Service: @unchecked Sendable {
       keys: keys, entries: entries, fingerprints: fingerprints, grant: grant, leased: leased,
       warned: warned, open: open, inSession: inSession, terminal: terminal,
       opening: Set(opening.map(\.details.name)), ended: ended(peer.uid), limits: limits, notices: notices,
-      alerts: alerts,
-      problem: problem)
+      leftBehind: leftBehind, alerts: alerts, problem: problem)
     try record(waiting, "attempt", uid: peer.uid)
     pending[peer] = waiting
     startWatching()
@@ -1197,11 +1202,12 @@ package final class Service: @unchecked Sendable {
       try vault.checkModern(uid: uid)
       guard try !vault.notices(uid: uid).isEmpty else { throw Failure("No notices to clear") }
     case .decoys: try vault.checkModern(uid: uid)
+    case .forgetOld: break
     case .clearAlerts:
       try vault.checkModern(uid: uid)
       guard try !vault.alerts(uid: uid).isEmpty else { throw Failure("No alerts to clear") }
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
-      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
+      .propose, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
       .notices, .addDecoy, .alerts, .lock:
       throw Failure("Unexpected approval")
     }
@@ -1503,7 +1509,7 @@ package final class Service: @unchecked Sendable {
     }
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
-      .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade,
+      .exportValue, .propose, .downgradePlan, .leftBehind, .cancelDowngrade,
       .defaultLimits, .ways, .expire, .notices, .addDecoy, .alerts, .lock:
       throw Failure("Unexpected approval")
     case .limit(_, let limits):
@@ -1513,6 +1519,11 @@ package final class Service: @unchecked Sendable {
       try save(values[0], limits: waiting.entries[0].allowing(programs, only: only))
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
     case .clearNotices: try vault.clear(waiting.notices, uid: uid)
+    case .forgetOld:
+      guard try Set(vault.namesLeftBehind(uid: uid)).isSubset(of: waiting.leftBehind) else {
+        throw Failure("The older files have changed. Try again")
+      }
+      try vault.forgetOld(uid: uid)
     case .decoys: return .names(try vault.decoys(uid: uid).map(\.name))
     case .clearAlerts: try vault.clearAlerts(waiting.alerts, uid: uid)
     case .allow(let rule): try self.save(grant: rule, uid: uid)
@@ -1949,7 +1960,7 @@ extension ServiceRequest {
   func prompt(
     damaged: Bool, grant: AccessRule?, entries: [StoredEntry.Details], free: Set<String> = [],
     limits: [Limits] = [], isIncomplete: Bool = false, notices: [Notice] = [],
-    alerts: AlertReport = AlertReport()
+    alerts: AlertReport = AlertReport(), leftBehind: [String] = []
   ) -> String {
     let list = names(existing: true).filter { !free.contains($0) }.joined(separator: ", ")
     let old = limits.first?.text ?? ""
@@ -1974,11 +1985,20 @@ extension ServiceRequest {
         list, allowing: programs, only: only, isIncomplete ? nil : limits.first?.programs)
     case .setDefault(let new):
       return "change the default for new credentials from \(old) to \(new.text)"
+    case .forgetOld:
+      // As many as fit. The command lists all of them.
+      var shown: [String] = []
+      for name in leftBehind where shown.count == 0 || shown.joined().utf8.count + name.utf8.count <= 80 {
+        shown.append(name)
+      }
+      let more = leftBehind.count - shown.count
+      return "delete the older files for good, also what is only there: " + shown.joined(separator: ", ")
+        + (more > 0 ? " and \(more) more" : "")
     case .clearNotices:
       let count = notices.reduce(0) { $0 + $1.count }
       return "clear the notices about \(count) use\(count == 1 ? "" : "s") of open credentials"
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
-      .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits,
+      .exportValue, .propose, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits,
       .ways,
       .expire, .notices, .addDecoy, .alerts, .lock:
       return action()

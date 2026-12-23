@@ -432,6 +432,53 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(add)), .done)
   }
 
+  /// v0.7.0 only started, and then this version came again, but its update is not finished yet.
+  private func startUnfinished() throws -> Vault {
+    try put("a", "one")
+    try put("b", "two")
+    try Vault(root: root).save(Samples().grant(name: "a"), uid: alice.uid)
+    try start()
+    _ = try names()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    _ = try startOld()
+    update.isOpen = true
+    let vault = try start()
+    XCTAssertEqual(try names(), ["a", "b"])
+    return vault
+  }
+
+  func testAFailedUpdateDoesNotHideWhatTheOldVersionChangesLater() throws {
+    let vault = try startUnfinished()
+    // Until it is known who goes on, nothing may change, and access that ended must not work.
+    assertFailed(try send(.request(add)), "")
+    assertFailed(try send(.request(.cancelDowngrade)), "not finished")
+    XCTAssertThrowsError(try vault.grants(uid: alice.uid))
+    // The update fails, and the old version goes on.
+    let v7 = try startOld()
+    try v7.delete(id: Vault.id("b"), uid: alice.uid)
+    for (name, replacing) in [("a", true), ("c", false)] {
+      let entry = try StoredEntry("newer", details: details(name), for: keys.record.unlocking)
+      try v7.write(entry, name: name, uid: alice.uid, replacing: replacing)
+    }
+    // The next one starts, and succeeds.
+    try start()
+    update.isOpen = false
+    XCTAssertEqual(try names(), ["a", "c"])
+    XCTAssertEqual(try value("a"), "newer")
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+  }
+
+  func testAFinishedUpdateSettlesWithoutAnotherStart() throws {
+    let vault = try startUnfinished()
+    update.isOpen = false
+    XCTAssertEqual(try send(.request(add)), .done)
+    XCTAssertEqual(try names(), ["a", "b", "new"])
+    XCTAssertEqual(try plan().isPrepared, false)
+    XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [])
+    XCTAssertTrue(try history(vault).contains("WARNING: v0.7.0"))
+    XCTAssertFalse(Disk.exists(file(Vault.asideName)))
+  }
+
   func testReturningNeverBringsBackAnOpenMode() throws {
     for isTightened in [false, true] {
       try Disk.remove(root)
@@ -622,7 +669,7 @@ final class ConvertTests: XCTestCase {
     try setAside(try record(of: "a", vault).lastPathComponent, files)
     // The older files still have it, so nothing may replace them without the user.
     assertFailed(try send(.request(.downgradePlan)), "Only the older files")
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try plan().left, ["a"])
     XCTAssertEqual(try confirm(.downgrade), .done)
     try startOld().delete(id: Vault.id("c"), uid: alice.uid)
@@ -636,7 +683,7 @@ final class ConvertTests: XCTestCase {
     try sealed.save(settings)
     try start(files: files)
     XCTAssertEqual(try send(.request(.leftBehind)), .names(["a", "c"]))
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
   }
 
@@ -781,7 +828,11 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
     try start()
     XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    guard case .challenge(let asked) = try send(.request(.forgetOld)) else { return XCTFail("Not asked") }
+    XCTAssertEqual(asked.text, "delete the older files for good, also what is only there: b")
+    XCTAssertTrue(Disk.exists(file(Vault.asideName)))
+    XCTAssertEqual(try send(.cancel), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try Disk.list(file("")), ["vault"])
     XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
   }
@@ -800,7 +851,7 @@ final class ConvertTests: XCTestCase {
     try Data("junk".utf8).save(to: file("vault/records/" + sealed.credential("b").id))
     // Its older copy is the only good one.
     assertFailed(try send(.request(.downgradePlan)), "version of b.")
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     // The decoy needs an approval to be named, so it is not here.
     XCTAssertEqual(try plan().left, ["b", Vault.id("c")].sorted())
     XCTAssertEqual(try confirm(.downgrade), .done)
@@ -1260,7 +1311,7 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done)
     for name in ["a", "b", "seven"] { XCTAssertTrue(Disk.exists(plainFile(name)), name) }
     XCTAssertEqual(try send(.request(.leftBehind)), .names(["b", "seven"]))
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
   }
 
@@ -1275,7 +1326,7 @@ final class ConvertTests: XCTestCase {
     assertFailed(try confirm(.downgrade), "seven")
     XCTAssertTrue(Disk.exists(plainFile("seven")))
     // The user gives it up.
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try plan(), DowngradePlan(isPrepared: false, left: [], others: []))
     XCTAssertEqual(try confirm(.downgrade), .done)
     XCTAssertTrue(vault.plain.isPrepared(uid: alice.uid))

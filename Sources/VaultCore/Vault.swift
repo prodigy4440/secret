@@ -19,6 +19,9 @@ package struct Vault: Sendable {
     let lock = NSLock()
     var users: [UserID: SealedVault] = [:]
     var aside: [UserID: SealedVault] = [:]
+    /// Who has a vault that v0.7.0 did not touch, while the update that brought this version back can still
+    /// fail. Then v0.7.0 goes on, and what it changes has to be noticed.
+    var unsettled: Set<UserID> = []
     /// History lines from while a vault was locked.
     var unwritten: [UserID: [String]] = [:]
   }
@@ -69,9 +72,19 @@ package struct Vault: Sendable {
     try known.lock.withLock {
       if let vault = known.users[uid] {
         vault.reached = plain.reached
+        if known.unsettled.contains(uid), !isUpdating() {
+          // v0.7.0 cannot have run since, because this start of the service still goes on.
+          try plain.cancelPrepared(uid: uid)
+          known.unsettled.remove(uid)
+          if vault.isUnlocked {
+            // If this fails, access stays off until it succeeds.
+            try? noticeOldVersion(vault, uid)
+            try? vault.takeBack()
+          }
+        }
         return vault
       }
-      try settleDowngrade(uid)
+      if try !settleDowngrade(uid) { known.unsettled.insert(uid) }
       let vault: SealedVault
       if plain.files.exists(folder(Self.sealedName, uid)) {
         vault = SealedVault(folder: folder(Self.sealedName, uid), files: plain.files, uid: uid)

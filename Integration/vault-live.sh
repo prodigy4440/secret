@@ -252,6 +252,7 @@ go_back() {
     "$program" access list > "$kept_access"
   fi
   echo "First everything is prepared, then v0.7.0 is installed. Type yes and your password for each."
+  echo "In between, approve the prompt that shows which credentials are decoys."
   if "$program" service downgrade && "$saved/old" service update && is_old; then return; fi
   settle || true
   cancel_going_back || true
@@ -320,7 +321,7 @@ echo
 echo "Your own credentials stay where they are. This check never opens, changes or deletes them, and never"
 echo "shows a value. You can stop at any time with Control-C. It then says what is there and what to do."
 echo
-echo "- Touch ID: 12 times, and 4 more with step 8. Twice more you use a passphrase instead."
+echo "- Touch ID: 12 times, 5 more with step 8, and once more if you go back at the end. Twice more you use a passphrase instead."
 echo "- Administrator password: 3 times, 3 more with step 8, and 2 more if you go back at the end."
 echo "- It takes about 15 minutes. You lock the screen once."
 echo "- It ends open sessions and approvals of agents, as secret lock does."
@@ -532,7 +533,7 @@ step "8 of 9. Going back to v0.7.0, and forward again."
 if ! can_go_back; then skip "going back"
 else
   warn_going_back
-  echo "It needs your password three times and Touch ID three times."
+  echo "It needs your password three times and Touch ID four times."
   if yes_no "Go back and forward again?"; then back_and_forward; else skip "going back"; fi
 fi
 

@@ -1,10 +1,12 @@
-#!/bin/bash
+#!/bin/bash -p
 # Tries to get past the installed service as another program running as you. Every attack must fail.
 # It changes nothing and reads no credential.
 # Usage: attack.sh [--live] [--old PROGRAM] [--second-user USER ENTRY]
 #   --live          also tries a debugger as root. Asks for your administrator password.
 #   --old           a version that was approved before the last update
 #   --second-user   also asks for your ENTRY as another macOS user. Needs sudo without a password.
+# With -p, bash ignores functions that another program could have put in its settings.
+if [[ $- != *p* ]]; then exec /bin/bash -p "$0" "$@"; fi
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # A program could put its own sudo or lldb in front of the real ones.
