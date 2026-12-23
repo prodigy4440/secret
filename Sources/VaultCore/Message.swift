@@ -96,6 +96,8 @@ package enum Proposal: Codable, Equatable {
   case signing(key: Data, handle: Data)
   /// A new passphrase, as UTF-8.
   case passphrase(Data)
+  /// A new vault on a computer without a security chip, locked with this passphrase.
+  case create(Data)
   /// One way to approve always stays.
   case removeSigning, removePassphrase
   /// Files that v0.7.0 can use, made from the vault.
@@ -105,6 +107,7 @@ package enum Proposal: Codable, Equatable {
 /// Lets the user's chip open the vault. The answer is the key that it makes from `lock`.
 package struct VaultLock: Codable, Equatable {
   package let lock: Data
+  /// Empty without a chip. The passphrase then opens the vault.
   package let unlockingHandle: Data
 }
 
@@ -159,6 +162,8 @@ package enum ClientMessage: Codable, Equatable {
   case status
   /// The answer to `locked`: what the chip made from each lock.
   case open(keys: [Data])
+  /// The answer to `locked` without a chip: the passphrase, as UTF-8.
+  case unlock(Data)
   /// Only from an administrator, for what this user has proposed.
   case confirm(uid: UserID, code: String)
 }
@@ -166,6 +171,8 @@ package enum ClientMessage: Codable, Equatable {
 package indirect enum ServiceMessage: Codable, Equatable {
   /// The vault was not opened since the service started. Open it, then ask again.
   case locked([VaultLock])
+  /// The answer to `unlock`.
+  case wrongPassphrase
   case proposed(code: String)
   case downgrade(DowngradePlan)
   case names([String])

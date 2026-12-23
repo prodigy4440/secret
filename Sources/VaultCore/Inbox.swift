@@ -29,6 +29,9 @@ package final class Cancellation: @unchecked Sendable {
     action?()
   }
 
+  /// The user is asked again, so nothing was sent and the client can still give up.
+  package func askAgain() { lock.withLock { sending = false } }
+
   /// The last check before a change leaves this Mac. Returns false if the client gave up.
   package func beginSending() -> Bool {
     lock.withLock {

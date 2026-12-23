@@ -8,6 +8,7 @@ completion_test="$PWD/Integration/completion.py"
 backup_test="$PWD/Integration/backup.py"
 isolated_test="$PWD/Integration/isolated.py"
 agents_test="$PWD/Integration/agents.py"
+no_chip_test="$PWD/Integration/nochip.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 echo "Building fixture executable"
@@ -101,6 +102,7 @@ mkdir plain
 plain=$!
 python3 "$isolated_test"
 python3 "$agents_test"
+python3 "$no_chip_test"
 wait "$plain" || { cat plain/output; exit 1; }
 tail -1 plain/output
 python3 "$completion_test"

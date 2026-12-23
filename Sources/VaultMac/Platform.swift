@@ -15,12 +15,15 @@ package enum Platform {
       throw Failure("System Integrity Protection is off. The service cannot protect credentials")
     }
     // The files of v0.7.0 know no passphrase.
-    guard SecureEnclave.isAvailable, hasTouchID || sealing else { throw Failure("Touch ID is not available") }
+    guard sealing || hasTouchID else { throw Failure("Touch ID is not available") }
   }
 
-  /// False without a sensor or a fingerprint, or while the Mac's lid is closed.
+  /// Without one, the passphrase itself locks the vault.
+  package static var hasChip: Bool { SecureEnclave.isAvailable }
+
+  /// False without a chip, a sensor or a fingerprint, or while the Mac's lid is closed.
   package static var hasTouchID: Bool {
-    LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+    hasChip && LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
 
   static let web = Web()
@@ -42,9 +45,9 @@ package enum Platform {
 
 /// The client's side of an approval, using this Mac's Secure Enclave.
 package enum EnclaveKeys {
-  package static func create() throws -> UserKeys {
-    // Without Touch ID, a passphrase is set up right afterwards.
-    let signing = Platform.hasTouchID ? try createSigning() : (key: Data(), handle: Data())
+  /// Without Touch ID, a passphrase must be set up right afterwards.
+  package static func create(touchID: Bool = true) throws -> UserKeys {
+    let signing = touchID ? try createSigning() : (key: Data(), handle: Data())
     let unlocking = try SecureEnclave.P256.KeyAgreement.PrivateKey()
     return UserKeys(
       signing: signing.key, signingHandle: signing.handle,
@@ -122,6 +125,8 @@ package enum EnclaveKeys {
   package static func unlock(_ lock: Data, handle: Data, for purpose: Lock.Purpose = .entry) throws
     -> Data
   {
+    // Without a chip, the service opens it itself.
+    if handle.isEmpty { return Data() }
     let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle)
     return try Lock.key(key.publicKey, lock: lock, for: purpose) {
       try key.sharedSecretFromKeyAgreement(with: $0)

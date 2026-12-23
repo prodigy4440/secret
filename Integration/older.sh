@@ -25,14 +25,20 @@ shopt -s extglob
   old Exchange/main.swift "$work/exchange-old"
   wait "$first"
 ) & older=$!
-options=(-D FIXTURE -D SPLIT -enable-testing -package-name secret -I "$work/new" -I Sources/Prompt/include)
+options=(-D FIXTURE -D SPLIT -enable-testing -package-name secret -I "$work/new" -I Sources/Prompt/include
+  -I Sources/Argon2/include)
+for file in Sources/Argon2/src/*.c Sources/Argon2/src/blake2/*.c; do
+  clang -O2 -c -DARGON2_NO_THREADS -I Sources/Argon2/include -I Sources/Argon2/src "$file" \
+    -o "$work/new/argon2-$(basename "$file" .c).o"
+done
+ar -rcs "$work/new/libArgon2.a" "$work"/new/argon2-*.o
 part() { # name, source files
   swiftc "${options[@]}" -module-name "$1" -parse-as-library -static -emit-library -emit-module \
     -emit-module-path "$work/new/$1.swiftmodule" "${@:2}" -o "$work/new/lib$1.a"
 }
 part VaultCore Sources/VaultCore/*.swift
-part VaultMac Integration/{Fixture,SoftwareKeys}.swift Sources/VaultMac/!(Store|Review|Platform).swift
-swiftc "${options[@]}" "$work/source/Exchange/main.swift" -L "$work/new" -lVaultMac -lVaultCore \
+part VaultMac Integration/{Fixture,SoftwareKeys}.swift Sources/VaultMac/!(Store|Review|Platform|PassphraseWindow).swift
+swiftc "${options[@]}" "$work/source/Exchange/main.swift" -L "$work/new" -lVaultMac -lVaultCore -lArgon2 \
   -o "$work/exchange-new"
 wait "$older"
 
