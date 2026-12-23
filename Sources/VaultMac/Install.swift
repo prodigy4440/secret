@@ -270,6 +270,9 @@ package enum Installer {
   package static func update() throws {
     _ = try caller()
     try restoreInterrupted()
+    // The user's half now asks the version that works, not one that an interrupted update left.
+    try say("restored")
+    guard readLine() == "continue" else { throw Failure("The update was not started") }
     let old = try InstallRecord.installed()
     try checkFolders(folder + "/bin")
     try checkFolders((launchPath as NSString).deletingLastPathComponent)
