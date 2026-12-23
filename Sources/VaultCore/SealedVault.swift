@@ -25,11 +25,15 @@ package final class SealedVault {
       case damaged, newer, repeated
       /// Perhaps only for now, so it must not be treated as damaged.
       case unreadable
+      /// The same, but only for its note. The credential itself is good.
+      case settings
     }
     package let id: String
     /// From its note, or from the record if only the name is the problem.
     package let name: String?
     package let reason: Reason
+    /// It could be gone in a moment.
+    var isTemporary: Bool { reason == .unreadable || reason == .settings }
   }
   /// A credential in a list, without its encrypted value.
   package struct Item {
@@ -168,7 +172,9 @@ package final class SealedVault {
       let kind = try? Record.split(read(records.appendingPathComponent(id))).line.kind
       return kind == nil || kind == .credential
     }
-    return try found.count + oldDamagedEntries().count
+    let aside =
+      files.exists(damagedFolder) ? try files.list(damagedFolder).filter { $0.hasPrefix("entry-") } : []
+    return found.count + aside.count
   }
 
   /// Replaces a damaged copy with the one that has just opened the vault. A copy that belongs to
@@ -295,7 +301,11 @@ package final class SealedVault {
         problems.append(Problem(id: id, name: (try? note(id))?.name, reason: .newer))
       } catch {
         // Its own problem, so that a bad place on the disk does not hold up the others.
-        problems.append(Problem(id: id, name: (try? note(id))?.name, reason: .unreadable))
+        if let details = try? details(id, key: key) {
+          problems.append(Problem(id: id, name: details.name, reason: .settings))
+        } else {
+          problems.append(Problem(id: id, name: (try? note(id))?.name, reason: .unreadable))
+        }
       }
     }
     cache = current
@@ -314,6 +324,7 @@ package final class SealedVault {
       case .damaged: throw Failure("\(name) is damaged")
       case .newer: throw Failure("\(name) needs a newer version of secret")
       case .unreadable: throw Failure("\(name) cannot be read now. Try again")
+      case .settings: throw Failure("The settings of \(name) cannot be read now. Try again")
       case .repeated: throw Failure("Two credentials have the name \(name), so neither can be used")
       }
     }
@@ -332,6 +343,14 @@ package final class SealedVault {
     } catch is NeedsNewerVersion {
       throw Failure("This entry needs a newer version of secret")
     }
+  }
+
+  /// What the record says, without its note.
+  private func details(_ id: String, in folder: URL? = nil, key: SymmetricKey) throws
+    -> StoredEntry.Details
+  {
+    let file = folder?.appendingPathComponent("entry-" + id) ?? records.appendingPathComponent(id)
+    return try StoredEntry.decode(Record.open(read(file), .credential, id: id, key: key), uid: uid).details
   }
 
   private func load(_ id: String, data: Data, key: SymmetricKey) throws -> Credential {
@@ -355,7 +374,7 @@ package final class SealedVault {
 
   /// `like` is the note of the credential that this one copies under another name.
   @discardableResult
-  func add(_ entry: StoredEntry, like old: Note? = nil) throws -> String {
+  func add(_ entry: StoredEntry, like old: Note? = nil, limits: Limits? = nil) throws -> String {
     let details = try decode(entry)
     // While a vault is being made, two entries cannot have one name, because their files had it.
     if !isPreparing { try checkFree(details.name) }
@@ -363,6 +382,7 @@ package final class SealedVault {
     try write(entry, id: id, replacing: false)
     var note = old ?? Note(name: details.name, limits: details.limits)
     note.name = details.name
+    if let limits { note.limits = limits }
     try save(note, id: id)
     return id
   }
@@ -437,7 +457,87 @@ package final class SealedVault {
         throw Failure("Cannot delete the entry")
       }
       try files.flush(damagedFolder)
+      if Record.isID(id) { try deleteNote(id) }
     }
+  }
+
+  /// For a file that stays unreadable, which would block backups and more. Its content does not matter
+  /// here, so nobody can tell what it was. It is kept and allows nothing. If it can be read again, it
+  /// comes back by itself, but without the access that agents had.
+  func setAside(_ id: String) throws {
+    let file = try file(id, in: records)
+    for grant in try grants().grants where grant.credential == id { try deleteRecord(grant.id) }
+    try files.makeFolder(damagedFolder)
+    try files.rename(file, to: damagedFolder.appendingPathComponent("entry-" + id))
+    try files.flush(damagedFolder)
+    try files.flush(records)
+  }
+
+  /// The same for its note. The credential then asks every time, until the user chooses again.
+  func setSettingsAside(_ id: String) throws {
+    let file = try file(id, in: notes)
+    try files.makeFolder(damagedFolder)
+    try files.rename(file, to: damagedFolder.appendingPathComponent("note-" + id))
+    try files.flush(damagedFolder)
+    try files.flush(notes)
+  }
+
+  /// Brings back what was set aside and can be read again. A credential comes back only if its name is
+  /// free, and then asks every time. An agent's access was meant to end, so it is deleted.
+  func takeBack() throws {
+    for id in try setAsideIDs() {
+      let file = damagedFolder.appendingPathComponent("entry-" + id)
+      switch try? kindOfSetAside(id) {
+      case .credential:
+        guard let name = try? details(id, in: damagedFolder, key: opened()).name,
+          (try? checkFree(name)) != nil
+        else { continue }
+        try deleteGrants(of: id)
+        if var note = try readableNote(id), note.limits != .strictest {
+          note.limits = .strictest
+          try save(note, id: id)
+        }
+      case .unresolved: break
+      case .grant:
+        try files.delete(file)
+        try files.flush(damagedFolder)
+        continue
+      default: continue
+      }
+      try files.rename(file, to: records.appendingPathComponent(id))
+      try files.flush(records)
+      try files.flush(damagedFolder)
+    }
+  }
+
+  /// Throws `Damaged` if it is nothing that this vault wrote.
+  private func kindOfSetAside(_ id: String) throws -> Record.Kind {
+    let data = try read(damagedFolder.appendingPathComponent("entry-" + id))
+    let kind = try Record.split(data).line.kind
+    guard [.credential, .grant, .unresolved].contains(kind) else { throw Damaged() }
+    _ = try Record.open(data, kind, id: id, key: opened())
+    return kind
+  }
+
+  /// Whether something in it could still be good. Needs no key.
+  func hasSetAside() -> Bool { (try? setAsideIDs().isEmpty) != true }
+
+  /// Files of this vault. Those of v0.7.0 have longer names.
+  private func setAsideIDs() throws -> [String] {
+    guard files.exists(damagedFolder) else { return [] }
+    try files.checkFolder(damagedFolder)
+    return try files.list(damagedFolder).filter { $0.hasPrefix("entry-") }
+      .map { String($0.dropFirst(6)) }.filter(Record.isID).sorted()
+  }
+
+  private func deleteNote(_ id: String) throws {
+    try? files.delete(notes.appendingPathComponent(id))
+    let aside = damagedFolder.appendingPathComponent("note-" + id)
+    if files.exists(aside) {
+      try? files.delete(aside)
+      try files.flush(damagedFolder)
+    }
+    try files.flush(notes)
   }
 
   package func delete(_ id: String) throws {
@@ -446,8 +546,7 @@ package final class SealedVault {
     try reached(.deleting)
     try deleteRecord(id)
     try reached(.deleted)
-    try? files.delete(notes.appendingPathComponent(id))
-    try files.flush(notes)
+    try deleteNote(id)
   }
 
   private func deleteGrants(of id: String) throws {
@@ -501,7 +600,8 @@ package final class SealedVault {
   }
 
   /// Identifies the exact file, so that an approval applies only to it.
-  func fingerprint(of place: Place) throws -> (hash: Data, damaged: Bool) {
+  /// With `settingAside`, also one that cannot be read, because that keeps the file.
+  func fingerprint(of place: Place, settingAside: Bool = false) throws -> (hash: Data, damaged: Bool) {
     let file: URL
     switch place {
     case .old(let id): file = damagedFolder.appendingPathComponent("entry-" + id)
@@ -510,8 +610,13 @@ package final class SealedVault {
       if problem == nil { return (try credential(id: id).fingerprint, false) }
       // Deleting it could lose a good credential.
       if problem?.reason == .newer { throw Failure("This entry needs a newer version of secret") }
-      if problem?.reason == .unreadable { throw Failure("This entry cannot be read now. Try again") }
-      file = records.appendingPathComponent(id)
+      if problem?.reason == .unreadable, !settingAside {
+        throw Failure("This entry cannot be read now. Try again")
+      }
+      if problem?.reason == .settings, !settingAside {
+        throw Failure("The settings of this entry cannot be read now. Try again")
+      }
+      file = (problem?.reason == .settings ? notes : records).appendingPathComponent(id)
     }
     guard let info = files.state(file) else { throw Failure("Unknown entry") }
     let content = (try? read(file)) ?? Data()
@@ -537,12 +642,26 @@ package final class SealedVault {
     try files.checkFolder(damagedFolder)
     return try files.list(damagedFolder).filter { $0.hasPrefix("entry-") }.sorted().map { file in
       let id = String(file.dropFirst(6))
+      if Record.isID(id) { return try setAsideEntry(id) }
       let data = try? read(damagedFolder.appendingPathComponent(file))
       let stored = data.flatMap { try? JSONDecoder().decode(StoredEntry.self, from: $0) }
       let name = stored.flatMap {
         try? JSONDecoder().decode(StoredEntry.Details.self, from: $0.details).name
       }
       return DamagedEntry(id: id, name: name.flatMap { Vault.id($0) == id ? $0 : nil })
+    }
+  }
+
+  private func setAsideEntry(_ id: String) throws -> DamagedEntry {
+    let name = (try? note(id))?.name
+    do {
+      let isCredential = try kindOfSetAside(id) == .credential
+      let details = isCredential ? try details(id, in: damagedFolder, key: opened()) : nil
+      return DamagedEntry(id: id, name: details?.name ?? name, reason: .setAside)
+    } catch is Damaged {
+      return DamagedEntry(id: id, name: name)
+    } catch {
+      return DamagedEntry(id: id, name: name, reason: .setAside)
     }
   }
 
@@ -627,10 +746,7 @@ package final class SealedVault {
     }
     if kind == .grant { return try deleteRecord(id) }
     guard kind == nil, !files.exists(notes.appendingPathComponent(id)) else { throw Failure("Not a grant") }
-    try files.makeFolder(damagedFolder)
-    try files.rename(file, to: damagedFolder.appendingPathComponent("entry-" + id))
-    try files.flush(damagedFolder)
-    try files.flush(records)
+    try setAside(id)
   }
 
   /// Whether the same content was a grant when it could be read.
@@ -733,7 +849,8 @@ package final class SealedVault {
         try? files.delete(folder.appendingPathComponent(file))
       }
     }
-    let known = Set(try ids(in: records))
+    // What was set aside can come back, and then needs its note.
+    let known = Set(try ids(in: records) + setAsideIDs())
     for id in try ids(in: notes) where !known.contains(id) {
       try? files.delete(notes.appendingPathComponent(id))
     }

@@ -1,5 +1,18 @@
 import Foundation
 
+/// Uses without an approval that the user has not cleared yet.
+package struct Uses: Codable, Equatable {
+  package var count: Int
+  /// Whole milliseconds since 1970.
+  package let first: Int
+  package var last: Int
+  /// The last one. The program's name comes from the caller and can be false.
+  package var use: String
+  package var program: String?
+
+  static let fields: Set = ["count", "first", "last", "program", "use"]
+}
+
 /// What belongs to a credential, but changes without opening its value.
 package struct Note: Codable, Equatable {
   /// A copy, to name a credential whose record is damaged.
@@ -14,9 +27,10 @@ package struct Note: Codable, Equatable {
   package var used: Int?
   /// The kind of the last use, such as `run`.
   package var use: String?
+  package var uses: Uses?
 
   static let fields: Set = [
-    "expires", "minutes", "mode", "name", "programs", "since", "use", "used",
+    "expires", "minutes", "mode", "name", "programs", "since", "use", "used", "uses",
   ]
 
   package init(name: String, limits: Limits, since: Int = StoredEntry.Details.now()) {
@@ -97,6 +111,9 @@ enum Unknown {
     if let kind = json["kind"] as? String, Kind(rawValue: kind) == nil { throw NeedsNewerVersion() }
     let programs = json["programs"] as? [[String: Any]] ?? []
     guard programs.allSatisfy({ Set($0.keys).isSubset(of: ["identity", "path"]) }) else {
+      throw NeedsNewerVersion()
+    }
+    if let uses = json["uses"] as? [String: Any], !Set(uses.keys).isSubset(of: Uses.fields) {
       throw NeedsNewerVersion()
     }
   }

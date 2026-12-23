@@ -19,7 +19,9 @@ package enum ServiceRequest: Codable, Equatable {
   package enum CodePurpose: String, Codable { case show, copy, output }
   /// One page, starting after this name. Empty for the first page.
   case list(after: String)
-  case add(name: String, value: String, description: String, rule: String, username: String? = nil)
+  case add(
+    name: String, value: String, description: String, rule: String, username: String? = nil,
+    limits: Limits? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -67,6 +69,16 @@ package enum ServiceRequest: Codable, Equatable {
   case cancelDowngrade
   /// Names that only the vault from before a return to v0.7.0 has.
   case leftBehind
+  /// How a credential is opened. Needs an approval if that allows more than before.
+  case limit(name: String, to: Limits)
+  /// The same for credentials that are added later.
+  case setDefault(Limits)
+  case defaultLimits
+  /// The last day a credential works, or empty. Blocks and allows nothing.
+  case expire(name: String, date: String)
+  /// Uses of open credentials.
+  case notices
+  case clearNotices
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
 }
@@ -129,7 +141,7 @@ package enum ClientMessage: Codable, Equatable {
   case request(ServiceRequest)
   case proof(Proof)
   /// The answer to `unlock`.
-  case unlocked(id: UUID, key: Data)
+  case unlocked(id: UUID, keys: [Data])
   /// Whether this connection's approval can still succeed. Lets the client close its prompt.
   case waiting
   case cancel
@@ -140,7 +152,7 @@ package enum ClientMessage: Codable, Equatable {
   case confirm(uid: UserID, code: String)
 }
 
-package enum ServiceMessage: Codable, Equatable {
+package indirect enum ServiceMessage: Codable, Equatable {
   /// The vault was not opened since the service started. Open it, then ask again.
   case locked([VaultLock])
   case proposed(code: String)
@@ -148,8 +160,12 @@ package enum ServiceMessage: Codable, Equatable {
   case names([String])
   case challenge(Challenge)
   case entries([IsolatedEntry], damaged: [DamagedEntry], more: Bool)
-  /// An earlier approval still covers this request, so only the entry's key is needed.
-  case unlock(id: UUID, lock: Data, unlockingHandle: Data)
+  /// This needs no approval now, so only the key for each entry is needed.
+  case unlock(id: UUID, locks: [Data], unlockingHandle: Data)
+  case limits(Limits)
+  case notices([Notice])
+  /// The request was carried out, but the user should know this.
+  case warning(String, ServiceMessage)
   case values([String])
   /// `seconds` says how much longer the code is current.
   case code(digits: String, seconds: Int)
@@ -172,6 +188,16 @@ package struct IsolatedEntry: Codable, Equatable {
   /// Whole milliseconds since 1970.
   package let modified: Int
   package let username: String?
+  /// The rest is only known in the encrypted vault.
+  package var mode: Mode?
+  package var minutes: Int?
+  /// The last day it works.
+  package var expires: String?
+  /// When it came into the vault, and when and how it was last used. Without `since`, all this is
+  /// damaged, and the entry asks every time.
+  package var since: Int?
+  package var used: Int?
+  package var use: String?
 
   package init(name: String, description: String, rule: String, modified: Int, username: String?) {
     self.name = name
@@ -184,14 +210,42 @@ package struct IsolatedEntry: Codable, Equatable {
   package var kind: EntryKind { EntryKind(rule: rule) }
 }
 
-/// An entry that cannot be read. Its name is known only if that part of the file survived.
+/// Uses of one open credential.
+package struct Notice: Codable, Equatable {
+  package let name: String
+  package let count: Int
+  /// Whole milliseconds since 1970.
+  package let first: Int
+  package let last: Int
+  package let use: String
+  /// As the caller gave it, so it can be false.
+  package let program: String?
+
+  init(name: String, uses: Uses) {
+    self.name = name
+    (count, first, last) = (uses.count, uses.first, uses.last)
+    (use, program) = (uses.use, uses.program)
+  }
+}
+
+/// An entry that cannot be used. Its name is known only if that part of the file survived.
 package struct DamagedEntry: Codable, Equatable {
+  package enum Reason: String, Codable {
+    case newer, unreadable, repeated
+    /// Only its settings cannot be read.
+    case settings
+    /// It could not be read, and the user put it aside. It could still be good.
+    case setAside
+  }
   package let id: String
   package let name: String?
+  /// Nil if it is damaged.
+  package let reason: Reason?
 
-  package init(id: String, name: String?) {
+  package init(id: String, name: String?, reason: Reason? = nil) {
     self.id = id
     self.name = name
+    self.reason = reason
   }
 }
 

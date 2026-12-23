@@ -194,12 +194,14 @@ extension Service {
         entry.details.rule, token: token, fields: nil, statusOnly: false, waiting, from: peer)
     }
     running[uid, default: 0] += 1
-    return work
+    // It counts as used even if the answer is unclear.
+    guard case .warning(let text, _) = noted(waiting, .done, uid: uid) else { return work }
+    return { .warning(text, await work()) }
   }
 
   private func finished(_ waiting: Pending, _ audit: String, uid: UserID) {
     running[uid] = running[uid].flatMap { $0 > 1 ? $0 - 1 : nil }
-    try? record(waiting.request, grant: waiting.grant, audit, uid: uid)
+    try? record(waiting, audit, uid: uid)
   }
 
   private func read(
@@ -306,7 +308,7 @@ extension Service {
 
   package func history(skip: Int, uid: UserID) throws -> ServiceMessage {
     guard skip >= 0 else { throw Failure("Unsupported message") }
-    let rest = try vault.history(uid: uid).dropFirst(skip)
+    let rest = try shownHistory(skip: skip, uid: uid).dropFirst(skip)
     return .history(Data(rest.prefix(Self.historyPart)), more: rest.count > Self.historyPart)
   }
 }

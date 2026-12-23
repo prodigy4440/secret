@@ -11,8 +11,10 @@ final class FailingFiles: Files, @unchecked Sendable {
   var left: Int?
   private(set) var changes = 0
   private(set) var flushed: [String] = []
-  /// Files that exist but cannot be read now.
+  /// Files that exist but cannot be read now, with or without their folder.
   var unreadable: Set<String> = []
+  /// How many reads of those still fail. Nil for all.
+  var failures: Int?
   /// Nothing can be written to a folder with this name.
   var closed: String?
   /// Everything written to a folder with this name is changed on the way.
@@ -44,7 +46,13 @@ final class FailingFiles: Files, @unchecked Sendable {
   func list(_ folder: URL) throws -> [String] { try files.list(folder) }
   func state(_ file: URL) -> FileState? { files.state(file) }
   func read(_ file: URL, limit: Int) throws -> Data {
-    if unreadable.contains(file.lastPathComponent) { throw Failure("Cannot read a service file") }
+    let folder = file.deletingLastPathComponent().lastPathComponent
+    if unreadable.contains(file.lastPathComponent)
+      || unreadable.contains(folder + "/" + file.lastPathComponent), failures != 0
+    {
+      failures = failures.map { $0 - 1 }
+      throw Failure("Cannot read a service file")
+    }
     return try files.read(file, limit: limit)
   }
   func write(

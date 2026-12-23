@@ -143,6 +143,7 @@ package struct Vault: Sendable {
       } else {
         // If this fails, access stays off until it succeeds.
         try? noticeOldVersion(vault, uid)
+        if !plain.isPrepared(uid: uid) { try? vault.takeBack() }
         try? vault.clean()
         forgetOldAfterAWhile(uid)
       }
@@ -185,7 +186,12 @@ package struct Vault: Sendable {
     // An update counts these files before and after.
     guard !isUpdating(), let vault = try? open(uid), let moved = try? vault.settings().moved,
       StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds,
-      (try? checkOldFiles(vault, uid)) != nil
+      (try? checkOldFiles(vault, uid)) != nil,
+      let replaced = try? plain.files.list(plain.user(uid)).filter({ $0.hasPrefix(Self.asideName) }),
+      // Those can have a credential that nobody could read so far. Only the user decides about it.
+      !replaced.contains(where: {
+        SealedVault(folder: folder($0, uid), files: plain.files, uid: uid).hasSetAside()
+      })
     else { return }
     try? forgetOld(uid: uid)
   }
@@ -220,22 +226,67 @@ package struct Vault: Sendable {
     guard let vault = try open(uid) else { return try plain.entry(name, uid: uid) }
     let found = try vault.credential(name)
     return Entry(
-      id: found.id, details: found.details, stored: found.stored, fingerprint: found.fingerprint)
+      id: found.id, details: found.details, stored: found.stored, fingerprint: found.fingerprint,
+      limits: found.limits, isComplete: found.note != nil)
   }
 
   /// Identifies the exact file, readable or not, so an approval applies only to that file. `id` is a
   /// hash of the name, or what `all` reports for a damaged entry.
-  func fingerprint(id: String, uid: UserID) throws -> (hash: Data, damaged: Bool) {
+  func fingerprint(id: String, uid: UserID, settingAside: Bool = false) throws
+    -> (hash: Data, damaged: Bool)
+  {
     guard let vault = try open(uid) else { return try plain.fingerprint(id: id, uid: uid) }
-    return try vault.fingerprint(of: vault.resolve(id))
+    return try vault.fingerprint(of: vault.resolve(id), settingAside: settingAside)
+  }
+
+  func problem(id: String, uid: UserID) throws -> DamagedEntry? {
+    try all(uid: uid).damaged.first { $0.id == id }
+  }
+
+  func setAside(_ entry: DamagedEntry, uid: UserID) throws {
+    guard let vault = try open(uid) else { throw Failure("Unknown entry") }
+    if entry.reason == .settings {
+      try vault.setSettingsAside(entry.id)
+    } else {
+      try vault.setAside(entry.id)
+    }
   }
 
   func all(uid: UserID) throws -> (entries: [StoredEntry.Details], damaged: [DamagedEntry]) {
     guard let vault = try open(uid) else { return try plain.all(uid: uid) }
     let all = try vault.all()
     let damaged =
-      try all.problems.map { DamagedEntry(id: $0.id, name: $0.name) } + vault.oldDamagedEntries()
+      try all.problems.map { problem -> DamagedEntry in
+        let reason: DamagedEntry.Reason?
+        switch problem.reason {
+        case .damaged: reason = nil
+        case .newer: reason = .newer
+        case .unreadable: reason = .unreadable
+        case .settings: reason = .settings
+        case .repeated: reason = .repeated
+        }
+        return DamagedEntry(id: problem.id, name: problem.name, reason: reason)
+      } + vault.oldDamagedEntries()
     return (all.items.map(\.details), damaged)
+  }
+
+  /// What a list shows of each entry, by name.
+  func listed(uid: UserID) throws -> (entries: [IsolatedEntry], damaged: [DamagedEntry]) {
+    let all = try all(uid: uid)
+    let items = try open(uid)?.all().items ?? []
+    let found = Dictionary(items.map { ($0.details.name, $0) }) { first, _ in first }
+    let entries = all.entries.map { details in
+      var entry = IsolatedEntry(
+        name: details.name, description: details.description, rule: details.rule,
+        modified: details.modified, username: details.username)
+      if let item = found[details.name] {
+        (entry.mode, entry.minutes) = (item.limits.mode, item.limits.minutes)
+        (entry.expires, entry.since) = (item.note?.expires, item.note?.since)
+        (entry.used, entry.use) = (item.note?.used, item.note?.use)
+      }
+      return entry
+    }
+    return (entries, all.damaged)
   }
 
   /// How many entries the user has, including damaged ones. Works while the vault is locked.
@@ -251,7 +302,8 @@ package struct Vault: Sendable {
   /// Without `replacing`, an existing entry is never touched. `old` is the name of the entry that this
   /// one renames, or without `replacing` copies.
   package func write(
-    _ entry: StoredEntry, name: String, uid: UserID, replacing: Bool, old: String? = nil
+    _ entry: StoredEntry, name: String, uid: UserID, replacing: Bool, old: String? = nil,
+    limits: Limits? = nil
   ) throws {
     guard let vault = try open(uid) else {
       return try plain.write(entry, name: name, uid: uid, replacing: replacing)
@@ -261,9 +313,12 @@ package struct Vault: Sendable {
     if replacing {
       let id = try vault.credential(old ?? name).id
       try dropOld(old ?? name, uid)
-      try vault.replace(id, with: entry)
+      try vault.replace(id, with: entry, limits: limits)
     } else {
-      try vault.add(entry, like: old.map { try vault.credential($0).note } ?? nil)
+      let note = try old.map { try vault.credential($0).note } ?? nil
+      // A copy of a credential whose settings are lost must not be looser than it was.
+      let limits = limits ?? (old != nil && note == nil ? .strictest : nil)
+      try vault.add(entry, like: note, limits: limits)
     }
   }
 
@@ -282,6 +337,92 @@ package struct Vault: Sendable {
     guard let vault = try open(uid) else { return false }
     return try vault.name(of: vault.resolve(id)) == name
   }
+
+  // MARK: Limits, dates and uses
+
+  private func modern(_ uid: UserID) throws -> SealedVault {
+    guard let vault = try open(uid) else {
+      throw Failure("This needs the encrypted vault, which this service does not use yet")
+    }
+    return vault
+  }
+
+  /// Changes only the note, which needs no key of the entry. Without a note it fails, because only an
+  /// approved change may decide what a new one says.
+  private func changeNote(_ name: String, uid: UserID, _ change: (inout Note) -> Void) throws {
+    let id = try useNote(name, uid: uid) { _ in }
+    guard var note = try modern(uid).credential(name).note else { throw Failure("Unknown entry") }
+    change(&note)
+    try modern(uid).save(note, id: id)
+  }
+
+  @discardableResult
+  private func useNote(_ name: String, uid: UserID, _ use: (Note) -> Void) throws -> String {
+    let vault = try modern(uid)
+    let found = try vault.credential(name)
+    guard let note = found.note else {
+      throw Failure(
+        "The settings of \(name) are damaged. Choose how it is opened, with secret edit \(name) --mode ask")
+    }
+    use(note)
+    return found.id
+  }
+
+  func tighten(_ name: String, to limits: Limits, uid: UserID) throws {
+    try changeNote(name, uid: uid) { $0.limits = limits }
+  }
+
+  /// Empty if there is none. Fails if the settings are damaged.
+  func expiry(_ name: String, uid: UserID) throws -> String {
+    var expires = ""
+    try useNote(name, uid: uid) { expires = $0.expires ?? "" }
+    return expires
+  }
+
+  func expire(_ name: String, date: String, uid: UserID) throws {
+    try changeNote(name, uid: uid) { $0.expires = date.isEmpty ? nil : date }
+  }
+
+  /// `isNotice` is for uses that nobody approved.
+  func used(_ name: String, use: String, program: String?, isNotice: Bool, uid: UserID) throws {
+    // An approval told the user about damaged settings, and must not replace them.
+    guard let vault = try open(uid), try vault.credential(name).note != nil else { return }
+    let now = StoredEntry.Details.now()
+    try changeNote(name, uid: uid) {
+      ($0.used, $0.use) = (now, use)
+      guard isNotice else { return }
+      var uses = $0.uses ?? Uses(count: 0, first: now, last: now, use: use)
+      (uses.count, uses.last, uses.use, uses.program) = (uses.count + 1, now, use, program)
+      $0.uses = uses
+    }
+  }
+
+  func notices(uid: UserID) throws -> [Notice] {
+    try open(uid)?.all().items.compactMap { item in
+      item.note?.uses.map { Notice(name: item.details.name, uses: $0) }
+    } ?? []
+  }
+
+  /// Only these, because others may have come since the user saw them.
+  func clear(_ notices: [Notice], uid: UserID) throws {
+    let now = try self.notices(uid: uid)
+    for notice in notices where now.contains(notice) {
+      try changeNote(notice.name, uid: uid) { $0.uses = nil }
+    }
+  }
+
+  func defaultLimits(uid: UserID) throws -> Limits {
+    try open(uid)?.settings().limits ?? .strictest
+  }
+
+  func setDefault(_ limits: Limits, uid: UserID) throws {
+    let vault = try modern(uid)
+    var settings = try vault.settings()
+    (settings.mode, settings.minutes) = (limits.mode, limits.minutes)
+    try vault.save(settings)
+  }
+
+  func checkModern(uid: UserID) throws { _ = try modern(uid) }
 
   // MARK: Keys and history
 

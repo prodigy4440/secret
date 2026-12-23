@@ -110,9 +110,10 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 |---|---|
 | `name` | A copy of the name, for when the credential is damaged |
 | `mode`, `minutes`, `programs` | As above |
-| `expires` | The last day the credential works, such as `2027-03-01` |
+| `expires` | The last day the credential works, such as `2027-03-01`. The user is reminded, but nothing is refused |
 | `since` | When it came into the vault |
 | `used`, `use` | When and how it was last used |
+| `uses` | Only if it was used without an approval since the user last cleared the notices. An object: `count`, the times `first` and `last`, and `use` and `program` of the last one. `program` is missing if there was none. It is what the caller said, so it can be false |
 
 **The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
 smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
@@ -136,6 +137,11 @@ deleted or gets another name.
 1,000 are kept.
 
 ## History
+
+A use without an approval, or a change that needs none, is one entry each, up to 1,000 lines a day. After
+that, equal ones are counted, and one entry such as `times/57 run open app/dev/key success` stands for all
+of them. Otherwise a program could push out the older history. These entries are written once an hour, so
+if the service stops, up to an hour of them can be missing. `uses` in the notes is always up to date.
 
 A part is a readable line of type `history`, then one line for each entry. Each of these is a box in
 Base64, with the part's own readable line as the authenticated data. Empty lines mean nothing.
@@ -182,8 +188,10 @@ copy, or removed all of it.
 | `entries/.tmp-downgrade` | v0.7.0 deletes it when it starts, so its absence beside `vault` shows that it did |
 
 `vault/damaged/` has the damaged files of v0.7.0, unchanged: `entry-ID`, `grant-ID` and `history.log`. A
-record that cannot be read, when all agent access is removed, also moves there as `entry-ID`, because it
-could be a credential.
+record that cannot be read, when all agent access is removed or the user sets it aside, also moves there
+as `entry-ID`, because it could be a credential. Its ID has 32 digits, and its note stays. When it can be
+read again, it returns to `records/` with the mode `ask`, unless its name is taken. An agent's access is
+deleted instead. A note that was set aside is `note-ID`.
 
 ## Rules for readers
 

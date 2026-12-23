@@ -1,0 +1,125 @@
+import Foundation
+import VaultCore
+
+/// How isolated credentials are opened, and what is remembered about each one.
+extension Places {
+  private static let sessionMinutes = 15
+
+  /// `edit NAME --mode …` and `edit NAME --expires …`.
+  func edit(_ name: String, _ options: [String]) throws {
+    guard try isIsolated(name) else {
+      throw Failure("\(name) is in the login Keychain. Only isolated credentials have modes and dates")
+    }
+    if options.first == "--expires", options.count == 2 {
+      try change(.expire(name: name, date: options[1] == "none" ? "" : options[1]))
+      return print(options[1] == "none" ? "\(name) has no expiry date" : "\(name) expires on \(options[1])")
+    }
+    guard options.first == "--mode" else { throw Failure(usage) }
+    let limits = try Self.limits(Array(options.dropFirst()))
+    if limits.mode == .open, try entry(name)?.mode != .open {
+      try confirmOpen("get \(name)")
+    }
+    try change(.limit(name: name, to: limits))
+    print("\(name): \(limits.text)")
+  }
+
+  /// `vault default [MODE]`, for credentials that are added later.
+  func vaultCommand(_ args: [String]) throws {
+    guard args.first == "default" else { throw Failure(usage) }
+    guard case .limits(let old) = try request(.defaultLimits) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    guard args.count > 1 else { return print(old.text) }
+    let limits = try Self.limits(Array(args.dropFirst()))
+    if limits.mode == .open, old.mode != .open { try confirmOpen("get every credential you add from now on") }
+    try change(.setDefault(limits))
+    print("New credentials: \(limits.text)")
+  }
+
+  private static func limits(_ args: [String]) throws -> Limits {
+    guard let mode = args.first.flatMap(Mode.init) else { throw Failure(usage) }
+    var minutes = mode == .session ? sessionMinutes : nil
+    if args.count > 1 {
+      guard mode == .session, args.count == 3, args[1] == "--minutes", let number = Int(args[2]),
+        Limits.minutes.contains(number)
+      else { throw Failure("Use --mode session --minutes N, with 5 to 480 minutes") }
+      minutes = number
+    }
+    return Limits(mode: mode, minutes: minutes)
+  }
+
+  private func confirmOpen(_ action: String) throws {
+    print("Any program that runs as you will be able to \(action), without asking you.")
+    print("Type open to continue: ", terminator: "")
+    fflush(stdout)
+    guard readLine() == "open" else { throw Denied("Cancelled") }
+  }
+
+  // MARK: Showing
+
+  func showDetails(_ entry: IsolatedEntry) {
+    guard let mode = entry.mode else { return }
+    guard let since = entry.since else {
+      print("Mode ask, because its settings are damaged. Run secret edit \(entry.name) --mode ask")
+      return
+    }
+    print("Mode", Limits(mode: mode, minutes: entry.minutes).text)
+    if let expires = entry.expires {
+      print("Expires", expires + (expires < Self.day(Date()) ? " (this date has passed)" : ""))
+    }
+    if let used = entry.used {
+      print("Last used", Date(timeIntervalSince1970: Double(used) / 1000), "by", entry.use ?? "")
+    } else {
+      print("No use recorded since", Self.day(Date(timeIntervalSince1970: Double(since) / 1000)))
+    }
+  }
+
+  private static func day(_ date: Date) -> String {
+    let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+    return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
+  }
+
+  /// A new value often has a new date.
+  func remindOfDate(_ name: String) throws {
+    guard let date = try entry(name)?.expires else { return }
+    print("Its expiry date is still \(date). To change it, run secret edit \(name) --expires DATE")
+  }
+
+  // MARK: Notices
+
+  private func allNotices() throws -> [Notice] {
+    guard case .notices(let all) = try request(.notices) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    return all
+  }
+
+  func notices(_ args: [String]) throws {
+    if args == ["--clear"] {
+      try change(.clearNotices)
+      return print("Cleared")
+    }
+    guard args.isEmpty else { throw Failure(usage) }
+    let all = try allNotices()
+    if all.isEmpty { return print("No notices") }
+    for notice in all {
+      let date = Date(timeIntervalSince1970: Double(notice.last) / 1000)
+      // The name of the program is what the caller said.
+      let program = notice.program.map { " for a program that was called \"\($0)\"" } ?? ""
+      print(
+        "\(notice.name): \(Self.uses(notice.count)) without approval, last \(date) by \(notice.use)\(program)"
+      )
+    }
+    print("To clear them, run secret notices --clear")
+  }
+
+  private static func uses(_ count: Int) -> String { "\(count) use\(count == 1 ? "" : "s")" }
+
+  /// After any command that spoke to the service. Showing this clears nothing, because another program
+  /// could start `secret` only to use it up.
+  func mentionNotices() {
+    guard hasAsked, isatty(STDERR_FILENO) == 1, let all = try? allNotices(), !all.isEmpty else { return }
+    let count = all.reduce(0) { $0 + $1.count }
+    note("\(Self.uses(count)) of open credentials. See secret notices")
+  }
+}
