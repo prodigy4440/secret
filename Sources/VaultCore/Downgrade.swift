@@ -274,7 +274,7 @@ extension Vault {
   /// Names of older copies that are not also in the vault. Every change here removes the older copy, so
   /// v0.7.0 has changed or added them, or the vault's own is damaged. What cannot be compared now is not
   /// named.
-  private func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
+  func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
     guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
     let all = try vault.all()
     let unreadable = all.problems.filter(\.isTemporary).map(\.name)

@@ -727,7 +727,7 @@ final class Places {
       // Must work at once, whatever else is going on.
       try change(.lock)
       print("Every session and every approval of an agent for the vault has ended")
-      if (try? AccessFile().rules())?.contains(where: { ($0.minutes ?? 0) > 0 }) == true {
+      if (try? AccessFile().rules())?.contains(where: { $0.minutes > 0 }) == true {
         print(
           "An agent that you approved for a credential in the login Keychain can go on until its minutes are "
             + "over. To stop it now, revoke its access")

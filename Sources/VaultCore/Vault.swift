@@ -316,27 +316,53 @@ package struct Vault: Sendable {
     // An update counts these files before and after.
     guard !isUpdating(), let vault = try? open(uid), let moved = try? vault.settings().moved,
       StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds,
-      (try? checkOldFiles(vault, uid)) != nil,
-      let replaced = try? plain.files.list(plain.user(uid)).filter({ $0.hasPrefix(Self.asideName) }),
-      // Those can have a credential that nobody could read so far. Only the user decides about it.
-      !replaced.contains(where: {
-        SealedVault(folder: folder($0, uid), files: plain.files, uid: uid).hasSetAside()
-      })
+      (try? checkOldFiles(vault, uid)) != nil
     else { return }
-    try? forgetOld(uid: uid)
+    // Their names are readable. An older vault stays if it could have the only copy of a credential,
+    // because only the user decides about that.
+    let isKnown = areOldVaultsKnown(uid) && (try? namesLeftBehind(uid: uid)) == []
+    try? forgetOld(uid: uid, withVaults: isKnown)
+  }
+
+  private func oldVaults(_ uid: UserID) throws -> [String] {
+    try plain.files.list(plain.user(uid)).filter { $0.hasPrefix(Self.asideName) }
+  }
+
+  func hasOldFiles(uid: UserID) throws -> Bool {
+    try plain.files.list(plain.user(uid)).contains { ![Self.sealedName, Self.arrivingName].contains($0) }
+  }
+
+  /// Whether `namesLeftBehind` can name everything that only an older vault has. Those with a number are
+  /// never opened.
+  func areOldVaultsKnown(_ uid: UserID) -> Bool {
+    guard let names = try? oldVaults(uid) else { return false }
+    if names.isEmpty { return true }
+    guard names == [Self.asideName], let old = aside(uid), old.isUnlocked, !old.hasSetAside(),
+      let all = try? old.all()
+    else { return false }
+    return all.problems.isEmpty
+  }
+
+  /// Whether the user can be told everything that would be lost.
+  func areOldFilesKnown(uid: UserID) throws -> Bool {
+    guard let vault = try open(uid) else { return true }
+    guard areOldVaultsKnown(uid) else { return false }
+    // Otherwise it fails for one that is damaged or cannot be read, which has no name here.
+    return try !onlyInOldFiles(vault, uid).isEmpty || (try? checkOldFiles(vault, uid)) != nil
   }
 
   /// Deletes the files that v0.7.0 left. They must not outlive their usefulness, because the names in
   /// them are readable.
-  func forgetOld(uid: UserID) throws {
+  func forgetOld(uid: UserID, withVaults: Bool = true) throws {
     guard let vault = try open(uid), !isArriving(vault), !plain.isPrepared(uid: uid) else {
       throw Failure("Nothing to delete")
     }
     // These files also show that v0.7.0 was started.
     try checkNoticed(vault, uid)
     try plain.removeAll(uid: uid)
+    guard withVaults else { return }
     known.lock.withLock { known.aside[uid] = nil }
-    for name in try plain.files.list(plain.user(uid)) where name.hasPrefix(Self.asideName) {
+    for name in try oldVaults(uid) {
       try plain.files.removeAll(folder(name, uid))
     }
   }

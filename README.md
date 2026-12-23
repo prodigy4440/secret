@@ -119,7 +119,7 @@ The service accepts only the exact version you approved. Extract the new release
 
 If the new version does not start or cannot read your credentials, the old one is put back. Then restart open agent sessions.
 
-**From v0.7.0**, the update puts your isolated credentials into the encrypted vault. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. Afterwards, run `secret vault import` for what is still in the login Keychain. The older files, with readable names, stay for at least 14 days in case you go back. `secret vault forget-old` deletes them now. If only they still have a version of a credential, it names that one and needs your approval.
+**From v0.7.0**, the update puts your isolated credentials into the encrypted vault. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. Afterwards, run `secret vault import` for what is still in the login Keychain. The older files, with readable names, stay for at least 14 days in case you go back. `secret vault forget-old` deletes them now. It needs your approval, and names credentials that only they still have.
 
 ### Go back to v0.7.0
 
@@ -130,7 +130,7 @@ secret service downgrade      # Shows what changes, then prepares your credentia
 
 New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. To stay after all, run `secret service downgrade --cancel` before the second step. v0.7.0 refuses to start on the vault without this preparation.
 
-After you return to v0.8.0, the vault from before is kept for a while too, still encrypted. If you went back more than once, a credential that you delete can remain in the oldest of these. Run `secret vault forget-old` to remove every copy.
+After you return to v0.8.0, the vault from before is kept too, still encrypted. It stays if it could have the only copy of a credential, for example one that you deleted with v0.7.0. If you went back more than once, a credential that you delete can also remain in the oldest of these. Run `secret vault forget-old` to remove every copy.
 
 Versions before v0.7.0 do not know logins and codes. Do not go back that far while you have any.
 

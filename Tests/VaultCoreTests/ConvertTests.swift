@@ -695,7 +695,7 @@ final class ConvertTests: XCTestCase {
     let records = try ["a", "b", "c", "d", "e"].reduce(into: [String: String]()) {
       $0[$1] = try record(of: $1, vault).lastPathComponent
     }
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try confirm(.downgrade), .done)
     try startOld().delete(id: Vault.id("c"), uid: alice.uid)
     try start(files: files)
@@ -835,6 +835,52 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try approve(.forgetOld), .done)
     XCTAssertEqual(try Disk.list(file("")), ["vault"])
     XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
+  }
+
+  func testOlderVaultsAreNeverDeletedUnasked() throws {
+    for name in ["a", "b"] { try put(name, "one") }
+    try start()
+    _ = try names()
+    func roundTrip(deleting name: String?) throws -> Vault {
+      XCTAssertEqual(try confirm(.downgrade), .done)
+      let v7 = try startOld()
+      if let name { try v7.delete(id: Vault.id(name), uid: alice.uid) }
+      try v7.record("show", ["a"], "success", uid: alice.uid)
+      let vault = try start()
+      XCTAssertEqual(try names(), ["a"])
+      return vault
+    }
+    func text() throws -> String {
+      guard case .challenge(let asked) = try send(.request(.forgetOld)) else { return "Not asked" }
+      _ = try send(.cancel)
+      return asked.text
+    }
+    try age(roundTrip(deleting: "b"))
+    try start()
+    _ = try names()
+    // The files with readable names go, but not the only copy of a credential.
+    XCTAssertFalse(Disk.exists(plainFile("a")))
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+    XCTAssertEqual(try text(), "delete the older files for good, also what is only there: b")
+    // Nobody can look into the one before that.
+    try age(roundTrip(deleting: nil))
+    try start()
+    _ = try names()
+    XCTAssertTrue(Disk.exists(file("vault.old.2")))
+    XCTAssertEqual(try text(), "delete the older files for good. Some of them could not be compared")
+    XCTAssertEqual(try approve(.forgetOld), .done)
+    XCTAssertEqual(try Disk.list(file("")), ["vault"])
+    XCTAssertEqual(try send(.request(.forgetOld)), .done, "nothing is left to ask about")
+    // One that does not open any more.
+    _ = try roundTrip(deleting: nil)
+    for name in ["key", "key.copy"] { try? Disk.remove(file("vault.old/" + name)) }
+    let vault = try start()
+    _ = try names()
+    try age(vault)
+    try start()
+    _ = try names()
+    XCTAssertTrue(Disk.exists(file("vault.old")))
+    XCTAssertEqual(try text(), "delete the older files for good. Some of them could not be compared")
   }
 
   func testWhatTheOldVersionCannotUseIsNamed() throws {
@@ -1430,7 +1476,7 @@ final class ConvertTests: XCTestCase {
     assertFailed(try send(.request(.forgetOld)), "Agent access is off")
     XCTAssertTrue(Disk.exists(plainFile("a")))
     files.unreadable = []
-    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try approve(.forgetOld), .done)
     try assertNoted(vault)
   }
 
