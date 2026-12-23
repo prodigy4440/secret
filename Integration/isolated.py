@@ -418,6 +418,15 @@ def version(path):
     return json.loads((work / path).read_bytes().split(b"\n")[0])["version"]
 
 
+PLAIN = not SEALED
+ASK = "" if PLAIN else ", ask"
+
+
+def saved_as(older):
+    """The version of a backup. Releases still use the ones of v0.7.0."""
+    return older if PLAIN else 4
+
+
 def both_filled():
     reset()
     (work / "all.backup").unlink(missing_ok=True)
@@ -431,8 +440,9 @@ def backups_cover_both_places():
     both_filled()
     out = run("backup", "all.backup", steps=twice)
     assert f"Service prompt: Export all 3 credentials (2 isolated) to {work}/all.backup" in out, out
+    assert ("of the vault should differ" in out) != PLAIN, out
     assert out.count("rompt: ") == 1 and "Backed up 3 credentials (2 isolated)" in out, out
-    assert "value-" not in out and version("all.backup") == 2
+    assert "value-" not in out and version("all.backup") == saved_as(2)
     raw = (work / "all.backup").read_bytes()
     assert not any(text in raw for text in (b"value-", b"app/iso", b"iso note"))
     assert "exists  app/iso" in run("restore", "all.backup", steps=first)
@@ -440,17 +450,27 @@ def backups_cover_both_places():
     # Another Mac: the old Secure Enclave keys are gone.
     reset()
     out = run("restore", "all.backup", steps=first)
-    for line in ("new     app/iso (isolated)", "new     app/tok (isolated, broker only)", "new     app/log\n"):
+    for line in (f"new     app/iso (isolated{ASK})", f"new     app/tok (isolated, broker only{ASK})",
+                 "new     app/log\n" if PLAIN else "new     app/log (isolated, ask)\n"):
         assert line in out, out
     assert isolated() == [] and login() == {}
     out = run("restore", "all.backup", "--apply", steps=first)
     assert "Restored 3 of 3" in out and "value-" not in out, out
-    assert isolated() == ["app/iso", "app/tok"] and login() == {"app/log": ("value-log", "", "")}
+    # With the encrypted vault, everything goes there.
+    if PLAIN:
+        assert isolated() == ["app/iso", "app/tok"] and login() == {"app/log": ("value-log", "", "")}
+    else:
+        assert isolated() == ["app/iso", "app/log", "app/tok"] and login() == {}
+        assert value("app/log") == "value-log"
     assert value("app/iso") == "value-iso"
     assert "iso note" in run("info", "app/iso") and URL in run("info", "app/tok")
     assert "Nothing to restore" in run("restore", "all.backup", "--apply", steps=first)
     history = run("history")
-    for line in (" restore app/iso success", " restore app/log success"):
+    # Names in the encrypted vault are written only there.
+    done = "restore" if PLAIN else "add"
+    log = work / "audit" / "audit.log"
+    assert PLAIN or " restore app/" not in log.read_text()
+    for line in (f" {done} app/iso success", f" {done} app/log success"):
         assert line in history, line
     # The broker-only value survived too.
     run("move", "app/tok", "--to", "login")
@@ -462,7 +482,7 @@ def restoring_without_the_service():
     run("backup", "all.backup", steps=twice)
     put()
     out = run("restore", "all.backup", "--apply", steps=first, service=None)
-    assert "skipped app/iso (isolated)" in out and "secret service install" in out, out
+    assert f"skipped app/iso (isolated{ASK})" in out and "secret service install" in out, out
     assert "Restored 1 of 1" in out and set(login()) == {"app/log"}
     out = run("restore", "all.backup", "--apply", steps=first, service=None)
     assert "Nothing to restore" in out and "secret service install" in out, out
@@ -494,7 +514,7 @@ def partial_backups_are_refused():
     # Only when the user asks for it.
     out = run("backup", "all.backup", "--login", steps=twice)
     assert "2 isolated credentials are not included" in out and "Prompt: Export all 1 credentials to" in out, out
-    assert version("all.backup") == 1
+    assert version("all.backup") == saved_as(1)
     (work / "all.backup").unlink()
     out = run("backup", "all.backup", "--login", steps=twice, service="broken")
     assert "Isolated credentials are not included" in out, out
@@ -513,8 +533,13 @@ def restoring_beside_problems():
     both_filled()
     run("backup", "all.backup", steps=twice)
     reset()
-    out = run("restore", "all.backup", "--apply", steps=first, ok=False, FIXTURE_FAIL_CREATE="app/log")
-    assert "Restored 1 of 3" in out and isolated() == ["app/iso"], out
+    out = run("restore", "all.backup", "--apply", steps=first, ok=not PLAIN, FIXTURE_FAIL_CREATE="app/log")
+    if not PLAIN:
+        assert "Restored 3 of 3" in out, out
+        run("delete", "app/log", "--yes")
+        run("delete", "app/tok", "--yes")
+    else:
+        assert "Restored 1 of 3" in out and isolated() == ["app/iso"], out
     assert "Restored 2 of 2" in run("restore", "all.backup", "--apply", steps=first)
     bad = damage("app/iso")
     out = run("restore", "all.backup", "--apply", steps=first)
@@ -545,7 +570,7 @@ def backup_without_service():
     out = run("backup", "down.backup", steps=twice)
     # The service has no entries, but can still take the approval.
     assert ("Service prompt: Export" if SEALED else "\nPrompt: Export") + " all 1 credentials to" in out, out
-    assert version("down.backup") == 1
+    assert version("down.backup") == saved_as(1)
     assert "exists  x" in run("restore", "down.backup", steps=first, service="broken")
     out = run("restore", "down.backup", "--apply", steps=first, ok=False, service="broken")
     assert "Simulated service problem" in out
@@ -913,7 +938,7 @@ def backing_up_logins():
     out = run("backup", str(file), steps=twice)
     assert "Export all 5 credentials (4 isolated, including 2 authenticator setup keys) to" in out, out
     assert "It includes 2 authenticator setup keys" in out and SEED[:8] not in out and "pass-" not in out
-    assert version(file.name) == 3
+    assert version(file.name) == saved_as(3)
     raw = file.read_bytes()
     assert not any(text in raw for text in (b"pass-w", b"GEZDGNBV", b"me@example"))
     # A change while the user is looking at the prompt.
@@ -925,13 +950,14 @@ def backing_up_logins():
               steps=twice + [("Service prompt: Export", rename_user)])
     assert "changed while the approval was open" in out and not (work / "during.backup").exists(), out
     assert "4 isolated credentials are not included" in run("backup", str(work / "k.backup"), "--keychain", steps=twice)
-    assert version("k.backup") == 1
+    assert version("k.backup") == saved_as(1)
     # Another Mac. Half of one login is there already, as after an interruption.
     reset()
     run("otp", "add", "site/otp", steps=[(KEY, "JBSWY3DPEHPK3PXP\n")])
     out = run("restore", str(file), steps=first)
-    for line in ("new     alone (isolated, code)\n", "exists  site/otp\n", "new     l\n",
-                 "new     site/password (isolated, with a username)\n"):
+    for line in (f"new     alone (isolated, code{ASK})\n", "exists  site/otp\n",
+                 "new     l\n" if PLAIN else "new     l (isolated, ask)\n",
+                 f"new     site/password (isolated, with a username{ASK})\n"):
         assert line in out, out
     assert "GEZDGNBV" not in out and "pass-" not in out and "me@example.com" not in out
     out = run("restore", str(file), "--apply", steps=first)
@@ -952,7 +978,7 @@ def backing_up_logins():
         reset()
         for apply in ([], ["--apply"]):
             out = run("restore", str(file), "--keychain", *apply, steps=first, service=service)
-            assert "skipped site/otp (isolated, code)" in out and "skipped alone (isolated, code)" in out, out
+            assert f"skipped site/otp (isolated, code{ASK})" in out and f"skipped alone (isolated, code{ASK})" in out, out
             assert "new     site/password (Touch ID, without its username)" in out, out
             assert "2 authenticator codes need the service" in out and "add --keychain" not in out, out
             assert ("secret service install" in out) == (service is None) and "without --keychain" in out, out
@@ -960,7 +986,7 @@ def backing_up_logins():
         assert "GEZDGNBV" not in store.read_text() and "me@example.com" not in store.read_text()
     reset()
     out = run("restore", str(file), "--apply", steps=first, service=None)
-    assert "skipped site/password (isolated, with a username)" in out and set(login()) == {"l"}, out
+    assert f"skipped site/password (isolated, with a username{ASK})" in out and set(login()) == {"l"}, out
     assert "secret service install" in out and "Codes and usernames" in out, out
     # Passwords restored without their usernames can get them back.
     run("restore", str(file), "--apply", "--keychain", steps=first)
@@ -985,6 +1011,177 @@ def backing_up_logins():
     assert "Problem with stray" in out and "secret delete" in out and SEED not in out, out
     run("delete", "stray", "--yes")
     assert login() == {}
+
+
+def backups_keep_modes():
+    if PLAIN:
+        return
+    reset()
+    file = work / "modes.backup"
+    put(l=("value-l", "", ""), app__prod__l=("value-p", "", ""), t=("value-t", "", "touch"))
+    for name in ("a", "b", "c", "d"):
+        run("set", name, steps=[(HIDDEN, f"value-{name}\n")])
+    run("edit", "b", "--mode", "session", "--minutes", "60")
+    run("edit", "b", "--expires", "2020-03-01")
+    for name in ("c", "d"):
+        run("edit", name, "--mode", "open", steps=[("Type open", "open\n")])
+    run("backup", str(file), steps=twice)
+    assert not any(word in file.read_bytes() for word in (b"value-", b"session", b"2020-03"))
+
+    def modes():
+        found = {}
+        for name in isolated_names():
+            found[name] = [line for line in run("info", name).splitlines() if line.startswith("Mode ")][0][5:]
+        return found
+    typed = [("Type open", "open\n")]
+    hour, opened = "session, 60 minutes", "open, without any approval"
+    # The preview shows each mode, and nothing is saved.
+    reset()
+    out = run("restore", str(file), steps=first)
+    for line in ("a (isolated, ask)", f"b (isolated, {hour}, expires 2020-03-01)", f"c (isolated, {opened})",
+                 "l (isolated, ask)", "app/prod/l (isolated, ask)", "t (isolated, ask)"):
+        assert f"new     {line}\n" in out, out
+    assert "Type open" not in out and modes() == {}
+    # Any other word stops it before the first change.
+    out = run("restore", str(file), "--apply", steps=first + [("Type open", "yes\n")], ok=False)
+    assert "able to get c, d, without asking" in out and modes() == {}, out
+    out = run("restore", str(file), "--apply", steps=first + typed)
+    assert "Prompt: Restore 7 credentials, 2 of them open without any approval, from " in out, out
+    for name, new in (("b", hour), ("c", opened), ("d", opened)):
+        assert f"Service prompt: change {name} from ask to {new}" in out, out
+    strict = {"a": "ask", "app/prod/l": "ask", "l": "ask", "t": "ask"}
+    assert modes() == {**strict, "b": hour, "c": opened, "d": opened}, modes()
+    assert "2020-03-01" in run("info", "b") and value("b") == "value-b" and login() == {}
+    # Without the service's approvals, they stay stricter, and only the first one asks.
+    reset()
+    out = run("restore", str(file), "--apply", steps=first + typed, FIXTURE_SERVICE_DENY="1")
+    assert "Restored 7 of 7" in out and (
+        f"Not applied: b was {hour}. It is now ask. "
+        "To change it, run secret edit b --mode session --minutes 60\n") in out, out
+    for name in ("c", "d"):
+        assert f"{name} was {opened}. It is now ask. To change it, run secret edit {name} --mode open" in out, out
+    assert out.count("Service prompt: ") == 1 and modes() == {**strict, "b": "ask", "c": "ask", "d": "ask"}, out
+    assert "2020-03-01" in run("info", "b")
+    # What had no protection gets the user's default. The rest does not.
+    reset()
+    run("vault", "default", "session", "--minutes", "60")
+    out = run("restore", str(file), "--apply", steps=first + typed)
+    assert f"new     l (isolated, {hour})\n" in out and "change b " not in out, out
+    assert modes() == {**strict, "l": hour, "b": hour, "c": opened, "d": opened}, modes()
+    # Also when the default is open.
+    reset()
+    run("vault", "default", "open", steps=typed)
+    out = run("restore", str(file), "--apply", steps=first + typed)
+    assert "able to get c, d, l, without asking" in out and "Service prompt" not in out, out
+    assert modes() == {**strict, "l": opened, "b": hour, "c": opened, "d": opened}, modes()
+    # The login Keychain cannot keep any of this, and the user is told.
+    reset()
+    out = run("restore", str(file), "--apply", "--keychain", steps=first)
+    assert f"Left out: b ({hour}, expires 2020-03-01), c ({opened}), d ({opened})" in out, out
+    assert set(login()) == {"a", "app/prod/l", "b", "c", "d", "l", "t"} and login()["c"][2] == "touch"
+    # Some do not fit in the vault.
+    reset()
+    file.unlink()
+    long = "n" * 81
+    put(**{long: ("v", "", ""), "text": ("v", "two\nlines", ""), "fits": ("v", "", "")})
+    run("backup", str(file), steps=twice)
+    put()
+    out = run("restore", str(file), "--apply", steps=first)
+    assert f"skipped {long}. Its name is longer" in out and "skipped text. Its description" in out, out
+    assert "Restored 1 of 1" in out and login() == {}, out
+    left = '2 credentials left out. See the reason after "skipped" above'
+    assert out.rstrip().endswith(left), out
+    for apply in ([], ["--apply"]):
+        assert run("restore", str(file), *apply, steps=first).rstrip().endswith(left)
+    # Damaged settings are not lost without a word.
+    file.unlink()
+    for note in vault.glob("users/*/vault/notes/*"):
+        note.write_text("junk")
+    assert "The settings of fits are damaged" in run("backup", str(file), steps=twice)
+    # A file from a release has no modes.
+    old = work / "release.backup"
+    reset()
+    put(l=("value-l", "", ""))
+    run("set", "a", steps=[(HIDDEN, "value-a\n")])
+    shutil.rmtree(vault)
+    run("set", "a", steps=[(HIDDEN, "value-a\n")], FIXTURE_PLAIN="1")
+    run("backup", str(old), steps=twice, FIXTURE_PLAIN="1")
+    assert version(old.name) == 2
+    # Releases refuse the new version.
+    assert "Not a supported secret backup" in run("restore", str(file), steps=first, ok=False, FIXTURE_PLAIN="1")
+    reset()
+    run("vault", "default", "session")
+    run("restore", str(old), "--apply", steps=first)
+    assert modes() == {"a": "ask", "l": "session, 15 minutes"}, modes()
+
+
+def interrupted_restores():
+    if PLAIN:
+        return
+    reset()
+    file = work / "steps.backup"
+    for name in ("b", "c", "d"):
+        run("set", name, steps=[(HIDDEN, f"value-{name}\n")])
+    typed = [("Type open", "open\n")]
+    run("edit", "b", "--mode", "session", "--minutes", "60")
+    run("edit", "b", "--expires", "2020-03-01")
+    run("edit", "c", "--mode", "open", steps=typed)
+
+    # Using a credential changes nothing that is saved.
+    def use(_):
+        assert "value-c" in run("get", "c")
+        return ""
+    out = run("backup", str(file), steps=twice + [("Service prompt: Export", use)], FIXTURE_PROMPT_SECONDS="2")
+    assert "Backed up 3" in out, out
+    restore = ["restore", str(file)]
+    assert "In the file" not in run(*restore, steps=first)
+    reset()
+    # It stops right after saving the first one.
+    run(*restore, "--apply", steps=first + typed, ok=False, FIXTURE_STOP_MOVE="saved")
+    assert isolated_names() == ["b"] and "Expires 2020-03-01" in run("info", "b")
+    mode = "secret edit b --mode session --minutes 60"
+    out = run(*restore, "--apply", steps=first + typed)
+    assert "exists  b\n" in out and "Restored 2 of 2" in out, out
+    assert ("In the file: session, 60 minutes, expires 2020-03-01. Now: ask, expires 2020-03-01. "
+            f"To use the file's, run {mode}\n") in out, out
+    assert out.count("In the file") == 1, out
+    run("edit", "b", "--expires", "none")
+    run("edit", "d", "--expires", "2030-01-01")
+    out = run(*restore, steps=first)
+    assert f"run {mode}, then secret edit b --expires 2020-03-01\n" in out, out
+    assert "Now: ask, expires 2030-01-01. To use the file's, run secret edit d --expires none\n" in out, out
+    # Also when the file goes to the login Keychain.
+    assert mode in run(*restore, "--keychain", steps=first)
+    # Damaged settings are not mistaken for the ones in the file.
+    for note in vault.glob("users/*/vault/notes/*"):
+        note.write_text("junk")
+    assert "run secret edit d --mode ask\n" in run(*restore, steps=first)
+
+    # Without Touch ID, only what asks cannot be used.
+    reset()
+    run("vault", "default", "open", steps=typed)
+    out = run(*restore, "--apply", steps=first + typed + [("Type yes", "yes\n")], FIXTURE_NO_TOUCH="1")
+    warning = out[out.index("Touch ID is unavailable"):out.index("Type yes")]
+    assert "b (isolated, session" in warning and "d (isolated, ask)" in warning and "c (" not in warning, out
+    # What would be open needs an approval first, which is not possible either.
+    reset()
+    out = run(*restore, "--apply", steps=first + typed + [("Type yes", "no\n")], ok=False, FIXTURE_NO_TOUCH="1")
+    assert "  c (isolated, ask)" in out[out.index("Touch ID is unavailable"):], out
+    # A Mac with only a passphrase approves in the service.
+    reset()
+    only = {"FIXTURE_NO_TOUCH": "1", "FIXTURE_PASSPHRASE": "a made-up passphrase"}
+    out = run(*restore, "--apply", steps=first + typed, **only)
+    assert "Touch ID is unavailable" not in out and "Restored 3 of 3" in out, out
+    for text in ("change b from ask to session, 60 minutes", "change c from ask to open, without any approval"):
+        assert f"Service prompt: {text}" in out, out
+    assert "Mode session, 60 minutes" in run("info", "b", **only) and "Mode open" in run("info", "c", **only)
+    # There is really no other way there.
+    assert "value-d" in run("get", "d", **only)
+    run("get", "d", ok=False, FIXTURE_NO_TOUCH="1")
+
+
+def isolated_names():
+    return sorted(line.split()[0] for line in run("list").splitlines() if "(isolated" in line)
 
 
 def modes_and_notices():
@@ -1540,7 +1737,8 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
-              backing_up_logins, modes_and_notices):
+              backing_up_logins, backups_keep_modes, interrupted_restores,
+              modes_and_notices):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:

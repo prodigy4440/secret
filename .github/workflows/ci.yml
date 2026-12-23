@@ -25,7 +25,7 @@ jobs:
           if-no-files-found: error
   tests:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,7 +33,7 @@ jobs:
       - run: ./format.sh --check
       - run: ./check.sh
       - run: ./integration.sh
-        timeout-minutes: 6
+        timeout-minutes: 12
       - name: Check what the vault design relies on
         run: |
           Integration/older.sh

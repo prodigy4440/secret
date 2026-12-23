@@ -456,12 +456,7 @@ package final class Service: @unchecked Sendable {
     return .later { [self] in
       defer { Derivation.clear(&bytes) }
       let saved = Result {
-        let cost = costs { cost in
-          let start = Date()
-          _ = try? SavedPassphrase([0], cost: cost)
-          return Date().timeIntervalSince(start)
-        }
-        return try make(bytes, cost)
+        try make(bytes, costs(SavedPassphrase.Cost.seconds))
       }
       return lock.withLock {
         deriving.remove(uid)
@@ -616,9 +611,14 @@ package final class Service: @unchecked Sendable {
         try vault.expire(name, date: date, uid: peer.uid)
         return .done
       }
-    case .add(let name, let value, let description, let rule, let username, let limits):
+    case .add(let name, let value, let description, let rule, let username, let limits, let expires):
       do {
         if let limits { try check(limits) }
+        if let expires {
+          try vault.checkModern(uid: peer.uid)
+          guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01, or none") }
+          try Self.check(date: expires)
+        }
         try check(name, value: value, description: description, rule: rule, username: username)
         try checkSpace(for: name, uid: peer.uid)
       } catch {
@@ -630,7 +630,7 @@ package final class Service: @unchecked Sendable {
       return try logged(request, uid: peer.uid) {
         try add(
           name, value: value, description: description, rule: rule, username: username, limits: limits,
-          uid: peer.uid)
+          expires: expires, uid: peer.uid)
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
@@ -754,7 +754,7 @@ package final class Service: @unchecked Sendable {
 
   private func add(
     _ name: String, value: String, description: String, rule: String, username: String?,
-    limits: Limits?, uid: UserID
+    limits: Limits?, expires: String?, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
     var details = StoredEntry.Details(
@@ -767,7 +767,7 @@ package final class Service: @unchecked Sendable {
     }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
-      name: name, uid: uid, replacing: false)
+      name: name, uid: uid, replacing: false, expires: expires)
   }
 
   private func newLimits(_ name: String, _ limits: Limits?, uid: UserID) throws -> Limits {
@@ -812,7 +812,7 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private static func check(date: String) throws {
+  static func check(date: String) throws {
     guard !date.isEmpty else { return }
     let error = Failure("Use a date such as 2027-03-01, or none")
     guard date.utf8.count == 10, date.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) != nil else {
@@ -1053,7 +1053,11 @@ package final class Service: @unchecked Sendable {
       guard code == name else { throw Denied("\(name) is not an authenticator code") }
     case .compare, .moveIn: try refuseCodes()
     // The only request that lets setup keys leave the service. The prompt says how many.
-    case .export: break
+    case .export:
+      // A backup cannot keep these yet. Says the same for both, or it would tell a decoy apart.
+      if let entry = entries.first(where: { $0.limits.programs != nil || $0.details.kind == .decoy }) {
+        throw Failure("\(entry.details.name) needs a newer version of secret")
+      }
     case .rename(_, let to):
       guard try !vault.contains(to, uid: uid) else { throw Failure("\(to) already exists") }
     case .rotate(let name, let value):
@@ -1638,7 +1642,8 @@ extension ServiceRequest {
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
     case .deleteLogin(let name, let code): return Login(name: name).parts(code: code)
     case .deleteDamaged(let id): return ["damaged/\(id)"]
-    case .add(let name, _, _, _, _, _), .setUsername(let name, _), .delete(let name), .describe(let name, _),
+    case .add(let name, _, _, _, _, _, _), .setUsername(let name, _), .delete(let name),
+      .describe(let name, _),
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _),

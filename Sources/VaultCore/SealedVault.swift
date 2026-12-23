@@ -469,7 +469,9 @@ package final class SealedVault {
 
   /// `like` is the note of the credential that this one copies under another name.
   @discardableResult
-  func add(_ entry: StoredEntry, like old: Note? = nil, limits: Limits? = nil) throws -> String {
+  func add(
+    _ entry: StoredEntry, like old: Note? = nil, limits: Limits? = nil, expires: String? = nil
+  ) throws -> String {
     let details = try decode(entry)
     // While a vault is being made, two entries cannot have one name, because their files had it.
     if !isPreparing { try checkFree(details.name) }
@@ -478,6 +480,7 @@ package final class SealedVault {
     var note = old ?? Note(name: details.name, limits: details.limits)
     note.name = details.name
     if let limits { note.limits = limits }
+    if let expires { note.expires = expires }
     try save(note, id: id)
     return id
   }

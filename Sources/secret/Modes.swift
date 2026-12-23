@@ -2,6 +2,13 @@ import Foundation
 import VaultCore
 import VaultMac
 
+extension Limits {
+  /// As `secret edit` takes them.
+  var options: String {
+    "--mode \(mode.rawValue)" + (minutes.map { " --minutes \($0)" } ?? "")
+  }
+}
+
 /// How isolated credentials are opened, and what is remembered about each one.
 extension Places {
   private static let sessionMinutes = 15
@@ -57,7 +64,7 @@ extension Places {
     return Limits(mode: mode, minutes: minutes)
   }
 
-  private func confirmOpen(_ action: String) throws {
+  func confirmOpen(_ action: String) throws {
     print("Any program that runs as you will be able to \(action), without asking you.")
     if !Platform.hasChip {
       print(
