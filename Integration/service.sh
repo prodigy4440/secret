@@ -398,6 +398,9 @@ if isolated history > "$work/output" 2>&1 && says "run/sh open moving/open succe
 if isolated info moving/open > "$work/output" 2>&1 && says "Mode open"; then ok "info shows the mode"; else bad "info shows the mode"; fi
 check "delete" isolated delete moving/open --yes
 
+echo "Checking sessions"
+if python3 Integration/sessions.py "$link" "$work/commands/store.json" "$plan" > "$work/output" 2>&1; then ok "sessions"; else bad "sessions"; fi
+
 check "the old files can be deleted" "$link" vault forget-old
 refuse "they are gone" sudo test -e "$mine/entries"
 check "the older entry is unchanged" test "$(value)" = "$kept"
