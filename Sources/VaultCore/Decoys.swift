@@ -154,7 +154,7 @@ extension Vault {
 
   func alerts(uid: UserID) throws -> AlertReport {
     guard let vault = try open(uid) else { return AlertReport() }
-    var (all, unread) = try vault.alerts()
+    var (all, unread, _) = try vault.alerts()
     try rename(&all, uid)
     return AlertReport(
       notices: all.notices.sorted { $0.name < $1.name }, dropped: all.dropped ?? 0, lost: all.lost == true,
@@ -173,7 +173,7 @@ extension Vault {
   /// Safely on disk when this returns. Written even if nothing changes.
   private func changeAlerts(uid: UserID, _ change: (inout Alerts, SealedVault) throws -> Void) throws {
     guard let vault = try open(uid) else { return }
-    var (all, unread) = try vault.alerts()
+    var (all, unread, _) = try vault.alerts()
     try change(&all, vault)
     try vault.save(all, unread: unread)
   }
@@ -208,7 +208,7 @@ extension Vault {
   /// Only these, because others may have come since the user was asked.
   func clearAlerts(_ report: AlertReport, uid: UserID) throws {
     let notices = report.notices
-    if !report.isComplete { try open(uid)?.setUnreadAlertsAside() }
+    try open(uid)?.setAlertsAside(unread: !report.isComplete, damaged: report.lost)
     try changeAlerts(uid: uid) { all, _ in
       try rename(&all, uid)
       all.alerts.removeAll { notices.contains(Notice(name: $0.name, uses: $0.uses)) }

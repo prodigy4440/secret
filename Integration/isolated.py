@@ -2236,6 +2236,46 @@ def backups_keep_decoys():
     assert "skipped app/trap. It is a decoy" in out and set(login()) == {"app/real"}, out
 
 
+def existing_names_get_no_advice_from_decoys():
+    if PLAIN:
+        return
+    compared = "Values of existing entries were not compared with the file.\n"
+    reset()
+    file = work / "advice.backup"
+    file.unlink(missing_ok=True)
+    run("decoy", "add", "app/trap", "--mode", "open")
+    run("edit", "app/trap", "--program", "/bin/ls")
+    run("edit", "app/trap", "--expires", "2030-01-01")
+    run("decoy", "add", "site/password")
+    run("login", "edit", "site", "--username", "made-up@example.com")
+    run("set", "app/real", steps=[(HIDDEN, "value\n")])
+    run("edit", "app/real", "--mode", "session")
+    run("backup", str(file), steps=twice)
+    # Real ones under the same names. Those settings and that username are not for them.
+    for place in ("service", "login"):
+        reset()
+        for name in ("app/trap", "site/password", "app/real"):
+            run("set", name, *(["--login"] if place == "login" else []), steps=[(HIDDEN, "mine\n")])
+        for args in ([], ["--apply"], ["--keychain"]):
+            out = run("restore", str(file), *args, steps=first)
+            lines = out.replace("\r", "").splitlines()
+            at = lines.index("exists  app/trap (a decoy in the file)")
+            assert "exists  site/password (a decoy in the file)" in lines, out
+            assert "made-up@example.com" not in out and "username" not in out, out
+            assert "secret edit app/trap" not in out and not lines[at + 1].startswith(" "), out
+            assert out.count(compared) == 1, out
+            # What the file has for a real one still helps.
+            assert ("secret edit app/real --mode session" in out) == (place == "service"), out
+    # The same words if what exists is a decoy, and none if nothing exists.
+    reset()
+    run("decoy", "add", "app/real")
+    out = run("restore", str(file), steps=first)
+    assert "exists  app/real\n" in out and out.count(compared) == 1, out
+    assert "decoy" not in "".join(line for line in out.splitlines() if "app/real" in line), out
+    reset()
+    assert compared not in run("restore", str(file), steps=first)
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
@@ -2247,7 +2287,8 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
               backing_up_logins, backups_keep_modes, backups_keep_programs, interrupted_restores,
-              modes_and_notices, allowed_programs, decoys_and_alerts, backups_keep_decoys):
+              modes_and_notices, allowed_programs, decoys_and_alerts, backups_keep_decoys,
+              existing_names_get_no_advice_from_decoys):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:

@@ -360,16 +360,20 @@ package final class SealedVault {
 
   /// The user has to know if they are damaged, but that must not keep new ones from being saved. `unread`
   /// has the files that cannot be read now or need a newer version.
-  func alerts() throws -> (all: Alerts, unread: [URL]) {
+  func alerts() throws -> (all: Alerts, unread: [URL], damaged: [URL]) {
     let key = try opened()
     var all = Alerts()
     var unread: [URL] = []
+    var damaged: [URL] = []
     for file in [alertsFile, moreAlertsFile] where files.exists(file) {
       do {
         all.add(try Alerts.decode(Record.open(read(file), .alerts, id: Self.settingsID, key: key)))
-      } catch is Damaged { all.lost = true } catch { unread.append(file) }
+      } catch is Damaged {
+        all.lost = true
+        damaged.append(file)
+      } catch { unread.append(file) }
     }
-    return (all, unread)
+    return (all, unread, damaged)
   }
 
   /// Never replaces or deletes a file that could not be read. What is new then waits in the other one.
@@ -388,12 +392,14 @@ package final class SealedVault {
     try files.flush(folder)
   }
 
-  /// Only after the user agreed to do without them, or they would be mentioned for ever.
-  func setUnreadAlertsAside() throws {
-    let unread = try alerts().unread
-    guard !unread.isEmpty else { return }
+  /// Only after the user agreed to do without them, or they would be mentioned for ever. Damaged ones too,
+  /// because nothing can replace a folder, and no credential could be used again.
+  func setAlertsAside(unread: Bool, damaged: Bool) throws {
+    let found = try alerts()
+    let aside = (unread ? found.unread : []) + (damaged ? found.damaged : [])
+    guard !aside.isEmpty else { return }
     try files.makeFolder(damagedFolder)
-    for file in unread {
+    for file in aside {
       try files.rename(file, to: damagedFolder.appendingPathComponent("alerts-" + Record.newID()))
     }
     try files.flush(damagedFolder)

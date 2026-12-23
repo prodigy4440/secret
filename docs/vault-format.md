@@ -215,8 +215,9 @@ replaced. New alerts then go to `alerts.more`, which has the same content and si
 soon as both can be read. So this stops no request or backup. `alerts.more` is also never replaced or deleted
 unless it could be read or is damaged. If neither can be read, every request for a credential fails.
 
-When the user clears the alerts, a file that still cannot be read is moved to `damaged/alerts-ID`, with a new
-ID. It is never used again.
+When the user clears the alerts, a file that still cannot be read, or is damaged, is moved to
+`damaged/alerts-ID`, with a new ID. It is never used again. This also helps if there is a folder in its place,
+which nothing can replace.
 
 A real value that is stored in a decoy, for example with `secret rotate`, stays a decoy. Going back to v0.7.0
 leaves it out like every decoy.

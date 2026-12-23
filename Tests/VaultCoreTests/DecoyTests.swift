@@ -929,6 +929,37 @@ final class DecoyTests: ServiceTestCase {
     XCTAssertEqual(try allow(login).reply, .done)
   }
 
+  /// Nothing can take the place of a folder, so without this no credential could be used any more.
+  func testAFolderInPlaceOfAFileCanBeCleared() throws {
+    try add("app/one")
+    try decoy("app/two", open)
+    for blocked in try [[alertsFile], [moreFile], [alertsFile, moreFile]] {
+      try allow(read("app/two"))
+      for file in blocked {
+        try? Disk.remove(file)
+        try Disk.system.makeFolder(file)
+        try Data("kept".utf8).save(to: file.appendingPathComponent("inside"))
+      }
+      let failed = try ["app/one", "app/two"].map { try send(.request(read($0))) }
+      guard case .failed = failed[0] else { return XCTFail("Not blocked") }
+      XCTAssertEqual(failed[0], failed[1])
+      XCTAssertFalse(try prompt(.clearAlerts).isEmpty)
+      XCTAssertEqual(try aside(), [], "Refused")
+      XCTAssertEqual(try allow(.clearAlerts).reply, .done)
+      XCTAssertEqual(try aside().count, blocked.count)
+      for folder in try aside() {
+        XCTAssertEqual(try Disk.read(folder.appendingPathComponent("inside")), Data("kept".utf8))
+        try Disk.remove(folder)
+      }
+      XCTAssertEqual(try alerts(), [])
+      for name in ["app/one", "app/two"] {
+        guard case .values = try allow(read(name)).reply else { return XCTFail("Not released") }
+      }
+      XCTAssertEqual(try alerts().map(\.count), [1])
+      try clear()
+    }
+  }
+
   // MARK: Prompts
 
   func testThePromptSaysItIsADecoy() throws {

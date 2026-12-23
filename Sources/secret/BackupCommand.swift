@@ -152,6 +152,7 @@ extension Places {
     var new: [BackupEntry] = []
     var kept: [String] = []
     var skipped: [BackupEntry] = []
+    var exists = false
     var missingUsername = false
     var unfit = 0
     // The last line, because the ones above are easy to miss.
@@ -163,18 +164,24 @@ extension Places {
     for (entry, saved) in zip(entries, saved) {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       if existing.contains(entry.name) {
+        exists = true
+        kept.append(entry.name)
+        // Its settings and username are as made up as its value, and must not reach a real credential.
+        guard !entry.isDecoy else {
+          print("exists  \(entry.name) (a decoy in the file)")
+          continue
+        }
         // Usernames are not secret. This one would otherwise stay lost without a word.
         if let username = entry.username, lacksUsername(entry.name) {
           print("exists  \(entry.name) (username in the file: \"\(username)\")")
           missingUsername = true
         } else {
-          print("exists  \(entry.name)\(entry.isDecoy ? " (a decoy in the file)" : "")")
+          print("exists  \(entry.name)")
         }
         if let text = difference(saved) { print(text) }
         for path in otherVersions(saved) {
           print("        \(path) is another version here than in the file")
         }
-        kept.append(entry.name)
       } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
           (try? damagedEntries().first { $0.id == id }?.reason).map { _ in
@@ -199,6 +206,10 @@ extension Places {
         }
         new.append(entry)
       }
+    }
+    if exists, Platform.sealing {
+      // One of them may be a decoy, which only an approval may tell. So this is always said.
+      print("Values of existing entries were not compared with the file.")
     }
     explain(skipped, toLogin: toLogin)
     if toLogin { explainLost(new) }
