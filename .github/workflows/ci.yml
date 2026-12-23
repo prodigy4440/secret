@@ -69,7 +69,7 @@ jobs:
         # Swift 6.4 cannot use the newer Visual Studio on windows-2025.
         os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
