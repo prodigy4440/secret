@@ -13,6 +13,15 @@ final class FailingFiles: Files, @unchecked Sendable {
   private(set) var flushed: [String] = []
   /// Files that exist but cannot be read now.
   var unreadable: Set<String> = []
+  /// Everything written to a folder with this name is changed on the way.
+  var spoiled: String?
+
+  private func spoil(_ data: Data, _ file: URL) -> Data {
+    guard file.deletingLastPathComponent().lastPathComponent == spoiled, let last = data.last else {
+      return data
+    }
+    return data.dropLast() + [last ^ 1]
+  }
 
   init(_ files: any Files, left: Int? = nil) {
     self.files = files
@@ -40,11 +49,11 @@ final class FailingFiles: Files, @unchecked Sendable {
     _ data: Data, to file: URL, replacing: Bool, reached: (SaveStep) throws -> Void
   ) throws {
     try change()
-    try files.write(data, to: file, replacing: replacing, reached: reached)
+    try files.write(spoil(data, file), to: file, replacing: replacing, reached: reached)
   }
   func place(_ data: Data, to file: URL) throws {
     try change()
-    try files.place(data, to: file)
+    try files.place(spoil(data, file), to: file)
   }
   func sync(_ folder: URL) throws {
     try change()
@@ -59,7 +68,7 @@ final class FailingFiles: Files, @unchecked Sendable {
     // A full disk can take a part of it.
     if left == 0 { try? files.append(data.prefix(data.count / 2), to: file) }
     try change()
-    try files.append(data, to: file)
+    try files.append(spoil(data, file), to: file)
   }
   func rename(_ file: URL, to new: URL) throws {
     try change()

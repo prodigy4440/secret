@@ -45,7 +45,7 @@ enum ServiceCommand {
     }
     let vault = try Vault(
       root: URL(fileURLWithPath: Installer.data), sealing: Platform.sealing,
-      isUpdating: { Installer.exists(Installer.program + ".old") })
+      isUpdating: Installer.updateCheck())
     // Before the first answer, because an update counts what this version can read.
     vault.prepare()
     let host = ServiceHost(
@@ -179,9 +179,9 @@ enum ServiceCommand {
     guard Platform.sealing,
       case .names(let names)? = try? ServiceClient.installed().send(.request(.leftBehind)), !names.isEmpty
     else { return }
-    print("These credentials were only in the vault from before you went back to v0.7.0:")
+    print("After you went back to v0.7.0, another version of these credentials was left behind:")
     for name in names { print("  " + name) }
-    print("They are kept for 14 days, but cannot be used. Restore them from a backup if you need them.")
+    print("It is kept for a while, but cannot be used. Check them, or restore them from a backup.")
   }
 
   /// The user's half of an update. Only this one can see the credentials as their owner.
@@ -190,7 +190,7 @@ enum ServiceCommand {
     guard case .status(let now, let enrolled, let found) = try client.send(.status), now == version
     else { throw Failure("Unexpected answer from the service") }
     guard found >= entries else { throw Failure("Some of your isolated credentials are missing") }
-    guard enrolled else { return }
+    guard enrolled, Platform.sealing else { return }
     // Opens a new vault with this Mac's chip, which only the user's own half can do.
     switch try client.send(.request(.list(after: ""))) {
     case .entries: return

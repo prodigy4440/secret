@@ -256,6 +256,7 @@ extension Service {
 
   func isUnresolved(_ use: GrantUse, grant: AccessRule, uid: UserID) throws -> Bool {
     guard case .act(let choices) = use.how, let action = grant.action else { return false }
+    if try vault.hasDamagedWarnings(uid: uid) { return true }
     return try !unresolved(id(of: action, choices: choices, name: grant.name), uid: uid).isEmpty
   }
 

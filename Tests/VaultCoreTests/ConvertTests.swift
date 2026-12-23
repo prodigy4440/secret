@@ -134,8 +134,9 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [rule])
     XCTAssertEqual(try vault.unresolved(uid: alice.uid), ["made-up"])
     XCTAssertTrue(try vault.history(uid: alice.uid).starts(with: history))
-    // One more, so that the updater of v0.7.0 refuses to return to files that are out of date.
-    XCTAssertEqual(try count(), 4)
+    // What the vault holds, what v0.7.0 would still find, and one more, so that its updater refuses to
+    // return to files that are out of date.
+    XCTAssertEqual(try count(), 3 + 3 + 1)
 
     // No name can be read in the new files.
     for item in Disk.files(under: file("vault")) {
@@ -381,7 +382,7 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try approve(.rotate(name: "a", value: "changed")), .done)
     XCTAssertEqual(try approve(.delete(name: "b")), .done)
     try vault.remember("made-up", uid: alice.uid)
-    XCTAssertEqual(try count(), 4)
+    XCTAssertEqual(try count(), 3 + 1 + 1)
     XCTAssertEqual(try plan(), DowngradePlan(isPrepared: false, left: [], others: []))
     XCTAssertEqual(try confirm(.downgrade), .done)
     XCTAssertEqual(try plan().isPrepared, true)
@@ -481,8 +482,8 @@ final class ConvertTests: XCTestCase {
       with: vault.locks(uid: bob.uid).map { try theirs.open($0.lock, for: .index) }, uid: bob.uid)
     XCTAssertEqual(try plan().others, [bob.uid])
     XCTAssertEqual(try confirm(.downgrade), .done)
-    // One key of each, one entry, and one that stops v0.7.0's update.
-    XCTAssertEqual(try count(), 4)
+    // Alice's key and entry are ready. Bob's vault still counts more than v0.7.0 would find.
+    XCTAssertEqual(try count(), 2 + (1 + 1 + 1))
     try vault.prepareDowngrade(uid: bob.uid)
     XCTAssertEqual(try plan().others, [])
     XCTAssertEqual(try count(), 3)
@@ -511,6 +512,270 @@ final class ConvertTests: XCTestCase {
   }
 
   // MARK: A new Touch ID key
+
+  // MARK: Found in the review
+
+  private func ready(_ request: ServiceRequest) throws -> Challenge {
+    let reply = try send(.request(request))
+    guard case .challenge(let challenge) = reply else { throw Failure("No challenge: \(reply)") }
+    return challenge
+  }
+  private func answer(_ challenge: Challenge, _ request: ServiceRequest) throws -> ServiceMessage {
+    try send(
+      .proof(
+        keys.proof(challenge, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid)))
+  }
+  private func record(of name: String, _ vault: Vault) throws -> URL {
+    let id = try XCTUnwrap(vault.sealed(alice.uid)).credential(name).id
+    return file("vault/records/" + id)
+  }
+
+  func testAnApprovalFromBeforeThePreparationChangesNothing() throws {
+    try put("a", "one")
+    try put("b", "two")
+    try start()
+    _ = try names()
+    let request = ServiceRequest.rotate(name: "a", value: "new")
+    let challenge = try ready(request)
+    // The user proposes it on another connection.
+    let other = Peer(uid: alice.uid, connection: UUID())
+    guard case .proposed(let code) = try exchange(.request(.propose(.downgrade)), from: other) else {
+      return XCTFail("Not proposed")
+    }
+    XCTAssertEqual(try exchange(.confirm(uid: alice.uid, code: code), from: admin), .done)
+    assertFailed(try answer(challenge, request), "")
+    let old = try startOld()
+    XCTAssertEqual(try open("a", in: old), "one")
+    XCTAssertEqual(try open("b", in: old), "two")
+  }
+
+  func testTheOldVersionNeverFindsAsMuchWithoutPreparation() throws {
+    for name in ["a", "b", "c", "d"] { try put(name, "one") }
+    var vault = try start()
+    _ = try names()
+    XCTAssertEqual(try approve(.delete(name: "d")), .done)
+    // Not even if every record and both copies of the key are damaged.
+    for name in ["a", "b", "c"] { try Data("x".utf8).save(to: record(of: name, vault)) }
+    vault = try start()
+    XCTAssertGreaterThan(
+      try count(), try PlainVault(root: root, files: Disk.system, cleaning: false).readable(uid: alice.uid))
+    let damaged = try count()
+    for name in ["key", "key.copy"] { try Data("x".utf8).save(to: file("vault/" + name)) }
+    try start()
+    XCTAssertGreaterThan(
+      try count(), try PlainVault(root: root, files: Disk.system, cleaning: false).readable(uid: alice.uid))
+    XCTAssertLessThan(try count(), damaged, "A newer version that cannot open the key is noticed")
+  }
+
+  func testRevokingReachesCredentialsThatCannotBeUsedNow() throws {
+    try put("a", "one")
+    let rule = try Samples().grant(name: "a")
+    try Vault(root: root).save(rule, uid: alice.uid)
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    let name = try record(of: "a", vault).lastPathComponent
+    files.unreadable = [name]
+    vault = try start(files: files)
+    _ = try names()
+    XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [rule])
+    XCTAssertEqual(try exchange(.request(.revoke(.all))), .revoked(1))
+    files.unreadable = []
+    vault = try start()
+    _ = try names()
+    XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [])
+    XCTAssertEqual(try value("a"), "one")
+  }
+
+  func testRevokingDestroysNoWarningThatCannotBeReadNow() throws {
+    try put("a", "one")
+    try Vault(root: root).remember("made-up", uid: alice.uid)
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    let name = try record(of: "a", vault).lastPathComponent
+    let warning = try XCTUnwrap(Disk.list(file("vault/records")).first { $0 != name })
+    files.unreadable = [warning]
+    vault = try start(files: files)
+    _ = try names()
+    // Nothing shows that it was no access, so the user has to know.
+    assertFailed(try exchange(.request(.revoke(.all))), "again")
+    files.unreadable = []
+    vault = try start()
+    XCTAssertEqual(try damaged(), [])
+    XCTAssertEqual(try vault.unresolved(uid: alice.uid), ["made-up"])
+  }
+
+  func testADamagedWarningIsShownAndCanBeDeleted() throws {
+    try put("a", "one")
+    try Vault(root: root).remember("made-up", uid: alice.uid)
+    var vault = try start()
+    _ = try names()
+    XCTAssertFalse(try vault.hasDamagedWarnings(uid: alice.uid))
+    let name = try record(of: "a", vault).lastPathComponent
+    let warning = file(
+      "vault/records/" + (try XCTUnwrap(Disk.list(file("vault/records")).first { $0 != name })))
+    let good = try Disk.read(warning)
+    for bad in [good.dropLast() + [good.last! ^ 1], Data("x".utf8) + good] {
+      try Data(bad).save(to: warning)
+      vault = try start()
+      XCTAssertEqual(try damaged().map(\.id), [warning.lastPathComponent])
+      XCTAssertTrue(try vault.hasDamagedWarnings(uid: alice.uid))
+      XCTAssertEqual(try plan().left, [warning.lastPathComponent])
+    }
+    XCTAssertEqual(try approve(.deleteDamaged(id: warning.lastPathComponent)), .done)
+    XCTAssertFalse(try vault.hasDamagedWarnings(uid: alice.uid))
+    XCTAssertEqual(try names(), ["a"])
+  }
+
+  func testUsesDuringAnUpdateStayInTheHistory() throws {
+    try put("a", "one")
+    update.isOpen = true
+    try start()
+    XCTAssertEqual(try value("a"), "one")
+    for sealing in [true, false] {
+      let vault = try start(sealing: sealing)
+      _ = try names()
+      let lines = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+      XCTAssertEqual(lines.components(separatedBy: "show a success").count, 2, lines)
+    }
+  }
+
+  func testUsesAfterThePreparationReachTheOldVersion() throws {
+    try put("a", "one")
+    try start()
+    _ = try names()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    XCTAssertEqual(try value("a"), "one")
+    // Still the files that were made for the old version, so nothing is converted again.
+    XCTAssertFalse(
+      try PlainVault(root: root, files: Disk.system, cleaning: false).hasTakenOver(uid: alice.uid))
+    let lines = String(decoding: try startOld().history(uid: alice.uid), as: UTF8.self)
+    XCTAssertTrue(lines.contains("show a success"), lines)
+  }
+
+  func testAccessStaysEndedEvenIfTheOldVersionWasNotUsed() throws {
+    try put("a", "one")
+    try Vault(root: root).save(Samples().grant(name: "a"), uid: alice.uid)
+    try start()
+    _ = try names()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    _ = try startOld()
+    let vault = try start()
+    XCTAssertEqual(try names(), ["a"])
+    XCTAssertFalse(Disk.exists(file("vault.old")))
+    XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [])
+  }
+
+  func testAVaultThatIsNotCompleteIsMadeAgain() throws {
+    for name in ["one", "two"] { try put(name, "x") }
+    let vault = try start()
+    let folder = file("vault.new/notes/")
+    let note = folder.appendingPathComponent(try XCTUnwrap(Disk.list(folder).first))
+    try Data("x".utf8).save(to: note)
+    XCTAssertNotNil(vault)
+    assertFailed(try send(.request(.list(after: ""))), "unchanged")
+    XCTAssertFalse(Disk.exists(file("vault")))
+    XCTAssertEqual(try names(), ["one", "two"])
+    XCTAssertTrue(Disk.exists(file("vault")))
+  }
+
+  func testAVaultThatCannotBeCheckedNowIsNotUsed() throws {
+    try put("a", "one")
+    try Vault(root: root).record("show", ["a"], "success", uid: alice.uid)
+    let files = FailingFiles(Disk.system)
+    try start(files: files)
+    files.unreadable = ["1"]
+    for _ in 0..<2 {
+      assertFailed(try send(.request(.list(after: ""))), "")
+      XCTAssertFalse(Disk.exists(file("vault")))
+    }
+    files.unreadable = []
+    XCTAssertEqual(try names(), ["a"])
+  }
+
+  func testADamagedFileOfTheOldVersionDoesNotBlockTheReturn() throws {
+    try put("a", "one")
+    try put("b", "two")
+    try start()
+    _ = try names()
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    _ = try startOld()
+    Disk.setMode(plainFile("b"), 0o644)
+    try start()
+    XCTAssertEqual(try count(), 2)
+    XCTAssertEqual(try names(), ["a"])
+    XCTAssertEqual(try damaged().map(\.id), [Vault.id("b")])
+  }
+
+  func testTheNameOfADamagedOldEntryStaysTaken() throws {
+    try put("a", "one")
+    try Data("x".utf8).save(to: plainFile("a"))
+    try start()
+    XCTAssertEqual(try damaged().count, 1)
+    assertFailed(
+      try send(.request(.add(name: "a", value: "new", description: "", rule: "touch"))), "exists")
+    XCTAssertEqual(try approve(.deleteDamaged(id: Vault.id("a"))), .done)
+    XCTAssertEqual(try send(.request(.add(name: "a", value: "new", description: "", rule: "touch"))), .done)
+  }
+
+  func testAFileThatWasNotWrittenCorrectlyStopsTheConversion() throws {
+    try put("a", "one")
+    try Vault(root: root).save(Samples().grant(name: "a"), uid: alice.uid)
+    for folder in ["records", "notes", "history"] {
+      let files = FailingFiles(Disk.system)
+      files.spoiled = folder
+      try Vault(root: root).record("show", ["a"], "success", uid: alice.uid)
+      try start(files: files)
+      XCTAssertEqual(try count(), 0, folder)
+      XCTAssertFalse(Disk.exists(file("vault")))
+    }
+    try start()
+    XCTAssertEqual(try value("a"), "one")
+  }
+
+  func testADamagedOldHistoryIsMentioned() throws {
+    try put("a", "one")
+    try Vault(root: root).record("show", ["a"], "success", uid: alice.uid)
+    Disk.setMode(file("history.log"), 0o644)
+    let vault = try start()
+    _ = try names()
+    let lines = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    XCTAssertTrue(lines.contains("WARNING"), lines)
+  }
+
+  func testCarriedWarningsPushOutNoOthers() throws {
+    for sealing in [false, true] {
+      try? Disk.remove(root)
+      try Vault(root: root).enroll(keys.record, uid: alice.uid)
+      try put("a", "one")
+      let old = try Vault(root: root)
+      let mine = "x-\(Vault.id("a"))-1"
+      for number in 1..<PlainVault.maximumUnresolved { try old.remember("other-\(number)", uid: alice.uid) }
+      try old.remember(mine, uid: alice.uid)
+      let vault = try start(sealing: sealing)
+      _ = try names()
+      XCTAssertEqual(try approve(.rename(name: "a", to: "b")), .done)
+      let left = try vault.unresolved(uid: alice.uid)
+      XCTAssertEqual(left.filter { $0.hasPrefix("other-") }.count, PlainVault.maximumUnresolved - 1)
+      XCTAssertTrue(left.contains("x-\(Vault.id("b"))-1"))
+    }
+  }
+
+  func testWhatTheOldVersionChangedWithoutPreparationIsNamed() throws {
+    try put("a", "one")
+    try put("b", "two")
+    try start()
+    _ = try names()
+    let old = try PlainVault(root: root, files: Disk.system, cleaning: false)
+    let entry = try StoredEntry("changed", details: details("b"), for: keys.record.unlocking)
+    try old.write(entry, name: "b", uid: alice.uid, replacing: true)
+    let vault = try start()
+    XCTAssertEqual(try value("b"), "two")
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+    let lines = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    XCTAssertTrue(lines.contains("WARNING"), lines)
+  }
 
   private func propose(_ new: SoftwareKeys) throws -> String {
     let change = Proposal.signing(key: new.record.signing, handle: new.record.signingHandle)

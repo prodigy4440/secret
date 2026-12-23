@@ -240,17 +240,18 @@ package struct PlainVault {
 
   // MARK: Unresolved changes
 
-  private static let maximumUnresolved = 1000
+  static let maximumUnresolved = 1000
 
   /// One file for each attempt, named after the change, the entry and the attempt.
   func unresolved(uid: UserID) throws -> [String] { try names(in: unresolvedFolder(uid)) }
 
   /// Written before a change is sent, so that a crash cannot hide it.
-  func remember(_ attempt: String, uid: UserID) throws {
+  /// One that only gets another name pushes out no others.
+  func remember(_ attempt: String, uid: UserID, isNew: Bool = true) throws {
     let folder = unresolvedFolder(uid)
     try files.makeFolder(folder)
     let old = try unresolved(uid: uid)
-    if old.count >= Self.maximumUnresolved {
+    if isNew, old.count >= Self.maximumUnresolved {
       func age(_ name: String) -> Int {
         files.state(folder.appendingPathComponent(name + ".json"))?.modified[0] ?? 0
       }

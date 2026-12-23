@@ -345,7 +345,8 @@ done
 printf 'kill healthy' > "$plan-stage"
 service "$secret" yes update || true
 rm "$plan-stage"
-refuse "after a crash, nothing changes in an unfinished update" isolated generate moving/lost
+check "after a crash, the new version answers" isolated exists moving/previous
+if ! isolated generate moving/lost > "$work/output" 2>&1 && says "is not finished"; then ok "but nothing changes"; else bad "but nothing changes"; fi
 check "and the old files are unchanged" test "$(old_files)" = "$old"
 if service "$secret" yes update; then ok "update from v0.7.0"; else bad "update from v0.7.0"; fi
 check "it is this version" sudo cmp "$folder/bin/secret" "$secret"
@@ -359,6 +360,8 @@ check "agent access is unchanged" grep -q moving/kept <<< "$(isolated access lis
 echo "Checking the way back to v0.7.0"
 check "a new credential" isolated generate moving/new
 new=$(isolated run --env V=moving/new -- /bin/sh -c 'printf %s "$V" | shasum -a 256')
+check "its value can be read" test "${#new}" -gt 60
+check "and deleted" isolated delete moving/previous --yes
 if ! service "$work/previous" yes update && says "is running again"; then ok "v0.7.0 refused without preparation"; else bad "v0.7.0 refused without preparation"; fi
 check "the new credential is still there" isolated exists moving/new
 if ! service "$link" no downgrade; then ok "downgrade needs confirmation"; else bad "downgrade needs confirmation"; fi
@@ -371,7 +374,8 @@ if service "$work/previous" yes update; then ok "back to v0.7.0"; else bad "back
 check "it is v0.7.0" sudo cmp "$folder/bin/secret" "$work/previous"
 check "the older entry is unchanged" test "$(value)" = "$kept"
 check "the new one came along" test "$(isolated run --env V=moving/new -- /bin/sh -c 'printf %s "$V" | shasum -a 256')" = "$new"
-refuse "agent access ended" grep -q moving/kept <<< "$(isolated access list)"
+if isolated access list > "$work/output" 2>&1; then ok "v0.7.0 can list access"; else bad "v0.7.0 can list access"; fi
+refuse "agent access ended" grep -q moving/kept "$work/output"
 check "v0.7.0 deletes one" isolated delete moving/later --yes
 check "and adds one" isolated generate moving/seven
 if service "$secret" yes update && says "moving/later"; then ok "forward again, naming what v0.7.0 no longer had"; else bad "forward again, naming what v0.7.0 no longer had"; fi
@@ -383,7 +387,7 @@ check "it opens the older entry" test "$(value)" = "$kept"
 check "the old files can be deleted" "$link" vault forget-old
 refuse "they are gone" sudo test -e "$mine/entries"
 check "the older entry is unchanged" test "$(value)" = "$kept"
-for name in previous kept new seven; do check "delete" isolated delete moving/$name --yes; done
+for name in kept new seven; do check "delete" isolated delete moving/$name --yes; done
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
 # One damaged credential stays, for the checks below.
 junk="$mine/vault/records/00000000000000000000000000000000"

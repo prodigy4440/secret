@@ -132,14 +132,24 @@ package struct Vault: Sendable {
       }
       if isArriving(vault) {
         // The files of v0.7.0 stay in use until the user's own chip has opened everything.
-        guard try vault.isComplete() else {
+        guard (try? vault.isComplete()) == true else {
+          // The next request makes it again.
           vault.lock()
-          throw Failure("The new vault could not be opened completely. Your credentials are unchanged")
+          known.lock.withLock { known.users[uid] = nil }
+          throw Failure(
+            "The new vault could not be opened completely. Your credentials are unchanged. Try again")
         }
         try arrive(uid)
       } else {
         try? vault.clean()
-        forgetOldAfterAWhile(uid)
+        if let changed = try? changedByOldVersion(vault, uid), !changed.isEmpty {
+          let date = ISO8601DateFormatter().string(from: Date())
+          try? vault.record([
+            "\(date) WARNING: v0.7.0 changed \(changed.count) credentials without secret service downgrade"
+          ])
+        } else {
+          forgetOldAfterAWhile(uid)
+        }
       }
       return
     }
@@ -176,7 +186,8 @@ package struct Vault: Sendable {
   static let keptSeconds = 14 * 86_400
 
   private func forgetOldAfterAWhile(_ uid: UserID) {
-    guard let vault = try? open(uid), let moved = try? vault.settings().moved,
+    // An update counts these files before and after.
+    guard !isUpdating(), let vault = try? open(uid), let moved = try? vault.settings().moved,
       StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds
     else { return }
     try? forgetOld(uid: uid)
@@ -197,6 +208,7 @@ package struct Vault: Sendable {
 
   /// A changed or deleted credential must not come back with the old files.
   private func dropOld(_ name: String, _ uid: UserID) throws {
+    guard !plain.isPrepared(uid: uid) else { throw Failure("This is ready to go back to v0.7.0") }
     if plain.contains(name, uid: uid) { try plain.delete(id: Self.id(name), uid: uid) }
     for rule in (try? plain.grants(uid: uid).rules) ?? [] where rule.name == name {
       try plain.deleteGrant(rule.id.uuidString, uid: uid)
@@ -289,7 +301,7 @@ package struct Vault: Sendable {
     // Damaged settings lose nothing else, so they are made again.
     var settings = Settings(signing: key, signingHandle: handle)
     settings.moved = StoredEntry.Details.now()
-    if let old = try? vault.settings() { settings = old }
+    if let old = try vault.settingsOrNil() { settings = old }
     (settings.signing, settings.signingHandle) = (key, handle)
     try vault.save(settings)
   }
@@ -301,13 +313,14 @@ package struct Vault: Sendable {
       guard let vault = try? sealed(uid) else {
         return count + (sealing ? 0 : try plain.readable(uid: uid))
       }
-      // One more for a vault that has replaced the files of v0.7.0. That version would only find the
-      // files that are left, and its update must not accept those.
       // v0.7.0 will find exactly this.
       if plain.isPrepared(uid: uid) { return count + (try plain.readable(uid: uid)) }
       // One user's broken folder must not hide what the others have.
       let own = (try? vault.readable()) ?? 0
-      return count + own + (isArriving(vault) || own == 0 ? 0 : 1)
+      if isArriving(vault) { return count + own }
+      // v0.7.0 would only find the files that are left, and its update must not accept those. So this is
+      // always more than it can find, and still less if fewer credentials can be read.
+      return count + own + ((try? plain.readable(uid: uid)) ?? 0) + 1
     }
   }
 
@@ -329,6 +342,12 @@ package struct Vault: Sendable {
     guard let vault = try open(uid) else {
       return try plain.record(action, names, result, uid: uid)
     }
+    // These files are used again if the update is taken back, or v0.7.0 returns.
+    if isArriving(vault) {
+      try plain.record(action, names, result, uid: uid)
+    } else if plain.isPrepared(uid: uid) {
+      try plain.recordPrepared(action, names, result, uid: uid)
+    }
     let date = ISO8601DateFormatter().string(from: Date())
     try vault.record(names.map { "\(date) \(action) \($0) \(result)" })
   }
@@ -348,9 +367,14 @@ package struct Vault: Sendable {
   func grants(uid: UserID, complete: Bool = false) throws -> (rules: [AccessRule], damaged: [String]) {
     guard let vault = try open(uid) else { return try plain.grants(uid: uid, complete: complete) }
     let all = try vault.grants(complete: complete)
-    let names = Dictionary(uniqueKeysWithValues: try vault.all().items.map { ($0.id, $0.details.name) })
+    let found = try vault.all()
+    let names = Dictionary(uniqueKeysWithValues: found.items.map { ($0.id, $0.details.name) })
+    // A credential that cannot be used now may be good again later, and its access with it.
+    let problems = Set(found.problems.map(\.id))
     // One that a crash left behind after its credential was renamed or deleted allows nothing.
-    let rules = all.grants.filter { names[$0.credential] == $0.rule.name }.map(\.rule)
+    let rules = all.grants.filter {
+      problems.contains($0.credential) || names[$0.credential] == $0.rule.name
+    }.map(\.rule)
     return (rules.sorted { $0.id.uuidString < $1.id.uuidString }, all.damaged)
   }
 
@@ -376,10 +400,20 @@ package struct Vault: Sendable {
     try open(uid)?.unresolved().attempts ?? plain.unresolved(uid: uid)
   }
 
+  /// Whether something is damaged that could be a warning about any change.
+  func hasDamagedWarnings(uid: UserID) throws -> Bool {
+    guard let vault = try open(uid) else { return false }
+    return try vault.all().problems.contains { $0.name == nil }
+  }
+
   /// Written before a change is sent, so that a crash cannot hide it.
   package func remember(_ attempt: String, uid: UserID) throws {
-    guard let vault = try open(uid) else { return try plain.remember(attempt, uid: uid) }
-    if try !vault.remember(attempt).isEmpty {
+    try remember(attempt, isNew: true, uid: uid)
+  }
+
+  private func remember(_ attempt: String, isNew: Bool, uid: UserID) throws {
+    guard let vault = try open(uid) else { return try plain.remember(attempt, uid: uid, isNew: isNew) }
+    if try !vault.remember(attempt, isNew: isNew).isEmpty {
       try? record("forgot-old-warning", ["service"], "success", uid: uid)
     }
   }
@@ -390,7 +424,7 @@ package struct Vault: Sendable {
     let all = try unresolved(uid: uid)
     let attempts = all.filter { $0.contains(from) }
     for attempt in attempts.map({ $0.replacingOccurrences(of: from, with: to) })
-    where !all.contains(attempt) { try remember(attempt, uid: uid) }
+    where !all.contains(attempt) { try remember(attempt, isNew: false, uid: uid) }
     return attempts
   }
 
