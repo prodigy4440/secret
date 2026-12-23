@@ -151,6 +151,8 @@ package final class Service: @unchecked Sendable {
   private var refusals = Refusals()
   /// Entries added on a connection that is still open, as they were saved.
   private var added: [Peer: [String: Data]] = [:]
+  /// Copies from an interrupted move that an approved one may still compare, as they were then.
+  private var leftover: [Peer: [String: Data]] = [:]
   /// Entries released by an approved move, as they were then.
   private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Entries that an approved backup may still open, as they were then.
@@ -232,6 +234,7 @@ package final class Service: @unchecked Sendable {
     dropExpired()
     refuse(peer)
     added[peer] = nil
+    leftover[peer] = nil
     moving[peer] = nil
     exporting[peer] = nil
     changes[peer] = nil
@@ -550,10 +553,17 @@ package final class Service: @unchecked Sendable {
         return .done
       }
     case .reopen(let name):
-      let known = exported(peer)?[name] == nil ? added[peer] : exported(peer)
+      let known = [exported(peer), leftover[peer]].first { $0?[name] != nil } ?? added[peer]
       let entry = try unchanged(name, in: known, uid: peer.uid)
       return .lock(
         entry.stored.lock, unlockingHandle: try vault.keys(uid: peer.uid).unlockingHandle)
+    case .verify(let name, let value, let key) where leftover[peer]?[name] != nil:
+      let known = leftover[peer]
+      leftover[peer]?[name] = nil
+      guard try unchanged(name, in: known, uid: peer.uid).open(with: key).hasSameBytes(as: value) else {
+        throw Failure.differ(name)
+      }
+      return .done
     case .verify(let name, let value, let key):
       let entry = try unchanged(name, in: added[peer], uid: peer.uid)
       guard try entry.open(with: key).hasSameBytes(as: value) else {
@@ -763,14 +773,20 @@ package final class Service: @unchecked Sendable {
       } else {
         if case .use(let use) = request { grant = try self.grant(for: use, uid: peer.uid) }
         var names = grant.map { [$0.name] } ?? request.names(existing: true)
-        if case .export = request {
+        if case .export(let login, _, _) = request {
           let all = try vault.all(uid: peer.uid)
           // What was set aside would otherwise hold up every backup.
           guard all.damaged.allSatisfy({ $0.reason == .setAside }) else {
             throw Failure("An isolated credential is damaged")
           }
-          guard !all.entries.isEmpty else { throw Failure("No isolated credentials to back up") }
+          // With only a passphrase, nothing else can approve a backup of the login Keychain.
+          let isEnough = try login > 0 && vault.isSealed(uid: peer.uid)
+          guard !all.entries.isEmpty || isEnough else { throw Failure("No isolated credentials to back up") }
           names = all.entries.map(\.name)
+        }
+        if case .moveIn(let all) = request {
+          try vault.checkModern(uid: peer.uid)
+          names = try all.filter { try vault.contains($0, uid: peer.uid) }
         }
         entries = try names.map { try vault.entry($0, uid: peer.uid) }
         fingerprints = entries.map(\.fingerprint)
@@ -928,7 +944,7 @@ package final class Service: @unchecked Sendable {
     case .read(_, .show), .read(_, .copy), .read(_, .output), .read(_, .run): try allowOnlyPasswords()
     case .code(let name, _):
       guard code == name else { throw Denied("\(name) is not an authenticator code") }
-    case .compare: try refuseCodes()
+    case .compare, .moveIn: try refuseCodes()
     // The only request that lets setup keys leave the service. The prompt says how many.
     case .export: break
     case .rename(_, let to):
@@ -1154,6 +1170,10 @@ package final class Service: @unchecked Sendable {
           uptime() + Self.moveSeconds
         )
       }
+      if case .moveIn = request {
+        leftover[peer] = Dictionary(
+          uniqueKeysWithValues: zip(waiting.entries.map(\.details.name), waiting.fingerprints))
+      }
       if request.isExport {
         let names = waiting.entries.map(\.details.name)
         exporting[peer] = (
@@ -1235,7 +1255,7 @@ package final class Service: @unchecked Sendable {
       // Worked out now, because the prompt may have been open for a while.
       let code = try OTP(stored: values[0]).code(at: date())
       return .code(digits: code.digits, seconds: code.seconds)
-    case .check, .export: break
+    case .check, .export, .moveIn: break
     case .deleteDamaged where waiting.setsAside:
       // As the prompt said, even if the file can be read again by now.
       try vault.setAside(waiting.problem!, uid: uid)
@@ -1459,7 +1479,7 @@ extension ServiceRequest {
       .lock:
       return []
     case .allow(let rule): return [rule.name]
-    case .read(let names, _): return names
+    case .read(let names, _), .moveIn(let names): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
     case .renameLogin(let from, let to, let code):
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
@@ -1497,7 +1517,7 @@ extension ServiceRequest {
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
       .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .ways, .expire, .notices,
-      .clearNotices, .lock:
+      .clearNotices, .lock, .moveIn:
       return nil
     }
   }
@@ -1520,7 +1540,7 @@ extension ServiceRequest {
       return false
     case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
       .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld,
-      .cancelDowngrade, .limit, .setDefault, .expire, .clearNotices:
+      .cancelDowngrade, .limit, .setDefault, .expire, .clearNotices, .moveIn:
       return true
     }
   }
@@ -1610,6 +1630,7 @@ extension ServiceRequest {
     case .list: return "list"
     case .check: return "check"
     case .finishMove: return "moved"
+    case .moveIn: return "move-in"
     case .export, .exportValue: return "backup"
     case .reopen, .verify: return "verify"
     case .compare: return "compare"
@@ -1652,8 +1673,10 @@ extension ServiceRequest {
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }
       let codes = entries.filter { EntryKind(rule: $0.rule) == .code }.count
-      return "Export all \(login + entries.count) credentials (\(entries.count) isolated"
-        + (codes > 0 ? ", including \(codes) authenticator setup key\(codes == 1 ? "" : "s"))" : ")")
+      return "Export all \(login + entries.count) credentials"
+        + (entries.isEmpty ? "" : " (\(entries.count) isolated")
+        + (codes > 0 ? ", including \(codes) authenticator setup key\(codes == 1 ? "" : "s")" : "")
+        + (entries.isEmpty ? "" : ")")
         + (risky ? ", including production," : "") + " to \(path)"
     case .allow(let rule): return rule.approval
     case .broker: return "GET \(entries.first?.rule ?? "") using \(list) and print the reply"
@@ -1664,6 +1687,11 @@ extension ServiceRequest {
       case .code: return grant?.codePrompt ?? ""
       }
     case .read(_, .move): return "move \(list) to the login Keychain"
+    case .moveIn(let names):
+      guard names.count > 1 else { return "move \(list) from the login Keychain into the vault" }
+      // The terminal shows the full list.
+      return "move \(names.count) credentials from the login Keychain into the vault"
+        + (list.utf8.count <= 100 ? ": \(list)" : "")
     case .compare: return "compare \(list) with its copy in the login Keychain"
     case .check: return "check that Touch ID works with isolated credentials"
     case .read(_, .output): return "give \(list) to another program or file"

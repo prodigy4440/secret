@@ -10,6 +10,12 @@ struct AccessFile {
   /// Changes whenever many grants are revoked, so that one being approved right then is dropped.
   private var revocation: URL { directory.appendingPathExtension("revoked") }
   private func lastRevocation() -> Data? { try? Data(contentsOf: revocation) }
+  func dropOpenApprovals() throws {
+    try FileManager.default.createDirectory(
+      at: revocation.deletingLastPathComponent(), withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    try Data(UUID().uuidString.utf8).write(to: revocation, options: .atomic)
+  }
 
   private func grantFiles() throws -> [URL] {
     guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
@@ -48,12 +54,7 @@ struct AccessFile {
     var marked = true
     if case .one = filter {
     } else {
-      do {
-        try FileManager.default.createDirectory(
-          at: revocation.deletingLastPathComponent(), withIntermediateDirectories: true,
-          attributes: [.posixPermissions: 0o700])
-        try Data(UUID().uuidString.utf8).write(to: revocation, options: .atomic)
-      } catch { marked = false }
+      do { try dropOpenApprovals() } catch { marked = false }
     }
     for url in try grantFiles() {
       let rule = try? load(url)

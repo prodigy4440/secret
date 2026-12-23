@@ -9,9 +9,12 @@ package enum Platform {
   package static func check() throws {}
   /// The pretend user types this file's content into the passphrase window, if there is one.
   fileprivate static var typed: Data? {
-    FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
+    if let text = setting["FIXTURE_PASSPHRASE"] { return Data(text.utf8) }
+    return FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
   }
-  package static var hasTouchID: Bool { access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
+  package static var hasTouchID: Bool {
+    setting["FIXTURE_NO_TOUCH"] == nil && access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0
+  }
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
@@ -73,12 +76,34 @@ package enum Platform {
     }
     if path == "broken" { throw Failure("Simulated service problem") }
     let vault = try Vault(root: URL(fileURLWithPath: path), sealing: sealing)
-    if !vault.isEnrolled(uid: getuid()) { try vault.enroll(EnclaveKeys.create(), uid: getuid()) }
-    let new = ServiceHost(service: Service(vault: vault), listener: .anonymous(), requirement: nil)
+    let service = Service(vault: vault)
+    if !vault.isEnrolled(uid: getuid()) {
+      try vault.enroll(EnclaveKeys.create(), uid: getuid())
+      if !hasTouchID, let typed { try setPassphrase(typed, service) }
+    }
+    let new = ServiceHost(service: service, listener: .anonymous(), requirement: nil)
     new.start()
     hosts.append(new)
     return ServiceClient(
       connection: NSXPCConnection(listenerEndpoint: new.listener.endpoint), requirement: nil)
+  }
+
+  /// What `service enroll --passphrase` does in two halves.
+  private static func setPassphrase(_ passphrase: Data, _ service: Service) throws {
+    let user = Peer(uid: getuid(), connection: UUID())
+    func send(_ message: ClientMessage, from peer: Peer) throws -> ServiceMessage {
+      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: peer))
+    }
+    let change = ClientMessage.request(.propose(.passphrase(passphrase)))
+    var reply = try send(change, from: user)
+    if case .locked(let locks) = reply {
+      let keys = try locks.map { try EnclaveKeys.unlock($0.lock, handle: $0.unlockingHandle, for: .index) }
+      _ = try send(.open(keys: keys), from: user)
+      reply = try send(change, from: user)
+    }
+    guard case .proposed(let code) = reply,
+      try send(.confirm(uid: getuid(), code: code), from: Peer(uid: 0, connection: UUID())) == .done
+    else { throw Failure("The pretend passphrase was not set: \(reply)") }
   }
 
   /// Shows what the user would see.

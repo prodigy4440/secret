@@ -52,6 +52,10 @@ let usage = """
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
   """
+  // Releases have no encrypted vault yet.
+  + (Platform.sealing
+    ? "\n  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"
+    : "")
 
 func mappings(_ options: [String], config: () throws -> String) throws -> [String: String] {
   var result = [String: String]()
@@ -258,6 +262,8 @@ struct CLI {
       try validate(args[2])
       _ = try store.authorize(name, "rename", force: production(args[2]), detail: args[2])
       try store.audit.begin("rename-to", args[2], native: store.native)
+      // A taken name is refused below, and then nothing may end.
+      if try !store.names().contains(args[2]) { try places.endAccess(to: [name, args[2]]) }
       try store.update(name, [kSecAttrAccount as String: args[2]])
     case ("copy", 2), ("pick", 1...2):
       let entry = args[0] == "copy" ? name : try pick(store.names(), query: name)
@@ -306,6 +312,7 @@ struct CLI {
       print(try store.read(name))
     case ("delete", 3) where args.last == "--yes":
       _ = try store.authorize(name, "delete")
+      try places.endAccess(to: [name])
       try store.delete(name)
     default: throw Failure(usage)
     }

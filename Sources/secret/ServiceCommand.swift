@@ -27,6 +27,13 @@ enum ServiceCommand {
       try approve()
       print("Approvals work with isolated credentials.")
     case ["uninstall"]: try uninstall()
+    #if FIXTURE
+      // Parts of `install` that need no administrator.
+      case ["finish-setup"]: finishSetup()
+      case ["choose-ways"]:
+        let ways = try chooseWays()
+        print([ways.touchID ? "touch" : "", ways.passphrase ? "passphrase" : ""].joined(separator: " "))
+    #endif
     // Started by launchd, or by the commands above.
     case ["run"]: try serve()
     case ["health"]:
@@ -94,13 +101,19 @@ enum ServiceCommand {
       Continue only if you trust this program. Your existing credentials are not changed.
       """)
     try ask("yes", "Type yes to continue: ")
-    let keys = try EnclaveKeys.create()
+    let ways = try chooseWays()
+    var keys = try EnclaveKeys.create()
+    if !ways.touchID {
+      keys = UserKeys(
+        signing: Data(), signingHandle: Data(), unlocking: keys.unlocking,
+        unlockingHandle: keys.unlockingHandle)
+    }
     let admin = try administrator("install", program: program, hashes: hashes)
     try send(keys, to: admin)
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      if !Platform.hasTouchID { try addPassphrase() }
+      if ways.passphrase { try addPassphrase(during: admin) }
       print("Approve this to finish.")
       try approve()
     } catch {
@@ -112,6 +125,38 @@ enum ServiceCommand {
     guard admin.wait() == 0 else { throw Failure("The service was not installed") }
     print("The service is installed.")
     linkProgram()
+    if Platform.sealing { finishSetup() }
+  }
+
+  /// Either one is enough later, and `enroll` can change them.
+  private static func chooseWays() throws -> (touchID: Bool, passphrase: Bool) {
+    guard Platform.sealing else { return (true, false) }
+    guard Platform.hasTouchID else { return (false, true) }
+    print(
+      """
+
+      How do you want to approve?
+        1  Touch ID (recommended)
+        2  A passphrase
+        3  Both
+      With both, either one is enough, so your credentials are only as safe as the weaker one. A program can
+      show a false window and learn a passphrase, but not a fingerprint.
+      """)
+    FileHandle.standardOutput.write(Data("Type a number, or press Return for 1: ".utf8))
+    switch readLine() {
+    case "", "1": return (true, false)
+    case "2": return (false, true)
+    case "3": return (true, true)
+    default: throw Denied("Cancelled")
+    }
+  }
+
+  /// The service is already installed, so a problem here must not look like a failed installation.
+  private static func finishSetup() {
+    do { try Places(Store()).setUpVault() } catch {
+      print("\(error)")
+      print("The service works. To continue later, run secret vault default and secret vault import")
+    }
   }
 
   private static func status() throws {
@@ -277,7 +322,7 @@ enum ServiceCommand {
     return ways[number - 1].way
   }
 
-  private static func addPassphrase(besides touchID: Bool = false) throws {
+  private static func addPassphrase(besides touchID: Bool = false, during install: Command? = nil) throws {
     if touchID {
       print(
         """
@@ -286,15 +331,21 @@ enum ServiceCommand {
         """)
     }
     print("Type the new passphrase in the window that opens, never in a terminal.")
-    try confirm(.passphrase(PassphraseWindow.new()), "The passphrase was not changed")
+    try confirm(.passphrase(PassphraseWindow.new()), "The passphrase was not changed", during: install)
   }
 
   /// Only the service can open the vault, and only an administrator can confirm the change. So the
   /// user proposes it, and the administrator's half repeats the code that the service gave.
-  private static func confirm(_ change: Proposal, _ message: String) throws {
+  /// While installing, the half that is already running does that.
+  private static func confirm(_ change: Proposal, _ message: String, during install: Command? = nil) throws {
     let reply = try ServiceClient.installed().send(.request(.propose(change)))
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    if let install {
+      try? install.input.write(contentsOf: Data("confirm \(code)\n".utf8))
+      guard install.line() == "confirmed" else { throw Failure(message) }
+      return
+    }
     let admin = try administrator("confirm")
     try? admin.input.write(contentsOf: Data((code + "\n").utf8))
     guard admin.wait() == 0 else { throw Failure(message) }

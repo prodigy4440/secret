@@ -16,7 +16,7 @@ package enum Client: String, Codable, CaseIterable {
 }
 
 package struct Workspace: Codable, Hashable {
-  let path: String
+  package let path: String
   let device: Int64
   let inode: UInt64
 

@@ -7,8 +7,15 @@ import VaultMac
 extension Platform {
   private static let setting = ProcessInfo.processInfo.environment
 
+  private static var times: [Move.Step: Int] = [:]
+
+  /// FIXTURE_STOP_MOVE names a step, and can say which time to stop there, such as "saved 3".
   static func reached(_ step: Move.Step) throws {
-    if setting["FIXTURE_STOP_MOVE"] == step.rawValue { _exit(9) }
+    times[step, default: 0] += 1
+    let plan = (setting["FIXTURE_STOP_MOVE"] ?? "").split(separator: " ")
+    if plan.first == step.rawValue[...], times[step] == plan.dropFirst().first.flatMap({ Int($0) }) ?? 1 {
+      _exit(9)
+    }
     if setting["FIXTURE_PAUSE_MOVE"] == step.rawValue {
       FileManager.default.createFile(atPath: "paused", contents: nil)
       while access("paused", F_OK) == 0 { usleep(20_000) }
