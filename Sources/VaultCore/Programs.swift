@@ -65,8 +65,14 @@ extension Program {
 
 extension Program {
   /// The list after `new` was added to `old`, or has replaced it. The same program somewhere else stays as
-  /// it was, and a new version replaces the old one.
+  /// it was, and a new version replaces the old one, unless the old one was named too.
   static func list(_ new: [Program], only: Bool, _ old: [Program]) -> [Program] {
+    let old = old.map { saved in
+      guard new.contains(where: { $0.path == saved.path && $0.identity != saved.identity }) else {
+        return saved
+      }
+      return new.first { $0.identity == saved.identity } ?? saved
+    }
     var list = only ? [] : old
     for program in new where !list.contains(where: { $0.identity == program.identity }) {
       list = list.filter { $0.path != program.path }

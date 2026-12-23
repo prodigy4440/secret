@@ -672,6 +672,19 @@ class ServiceTests: ServiceTestCase {
     XCTAssertEqual(try value("many/0"), .values(["v"]))
     now += 61
     assertDenied(try value("many/1"))
+    // `secret lock` ends it, and so does the total time, however slowly the values are read.
+    try start()
+    XCTAssertEqual(try value("app/a"), .values(["value-a"]))
+    XCTAssertEqual(try send(.request(.lock), from: other), .done)
+    assertDenied(try value("many/0"))
+    for number in 8..<33 { try add("many/\(number)", "v") }
+    try start()
+    var read = 0
+    while case .values = try value("many/\(read)") {
+      read += 1
+      now += 59
+    }
+    XCTAssertEqual(read, 31)
     try start()
     service.disconnected(client)
     assertDenied(try value("app/a"))

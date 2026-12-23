@@ -202,6 +202,21 @@ final class ProgramTests: ServiceTestCase {
     }
   }
 
+  func testAnotherProgramNowAtTheOldPath() throws {
+    let elsewhere = Program(path: "/opt/bin/tool-old", identity: tool.identity)
+    let update = Program(path: tool.path, identity: "cdhash H\"22\"")
+    for only in [true, false] {
+      try add("app/\(only)")
+      XCTAssertEqual(try send(.request(allow([tool, make], for: "app/\(only)"))), .done)
+      for new in [[elsewhere, update, make], [update, elsewhere, make]] {
+        XCTAssertEqual(try approve(allow(new, only: only, for: "app/\(only)")), .done)
+        XCTAssertEqual(Set(try XCTUnwrap(programs("app/\(only)"))), [elsewhere, update, make])
+        XCTAssertEqual(try programs("app/\(only)")?.count, 3)
+        XCTAssertEqual(try send(.request(allow([tool, make], for: "app/\(only)"))), .done)
+      }
+    }
+  }
+
   func testSeveralAreAddedInOneStep() throws {
     try add("app/key")
     XCTAssertEqual(try send(.request(allow([make], only: false))), .done)

@@ -56,7 +56,7 @@ package struct ProgramCheck {
     {
       let apple = "identifier \"\(name)\" and anchor apple"
       if try meet(parts, apple) {
-        guard !name.hasPrefix("com.apple.dt.xcode_select."), name != "com.apple.jstack" else {
+        guard !name.hasPrefix("com.apple.dt.xcode_select."), try !startsJava(path) else {
           throw Failure(
             "\(path) only starts another program, which would not be checked. Use that one by its full path. "
               + "For Xcode's, xcrun -f \(URL(fileURLWithPath: path).lastPathComponent) shows it")
@@ -77,6 +77,13 @@ package struct ProgramCheck {
       guard let hash = $0[kSecCodeInfoUnique as String] as? Data else { throw unsigned(path) }
       return "cdhash H\"\(hash.map { String(format: "%02x", $0) }.joined())\""
     }.joined(separator: " or ")
+  }
+
+  /// Apple's commands for Java share an identity, which has another name in each version of macOS. All of
+  /// them use this library to find the real one.
+  private static func startsJava(_ path: String) throws -> Bool {
+    let content = try Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped)
+    return content.range(of: Data("/JavaLaunching.framework/".utf8)) != nil
   }
 
   private static func unsigned(_ path: String) -> Failure {
