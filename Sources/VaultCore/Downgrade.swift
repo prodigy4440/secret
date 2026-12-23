@@ -197,6 +197,8 @@ extension Vault {
     if !plain.isPrepared(uid: uid) {
       try checkNoticed(vault, uid)
       try checkOldFiles(vault, uid)
+      // Before the user is asked for anything.
+      try checkTouchID(uid)
     }
     return DowngradePlan(
       isPrepared: plain.isPrepared(uid: uid), left: try sorted(vault).left, others: others)

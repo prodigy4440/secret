@@ -318,6 +318,8 @@ final class PassphraseServiceTests: ServiceTestCase {
     XCTAssertEqual(try send(typed(right, challenge(moving))), .done)
     // v0.7.0 knows only Touch ID.
     assertFailed(try send(.request(.propose(.downgrade))), "Touch ID")
+    // Said before anything is asked.
+    assertFailed(try send(.request(.downgradePlan)), "v0.7.0 needs Touch ID")
     guard case .status(_, enrolled: true, entries: 1) = try send(.status) else {
       return XCTFail("Not enrolled")
     }
