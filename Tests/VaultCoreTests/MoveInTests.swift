@@ -50,17 +50,19 @@ final class MoveInTests: ServiceTestCase {
     }
     let start = "from the login Keychain into the vault, where"
     XCTAssertEqual(try text(["a"], [open]), "move a \(start) it will open without asking")
-    XCTAssertEqual(try text(["a"], [session]), "move a \(start) it will ask once in each terminal")
+    XCTAssertEqual(
+      try text(["a"], [session]), "move a \(start) it will ask once in each terminal for up to 15 minutes")
     XCTAssertEqual(
       try text(["a", "b", "c", "d"], [open, session, open, .strictest]),
       "move 4 credentials \(start) 2 of them will open without asking and 1 of them will ask once in each "
-        + "terminal: a, b, c, d")
+        + "terminal for up to 15 minutes: a, b, c, d")
     // The service decides, not the client.
     XCTAssertEqual(try text(["app/prod/a"], [open]), "move app/prod/a from the login Keychain into the vault")
     let long = (10..<74).map { "some/long/name/\($0)" }
     XCTAssertTrue(try text(long, long.map { _ in open }).hasSuffix("64 of them will open without asking"))
     XCTAssertEqual(try send(.request(.setDefault(session))), .done)
-    XCTAssertEqual(try text(["a"], [open]), "move a \(start) it will ask once in each terminal")
+    XCTAssertEqual(
+      try text(["a"], [open]), "move a \(start) it will ask once in each terminal for up to 15 minutes")
     for limits in [[], [open, open], [Limits(mode: .session)], [Limits(mode: .open, minutes: 5)]] {
       assertFailed(try send(.request(.moveIn(names: ["a"], limits: limits))))
     }

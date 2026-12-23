@@ -1310,7 +1310,7 @@ def importing():
     out = run("vault", "import", "--apply", steps=BACKED_UP)
     assert out.count("rompt: ") == 1, out
     assert ("Service prompt: move 5 credentials from the login Keychain into the vault, "
-            "where 2 of them will ask once in each terminal: app/key, app/prod/key, app/touch, big, github/token") in out, out
+            "where 2 of them will ask once in each terminal for up to 15 minutes: app/key, app/prod/key, app/touch, big, github/token") in out, out
     assert "big: Expected 1" in out and "Moved 4 credentials into the vault" in out, out
     assert "value-" not in out and "tok_" not in out
     for hint in ("secret access allow codex app/key --expires 36h", str(work),
@@ -1466,6 +1466,11 @@ def later_groups():
     out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False, limit=60, FIXTURE_SERVICE_DENY="move 6 credentials")
     assert "Moved 64 of 70, then stopped: Authentication failed" in out and "Nothing was moved" not in out, out
     assert set(login()) == set(list(many)[64:]) and isolated() == list(many)[:64]
+    reset()
+    put(**many)
+    out = run("vault", "import", "--apply", steps=BACKED_UP, ok=False, limit=60,
+              FIXTURE_FAIL_READ="many/003", FIXTURE_SERVICE_DENY="move 6 credentials")
+    assert "Moved 63 of 70, then stopped" in out and "many/003: Simulated refusal" in out, out
     reset()
     put(**many)
     out = run("vault", "import", "--apply", steps=BACKED_UP, limit=60, FIXTURE_FAIL_READ="many/065")
@@ -1700,6 +1705,14 @@ def unreadable_access():
                 assert str(bad) in out and "new" not in login() and "Removed" not in out, (content, out)
             bad.unlink()
             assert names() == ["z"]
+        # Nothing of a file is imported, so that it can be imported again.
+        (work / "two.env").write_text("A=1\nB=2\n")
+        bad.write_text(newer({"name": "env/B"}))
+        into = ("import", str(work / "two.env"), "env", "--apply", "--keychain")
+        assert str(bad) in run(*into, service=service, ok=False) and "env/A" not in login()
+        bad.unlink()
+        run(*into, service=service)
+        assert {"env/A", "env/B"} <= set(login())
         bad.write_text(newer({"name": "another"}))
         run("rename", "z", "new", service=service)
         bad.unlink()

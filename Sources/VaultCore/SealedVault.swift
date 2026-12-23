@@ -188,7 +188,7 @@ package final class SealedVault {
       else { continue }
       software = `private`
       // Finishes an interrupted change. The next start tries again.
-      try? save(lock)
+      _ = try? save(lock)
       return
     }
     throw Failure("The vault could not be opened")

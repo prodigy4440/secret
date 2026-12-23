@@ -74,10 +74,14 @@ extension Move {
     for problem in problems { print("  " + problem.text) }
   }
 
-  private static let advice = """
-    Other programs cannot read the vault from disk. It cannot leave this Mac by itself. If the Mac is lost,
-    erased or repaired, the vault is gone, and only an encrypted backup can bring the credentials back.
-    """
+  private static let advice =
+    (Platform.hasChip
+      ? "Other programs cannot read the vault from disk. It cannot leave this Mac by itself."
+      : "Other programs cannot read the vault from disk. A copy of it is only as safe as your passphrase.")
+      + """
+       If the Mac is lost,
+      erased or repaired, the vault is gone, and only an encrypted backup can bring the credentials back.
+      """
   private static let exposed =
     "Programs could read these until now, so replace important ones at their provider."
 
@@ -175,6 +179,8 @@ extension Move {
     _ = try AccessFile().rules()
     var staying: [Problem] = []
     var moved = 0
+    var isDone = false
+    defer { if !isDone { show(staying) } }
     for start in stride(from: 0, to: arrivals.count, by: Self.groupSize) {
       let group = Array(arrivals[start..<min(start + Self.groupSize, arrivals.count)])
       let originals: [String: BackupEntry]
@@ -198,6 +204,7 @@ extension Move {
       staying += stopped
       moved += names.count - stopped.count
     }
+    isDone = true
     return (moved, staying)
   }
 

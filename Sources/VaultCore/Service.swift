@@ -646,6 +646,7 @@ package final class Service: @unchecked Sendable {
       guard let approved = arriving[peer]?[name], entry.limits.tightens(approved) else {
         throw Denied("\(name) opens more freely than you approved")
       }
+      let key = try vault.entryKeys([key], for: [entry], uid: peer.uid)[0]
       guard try entry.open(with: key).hasSameBytes(as: value) else { throw Failure.differ(name) }
       return .done
     case .verify(let name, let value, let key):
@@ -1845,7 +1846,11 @@ extension ServiceRequest {
       }
     case .read(_, .move): return "move \(list) to the login Keychain"
     case .moveIn(let names, _):
-      let ways: [(Mode, String)] = [(.open, "open without asking"), (.session, "ask once in each terminal")]
+      let longest = limits.filter { $0.mode == .session }.compactMap(\.minutes).max() ?? 0
+      let ways: [(Mode, String)] = [
+        (.open, "open without asking"),
+        (.session, "ask once in each terminal for up to \(longest) minutes"),
+      ]
       let how = ways.compactMap { mode, text in
         let count = limits.filter { $0.mode == mode }.count
         return count == 0 ? nil : (names.count == 1 ? "it" : "\(count) of them") + " will " + text
