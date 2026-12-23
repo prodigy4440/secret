@@ -79,6 +79,8 @@ package final class SealedVault {
   private var settingsFile: URL { folder.appendingPathComponent("settings") }
   private var lockFiles: [URL] { ["lock", "lock.copy"].map { folder.appendingPathComponent($0) } }
   private var triesFile: URL { folder.appendingPathComponent("tries") }
+  private var alertsFile: URL { folder.appendingPathComponent("alerts") }
+  private var moreAlertsFile: URL { folder.appendingPathComponent("alerts.more") }
 
   // MARK: Key
 
@@ -354,6 +356,56 @@ package final class SealedVault {
       to: settingsFile, replacing: true)
   }
 
+  // MARK: Alerts about decoys
+
+  /// The user has to know if they are damaged, but that must not keep new ones from being saved. `unread`
+  /// has the files that cannot be read now or need a newer version.
+  func alerts() throws -> (all: Alerts, unread: [URL], damaged: [URL]) {
+    let key = try opened()
+    var all = Alerts()
+    var unread: [URL] = []
+    var damaged: [URL] = []
+    for file in [alertsFile, moreAlertsFile] where files.exists(file) {
+      do {
+        all.add(try Alerts.decode(Record.open(read(file), .alerts, id: Self.settingsID, key: key)))
+      } catch is Damaged {
+        all.lost = true
+        damaged.append(file)
+      } catch { unread.append(file) }
+    }
+    return (all, unread, damaged)
+  }
+
+  /// Never replaces or deletes a file that could not be read. What is new then waits in the other one.
+  /// Which one is used, and its size, must not depend on what is in them.
+  func save(_ alerts: Alerts, unread: [URL]) throws {
+    guard let file = [alertsFile, moreAlertsFile].first(where: { !unread.contains($0) }) else {
+      throw Failure("The alerts about decoys can be neither read nor saved. Run secret decoy clear")
+    }
+    // Without `reached`, which is for the steps of a change to a credential.
+    try files.write(
+      Record.seal(alerts.encoded(), .alerts, id: Self.settingsID, key: opened()), to: file, replacing: true
+    ) { _ in }
+    guard file == alertsFile, !unread.contains(moreAlertsFile), files.exists(moreAlertsFile) else { return }
+    // A failure must be known, because these would count again each time.
+    try files.delete(moreAlertsFile)
+    try files.flush(folder)
+  }
+
+  /// Only after the user agreed to do without them, or they would be mentioned for ever. Damaged ones too,
+  /// because nothing can replace a folder, and no credential could be used again.
+  func setAlertsAside(unread: Bool, damaged: Bool) throws {
+    let found = try alerts()
+    let aside = (unread ? found.unread : []) + (damaged ? found.damaged : [])
+    guard !aside.isEmpty else { return }
+    try files.makeFolder(damagedFolder)
+    for file in aside {
+      try files.rename(file, to: damagedFolder.appendingPathComponent("alerts-" + Record.newID()))
+    }
+    try files.flush(damagedFolder)
+    try files.flush(folder)
+  }
+
   // MARK: Credentials
 
   /// Every credential, and those that cannot be used. A name that two records have belongs to
@@ -385,7 +437,7 @@ package final class SealedVault {
           if kind == .unresolved { _ = try attempt(id, data, key) }
           others[id] = (state, kind)
           continue
-        case .key, .lock, .settings, .tries, .note, .history, .last: throw Damaged()
+        case .key, .lock, .settings, .tries, .alerts, .note, .history, .last: throw Damaged()
         }
         let found = try load(id, data: data, key: key)
         let item = Item(id: id, details: found.details, limits: found.limits, note: found.note)
@@ -760,6 +812,12 @@ package final class SealedVault {
       }
       return DamagedEntry(id: id, name: name.flatMap { Vault.id($0) == id ? $0 : nil })
     }
+  }
+
+  /// Those that are known to be decoys.
+  func decoysSetAside() throws -> Set<String> {
+    let key = try opened()
+    return try Set(setAsideIDs().filter { (try? details($0, in: damagedFolder, key: key))?.kind == .decoy })
   }
 
   private func setAsideEntry(_ id: String) throws -> DamagedEntry {

@@ -13,6 +13,8 @@ vault/
   lock, lock.copy   only without a security chip: the user's private key, locked with a passphrase
   settings
   tries                 only after a passphrase was set up
+  alerts                after the first request for any credential
+  alerts.more           only while `alerts` cannot be read
   records/ID        a credential, a grant or a change with an unknown result
   notes/ID          the note of the credential with the same ID
   history/NUMBER    history, in parts numbered from 1 with no zeros in front
@@ -35,9 +37,9 @@ bytes before the newline.
 | Field | Meaning |
 |---|---|
 | `format` | `secret-vault` |
-| `id` | The ID in the file name. 32 zeros for `settings`, `tries` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
+| `id` | The ID in the file name. 32 zeros for `settings`, `tries`, `alerts` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
 | `minimum` | The lowest version of this format that a reader must know. Now 1 |
-| `type` | `key`, `lock`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `type` | `key`, `lock`, `settings`, `tries`, `alerts`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
 | `version` | The version of this format that wrote the file. Now 1 |
 
 Only `key`, `lock` and `tries` have more fields. All of them are strings, and they are described below.
@@ -121,8 +123,9 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 | `minutes` | New: 5 to 480. Only with `session`, and required there |
 | `programs` | New: 1 to 20 objects with `path` and `identity`. If it is missing, every program |
 
-`kind` must agree with `rule`: a rule that is empty or `touch` is a `password` or a `decoy`, `otp` is a
-`code`, and any other is a `broker`.
+`kind` must agree with `rule`: a rule that is empty or `touch` is a `password`, `otp` is a `code`, and any
+other is a `broker`. A `decoy` can have any rule but `otp`, because changing its rule must work as for any
+other credential.
 
 A credential with `programs` can be used only by `secret run` with one of them, by `broker` and by
 agent access. A code never has them, because `run` cannot use one: adding it, and opening a backup that has
@@ -187,6 +190,37 @@ refuses less than 65,536 KiB or 3 passes, and more than 524,288 KiB or 16 passes
 This file has no box. `wrong` in its line is how many wrong passphrases were tried since the last right
 one, because without a chip it is needed while the vault is locked. It is counted before a passphrase is
 checked. If this file is damaged, the longest wait applies.
+
+### `alerts`
+
+Requests for decoys since the user last cleared the alerts. Apart from the notes, so that deleting a decoy does
+not delete its alert.
+
+| Field | Meaning |
+|---|---|
+| `alerts` | One object for each decoy: its ID as `credential`, its `name` at the last request, and `uses` as in a note |
+| `backup` | `uses` for the backups that were requested and not approved, if there were decoys. Left out otherwise |
+| `dropped` | How many older requests are no longer listed. Left out if there are none |
+| `lost` | `true` if an earlier file was damaged. Left out otherwise |
+
+The file is written before the answer to every request for a credential, even if nothing in it changes. Otherwise
+a full disk would show which credentials are decoys. If it cannot be written, the request fails.
+
+The content always has 36,000 bytes, with spaces after the JSON. Otherwise a disk that is almost full would show
+it too, because only an alert makes the content longer. At most 100 decoys are listed. Those with the oldest last
+request make room for newer ones and are counted in `dropped`.
+
+A damaged file is replaced, with `lost`. One that cannot be read now, or that needs a newer version, is not
+replaced. New alerts then go to `alerts.more`, which has the same content and size, and is added to `alerts` as
+soon as both can be read. So this stops no request or backup. `alerts.more` is also never replaced or deleted
+unless it could be read or is damaged. If neither can be read, every request for a credential fails.
+
+When the user clears the alerts, a file that still cannot be read, or is damaged, is moved to
+`damaged/alerts-ID`, with a new ID. It is never used again. This also helps if there is a folder in its place,
+which nothing can replace.
+
+A real value that is stored in a decoy, for example with `secret rotate`, stays a decoy. Going back to v0.7.0
+leaves it out like every decoy.
 
 ### `grant`
 
@@ -300,16 +334,17 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
 | `name`, `value`, `description`, `rule` | 1 | As in the vault. All are always there |
 | `place` | 2 | `service` or `login`, for the login Keychain. Required |
 | `username` | 3 | Only for a password with the place `service` |
-| `kind` | 4 | As in the vault. Required, and must agree with `rule` |
+| `kind` | 4 | As in the vault. Required, and must agree with `rule` in the same way. `decoy` only with the place `service` |
 | `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
 | `minutes` | 4 | 5 to 480. Only with `session`, and required there |
 | `programs` | 4 | 1 to 20 [programs](#credential) with `path` and `identity`, only with the place `service`. If it is missing, every program |
 | `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
 
 - In version 4, optional fields without a value are left out. A file with a repeated field is refused.
-- **Decoys cannot be used yet.** A version that does not have them refuses a file with the kind `decoy`, and
-  names the credential. It does the same for a field, kind or mode that it does not know. Nothing of such a
-  file is restored. It also refuses to back up such a credential.
+- **Decoys stay decoys.** The kind is only in the encrypted content, and the service says it only after the
+  approval of a backup.
+- A file with a field, kind or mode that the version does not know is refused, with the name of the credential.
+  Nothing of it is restored, so an older version never restores a decoy as a real credential.
 - A credential whose two lists of programs share none cannot be backed up, because an empty list is not
   allowed in the file. The user has to choose again first.
 - If the settings of a credential are damaged, the prompt for the backup says that limits are unknown. The
@@ -346,4 +381,8 @@ change the identity. If only the path is the same, the preview mentions it.
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
 dates are left out and listed, and codes are skipped. A credential with `programs` loses its limit there, so
 that a Mac that cannot use the service can still get it back. The preview shows which limit is lost. Before
-anything is written, the user must type `yes`, because every program can then ask for these credentials.
+anything is written, the user must type `yes`, because every program can then ask for these credentials. A decoy is
+skipped there, because it would look like a real credential.
+
+A decoy comes back as a decoy, with the value in the file. The preview says which ones are decoys, after the
+passphrase of the file was typed.

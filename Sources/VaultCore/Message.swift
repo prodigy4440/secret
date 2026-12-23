@@ -22,7 +22,9 @@ package enum ServiceRequest: Codable, Equatable {
   case list(after: String)
   case add(
     name: String, value: String, description: String, rule: String, username: String? = nil,
-    limits: Limits? = nil, expires: String? = nil)
+    limits: Limits? = nil, expires: String? = nil,
+    /// Only for one that comes back from a backup. Nil for every other one, so that nothing older changes.
+    isDecoy: Bool? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -89,6 +91,13 @@ package enum ServiceRequest: Codable, Equatable {
   /// Uses of open credentials.
   case notices
   case clearNotices
+  /// Saves a made-up credential, to notice programs that look for some.
+  case addDecoy(name: String)
+  /// The names of all decoys. Always needs an approval.
+  case decoys
+  /// Requests for decoys.
+  case alerts
+  case clearAlerts
   /// Ends every session and every approval that agents still have. Needs no approval.
   case lock
   /// Changes nothing. Setup uses it to prove that approvals work.
@@ -190,9 +199,15 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case limits(Limits)
   case ways(touchID: Bool, passphrase: Bool)
   case notices([Notice])
+  /// `lost` if earlier ones were damaged, `unreadable` if there are others that cannot be read now. One
+  /// without a name is about backups, which ask for every decoy.
+  /// `dropped` counts older requests that are no longer listed.
+  case alerts([Notice], dropped: Int, lost: Bool, unreadable: Bool)
   /// The request was carried out, but the user should know this.
   case warning(String, ServiceMessage)
   case values([String])
+  /// The same for `exportValue`, if it is a decoy. Only after the approval of a backup.
+  case decoy(String)
   /// `seconds` says how much longer the code is current.
   case code(digits: String, seconds: Int)
   case history(Data, more: Bool)
@@ -238,7 +253,7 @@ package struct IsolatedEntry: Codable, Equatable {
   package var kind: EntryKind { EntryKind(rule: rule) }
 }
 
-/// Uses of one open credential.
+/// Uses of one open credential, or requests for one decoy.
 package struct Notice: Codable, Equatable {
   package let name: String
   package let count: Int

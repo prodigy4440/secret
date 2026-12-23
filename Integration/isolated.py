@@ -1334,7 +1334,7 @@ def isolated_names():
 
 
 def modes_and_notices():
-    if os.environ.get("FIXTURE_PLAIN"):
+    if PLAIN:
         reset()
         run("generate", "app/a")
         for args in (["edit", "app/a", "--mode", "open"], ["edit", "app/a", "--expires", "2030-01-01"],
@@ -1893,7 +1893,7 @@ def help_is_unchanged():
 
 
 def allowed_programs():
-    if os.environ.get("FIXTURE_PLAIN"):
+    if PLAIN:
         reset()
         run("generate", "app/a")
         for name in ("/bin/ls", "any"):
@@ -2038,6 +2038,258 @@ def allowed_programs():
     assert unknown in out and "\nran" in out, out
 
 
+def decoys_and_alerts():
+    if PLAIN:
+        reset()
+        run("generate", "app/a")
+        # Exactly what any unknown command says.
+        assert run("decoy", "list", ok=False) == run("no-such-command", ok=False)
+        assert "ALERT" not in run("get", "app/a") + run("notices")
+        return
+    denied = {"FIXTURE_SERVICE_DENY": "1"}
+    reset()
+    run("generate", "app/one")
+    assert "as a decoy" in run("decoy", "add", "app/two", **denied)
+    run("generate", "aws/prod/real-key")
+    run("decoy", "add", "aws/prod/root-key", **denied)
+    assert "production name" in run("decoy", "add", "aws/prod/other", "--mode", "open", ok=False)
+    for bad in (["add", "--mode"], ["add", "a", "--mode"], ["add", "a", "open"], ["add", "../a"], ["remove", "a"], []):
+        run("decoy", *bad, ok=False)
+
+    # Which ones they are needs an approval. Everything else looks the same.
+    assert "app/two" not in run("decoy", "list", ok=False, **denied)
+    out = run("decoy", "list")
+    assert "Service prompt: show which credentials are decoys" in out
+    assert out.splitlines()[-2:] == ["app/two", "aws/prod/root-key"], out
+
+    def same(*args, **more):
+        """Compares what a program sees, which does not have a terminal."""
+        seen = []
+        for name in ("app/one", "app/two"):
+            settings = {**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault), **more}
+            done = subprocess.run([program, *(name if arg is None else arg for arg in args)], env=settings,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            text = done.stdout + "".join(
+                line for line in done.stderr.splitlines(True) if not line.startswith("Service prompt: "))
+            lines = [line for line in text.replace(name, "NAME").splitlines()
+                     if not line.startswith(("Updated", "Last used"))]
+            seen.append((done.returncode, lines))
+        assert seen[0] == seen[1], (args, seen)
+        return seen[0]
+
+    for args in (["info", None], ["exists", None, "--json"], ["list", None], ["list", None, "--json"], ["search", None],
+                 ["otp", None], ["broker", None], ["validate", "none"]):
+        same(*args)
+    same("get", None, **denied)
+    same("info", None)
+    history = [line.split(" ", 1)[1] for line in run("history").splitlines()
+               if " app/" in line and line.endswith("(service)")]
+    assert history
+    assert [line.replace("one", "two") for line in history if "app/one" in line] == [
+        line for line in history if "app/two" in line], history
+    assert "decoy" not in "".join(history)
+    assert "already exists" in run("decoy", "add", "app/one", ok=False)
+    # `broker`, `otp` and `get` asked for its value. `info` and lists cannot tell.
+    out = run("version")
+    assert "ALERT: 3 requests for the decoy app/two, last 20" in out and "secret decoy clear" in out, out
+    run("decoy", "clear")
+    assert "ALERT" not in run("list")
+
+    # The prompt tells the user, and cancelling hides nothing, also not for the next prompts.
+    sentence = "Service prompt: This is a decoy. A program is looking for credentials"
+    out = run("get", "aws/prod/root-key", ok=False, **denied)
+    assert sentence in out and "ALERT: 1 request for the decoy aws/prod/root-key" in out, out
+    run("run", "--env", "V=app/two", "--", "/bin/sh", "-c", ":")
+    for args in (["list"], ["--help"], ["doctor"], ["version"], ["history"], ["get", "no/such"], ["notices"],
+                 ["info", "app/one"], ["no-such-command"]):
+        out = run(*args, ok=args[0] not in ("get", "no-such-command"))
+        assert out.count("ALERT: ") == 2 and 'by run for a program that was called "sh"' in out, (args, out)
+    assert "ALERT: a program asked for 2 decoys" in run("get", "app/one")
+    # A script sees none of this.
+    settings = {**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)}
+    script = subprocess.run([program, "list"], env=settings, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert "ALERT" not in script.stdout + script.stderr
+    run("decoy", "clear", ok=False, **denied)
+    assert "ALERT: " in run("list")
+    run("decoy", "clear")
+    assert "No alerts" in run("decoy", "clear", ok=False)
+
+    # Only the newest are shown, and the list shows all.
+    for number in range(7):
+        run("decoy", "add", f"many/n{number}")
+        run("get", f"many/n{number}", ok=False, **denied)
+    out = run("list")
+    assert out.count("ALERT: ") == 5 and "many/n6, last" in out and "many/n1, last" not in out, out
+    assert "and 2 more. See secret decoy list" in out, out
+    out = run("decoy", "list")
+    assert out.count("secret: ALERT: ") == 7 and "more. See" not in out, out
+    run("decoy", "clear")
+    for number in range(7):
+        run("delete", f"many/n{number}", "--yes")
+    run("decoy", "clear")
+
+    # Without a name in the command, it asks, so that the shell history does not have it.
+    assert "no shell history" in run("decoy", ok=False)
+    out = run("decoy", "add", steps=[("root-key): ", "asked/one\n")])
+    assert "Saved asked/one as a decoy" in out
+    out = run("decoy", "add", "--mode", "session", steps=[("root-key): ", "asked/two\n")])
+    assert "asked/two: session" in out, out
+    out = run("decoy", "list")
+    assert "asked/one" in out and "asked/two" in out
+    for name in ("asked/one", "asked/two"):
+        run("delete", name, "--yes")
+    run("decoy", "clear")
+
+    # Alerts of another version stay, stop nothing, and the user is told.
+    [saved] = vault.rglob("alerts")
+    kept = saved.read_bytes()
+    saved.chmod(0)
+    out = run("get", "app/one")
+    assert out.count("ALERT: the alerts about decoys cannot be read now") == 2, out
+    saved.chmod(0o600)
+    saved.write_bytes(kept)
+    assert "ALERT" not in run("list")
+    # One that stays unreadable can be cleared, with nothing else to clear.
+    saved.chmod(0)
+    out = run("decoy", "clear")
+    assert "clear the alerts about decoys, also those that cannot be read now" in out, out
+    assert "ALERT" not in run("list") + run("get", "app/one")
+    [aside] = vault.rglob("damaged/alerts-*")
+    aside.unlink()
+
+    # An open one asks nobody. Its value is saved nowhere in readable form.
+    run("decoy", "add", "github/token", "--mode", "open")
+    assert "(isolated, open)" in run("list", "github/")
+    out = run("run", "--env", "V=github/token", "--", "/bin/sh", "-c", 'echo "<$V>"', **denied)
+    made = out.split("<", 1)[1].split(">")[0]
+    assert len(made) == 40 and "Service prompt" not in out and "ALERT: 1 request" in out
+    for file in work.rglob("*"):
+        if file.is_file() and not file.is_symlink():
+            assert made.encode() not in file.read_bytes(), file
+    # Deleting it does not delete the alert.
+    run("delete", "github/token", "--yes")
+    assert "2 requests for the decoy github/token" in run("list")
+    # Agents see nothing that they were not allowed to use.
+    asked = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "secret_list", "arguments": {}}}
+    start = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}
+    ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    lines = "".join(json.dumps(one) + "\n" for one in (start, ready, asked))
+    out = subprocess.run([program, "mcp"], input=lines, env=settings, capture_output=True, text=True, timeout=20)
+    assert '"id":1' in out.stdout.replace(" ", "") and "app/" not in out.stdout and "decoy" not in out.stdout, out
+    assert "ALERT" not in out.stderr
+
+
+def backups_keep_decoys():
+    if PLAIN:
+        return
+    denied = {"FIXTURE_SERVICE_DENY": "1"}
+    reset()
+    file = work / "decoys.backup"
+    file.unlink(missing_ok=True)
+    run("set", "app/real", steps=[(HIDDEN, "value-real\n")])
+    run("decoy", "add", "app/trap", "--mode", "open")
+    run("decoy", "add", "app/broker")
+    run("protect", "app/broker", URL)
+    run("edit", "app/trap", "--program", "/bin/sh")
+    run("decoy", "clear", ok=False, **denied)
+    run("decoy", "clear")
+
+    def trap():
+        out = run("run", "--env", "V=app/trap", "--", "/bin/sh", "-c", 'echo "<$V>"')
+        return out.split("<", 1)[1].split(">")[0]
+    value = trap()
+    run("decoy", "clear")
+
+    def shown(out):
+        """Without the prompt, which only the user sees."""
+        return "".join(line for line in out.splitlines(True) if not line.startswith("Service prompt: "))
+    out = run("backup", str(file), steps=twice, ok=False, **denied)
+    assert "2 of them are decoys" in out and "decoys" not in shown(out).split("ALERT")[0], out
+    assert "ALERT: a backup was requested, last" in out and not file.exists(), out
+    run("decoy", "clear")
+    out = run("backup", str(file), steps=twice)
+    assert "Backed up 3" in out and "It includes 2 decoys" in out and "ALERT" not in out, out
+    assert b"decoy" not in file.read_bytes() and version(file.name) == 4
+
+    restore = ["restore", str(file)]
+    assert "decoy" not in run(*restore, steps=[("Backup passphrase: ", "another passphrase\n")], ok=False)
+    out = run(*restore, steps=first)
+    assert out.count("(a decoy in the file)") == 2 and "exists  app/real\n" in out, out
+    reset()
+    out = run(*restore, steps=first)
+    assert "new     app/trap (isolated, decoy, open" in out and "new     app/real (isolated, ask)" in out, out
+    assert "new     app/broker (isolated, decoy, broker only, ask)" in out, out
+    out = run(*restore, "--apply", steps=first + [("Type open", "open\n")])
+    # Nobody asked for one. The user has just chosen its mode.
+    assert "Restored 3 of 3" in out and "ALERT" not in out, out
+    out = run("decoy", "list")
+    assert out.split("decoys\n")[1].split() == ["app/broker", "app/trap"], out
+    assert trap() == value and 'Programs "/bin/sh"\n' in run("info", "app/trap")
+    assert "can be used only by" in run("get", "app/trap", ok=False)
+
+    # They would look real there.
+    reset()
+    out = run(*restore, "--apply", "--keychain", steps=first)
+    for name in ("app/trap", "app/broker"):
+        assert f"skipped {name}. It is a decoy" in out, out
+    assert set(login()) == {"app/real"} and "2 credentials left out" in out, out
+    # Only what is restored loses a limit, so nobody has to accept that for a decoy.
+    assert "Every program" not in out and "without its limit" not in out and "Type yes" not in out, out
+    out = run(*restore, "--apply", steps=first, service=None)
+    assert "Decoys are left out there" in out and set(login()) == {"app/real"}, out
+    # Together with a real one that has a limit.
+    reset()
+    run(*restore, "--apply", steps=first + [("Type open", "open\n")])
+    run("edit", "app/real", "--program", "/bin/ls")
+    limited = work / "limited.backup"
+    assert "It includes 2 decoys" in run("backup", str(limited), steps=twice)
+    reset()
+    out = run("restore", str(limited), "--apply", "--keychain", steps=first + YES)
+    assert "Every program can then ask for these there: app/real\n" in out and out.count("without its limit") == 1, out
+    assert "skipped app/trap. It is a decoy" in out and set(login()) == {"app/real"}, out
+
+
+def existing_names_get_no_advice_from_decoys():
+    if PLAIN:
+        return
+    compared = "Values of existing entries were not compared with the file.\n"
+    reset()
+    file = work / "advice.backup"
+    file.unlink(missing_ok=True)
+    run("decoy", "add", "app/trap", "--mode", "open")
+    run("edit", "app/trap", "--program", "/bin/ls")
+    run("edit", "app/trap", "--expires", "2030-01-01")
+    run("decoy", "add", "site/password")
+    run("login", "edit", "site", "--username", "made-up@example.com")
+    run("set", "app/real", steps=[(HIDDEN, "value\n")])
+    run("edit", "app/real", "--mode", "session")
+    run("backup", str(file), steps=twice)
+    # Real ones under the same names. Those settings and that username are not for them.
+    for place in ("service", "login"):
+        reset()
+        for name in ("app/trap", "site/password", "app/real"):
+            run("set", name, *(["--login"] if place == "login" else []), steps=[(HIDDEN, "mine\n")])
+        for args in ([], ["--apply"], ["--keychain"]):
+            out = run("restore", str(file), *args, steps=first)
+            lines = out.replace("\r", "").splitlines()
+            at = lines.index("exists  app/trap (a decoy in the file)")
+            assert "exists  site/password (a decoy in the file)" in lines, out
+            assert "made-up@example.com" not in out and "username" not in out, out
+            assert "secret edit app/trap" not in out and not lines[at + 1].startswith(" "), out
+            assert out.count(compared) == 1, out
+            # What the file has for a real one still helps.
+            assert ("secret edit app/real --mode session" in out) == (place == "service"), out
+    # The same words if what exists is a decoy, and none if nothing exists.
+    reset()
+    run("decoy", "add", "app/real")
+    out = run("restore", str(file), steps=first)
+    assert "exists  app/real\n" in out and out.count(compared) == 1, out
+    assert "decoy" not in "".join(line for line in out.splitlines() if "app/real" in line), out
+    reset()
+    assert compared not in run("restore", str(file), steps=first)
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
@@ -2049,7 +2301,8 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
               backing_up_logins, backups_keep_modes, backups_keep_programs, interrupted_restores,
-              modes_and_notices, allowed_programs):
+              modes_and_notices, allowed_programs, decoys_and_alerts, backups_keep_decoys,
+              existing_names_get_no_advice_from_decoys):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:
