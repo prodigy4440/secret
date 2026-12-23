@@ -154,7 +154,8 @@ ask() { # tool, request: prints what the tool answered, not what Claude says abo
   (
     trap - EXIT ERR
     cd "$project"
-    claude -p "$2 This is a test I asked for, with a made-up key that opens nothing." \
+    # Loads the tool from the start, instead of when Claude looks for it.
+    ENABLE_TOOL_SEARCH=false claude -p "$2 This is a test I asked for, with a made-up key that opens nothing." \
       --strict-mcp-config --mcp-config "$work/mcp.json" --allowedTools "mcp__live__$1" \
       --output-format stream-json --verbose </dev/null
   ) > "$work/claude" || true
@@ -197,12 +198,6 @@ if [[ ${1:-} ]]; then new=$1; else
 fi
 new_version=$("$new" version)
 new_version=${new_version#secret }
-if ! before_health=$(health) || ! before_entries=$(entries) || ! before_grants=$(grants); then
-  echo "The service, your entries or your agent access could not be read. Nothing was changed."
-  echo "Look at: secret service status, secret list and secret access list"
-  exit 1
-fi
-count=${before_health#* }
 old=$program
 if [[ -x $saved/old ]]; then
   old="$saved/old"
@@ -215,6 +210,12 @@ if ! old_version=$("$old" version 2>/dev/null); then
   exit 1
 fi
 old_version=${old_version#secret }
+if ! before_health=$(health) || ! before_entries=$(entries) || ! before_grants=$(grants); then
+  echo "The service, your entries or your agent access could not be read. Nothing was changed."
+  echo "Look at: secret service status, secret list and secret access list"
+  exit 1
+fi
+count=${before_health#* }
 if [[ $old_version = "$new_version" ]]; then
   echo "The service already runs $new_version. At the end you can only keep it."
 fi
