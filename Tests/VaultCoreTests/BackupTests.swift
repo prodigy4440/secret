@@ -398,7 +398,7 @@ final class BackupTests: XCTestCase {
     }
     // In other encodings, a part of a character can look like a quotation mark.
     let hidden = row(#","kind":"password","kind":"decoy","mode":"open""#)
-      .replacingOccurrences(of: #""description":"""#, with: #""description":"\u{2200}::::""#)
+      .replacingOccurrences(of: #""description":"""#, with: #""description":"\#u{2200}::::""#)
     for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian] {
       let content = try XCTUnwrap(#"{"entries":[\#(hidden)]}"#.data(using: encoding))
       let file = try Backup.encrypt(content, passphrase: Self.passphrase, cost: Self.cost)
