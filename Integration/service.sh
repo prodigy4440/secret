@@ -387,6 +387,16 @@ check "the older entry is unchanged" test "$(value)" = "$kept"
 if service "$link" '' enroll --touch-id; then ok "a new Touch ID key for the vault"; else bad "a new Touch ID key for the vault"; fi
 check "it opens the older entry" test "$(value)" = "$kept"
 
+echo "Checking the guided live check of the vault, from v0.7.0"
+check "prepared again" service "$link" yes downgrade
+check "v0.7.0 runs" service "$work/previous" yes update
+# The first run is stopped while its passphrase is set. The second one removes what is left of it.
+for run in passphrase keep; do
+  if python3 Integration/vault_live.py "$secret" $run > "$work/output" 2>&1; then ok "live check: $run"; else bad "live check: $run"; fi
+done
+check "the new version stays" sudo cmp "$folder/bin/secret" "$secret"
+check "the older entry is unchanged" test "$(value)" = "$kept"
+
 echo "Checking a passphrase"
 pass() { printf '%s' "$1" > "$plan-passphrase"; }
 restart() { sudo launchctl kickstart -k system/local.secret.service; sleep 1; }
