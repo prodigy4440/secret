@@ -9,9 +9,12 @@ package enum Platform {
   package static func check() throws {}
   /// The pretend user types this file's content into the passphrase window, if there is one.
   fileprivate static var typed: Data? {
-    FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
+    setting["FIXTURE_PASSPHRASE"].map { Data($0.utf8) }
+      ?? FileManager.default.contents(atPath: "/private/tmp/\(marker)-passphrase")
   }
-  package static var hasTouchID: Bool { access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
+  package static var hasTouchID: Bool {
+    setting["FIXTURE_PASSPHRASE"] == nil && access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0
+  }
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
@@ -74,11 +77,21 @@ package enum Platform {
     if path == "broken" { throw Failure("Simulated service problem") }
     let vault = try Vault(root: URL(fileURLWithPath: path), sealing: sealing)
     if !vault.isEnrolled(uid: getuid()) { try vault.enroll(EnclaveKeys.create(), uid: getuid()) }
-    let new = ServiceHost(service: Service(vault: vault), listener: .anonymous(), requirement: nil)
+    let service = Service(vault: vault)
+    let new = ServiceHost(service: service, listener: .anonymous(), requirement: nil)
     new.start()
     hosts.append(new)
-    return ServiceClient(
+    let client = ServiceClient(
       connection: NSXPCConnection(listenerEndpoint: new.listener.endpoint), requirement: nil)
+    if let passphrase = setting["FIXTURE_PASSPHRASE"],
+      case .ways(_, false) = try client.send(.request(.ways)),
+      case .proposed(let code) = try client.send(.request(.propose(.passphrase(Data(passphrase.utf8)))))
+    {
+      // As the administrator's half of `enroll`.
+      let confirm = try Wire.encode(ClientMessage.confirm(uid: getuid(), code: code))
+      _ = service.handle(confirm, from: Peer(uid: 0, connection: UUID()))
+    }
+    return client
   }
 
   /// Shows what the user would see.

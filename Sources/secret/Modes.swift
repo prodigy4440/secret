@@ -1,6 +1,13 @@
 import Foundation
 import VaultCore
 
+extension Limits {
+  /// As `secret edit` takes them.
+  var options: String {
+    "--mode \(mode.rawValue)" + (minutes.map { " --minutes \($0)" } ?? "")
+  }
+}
+
 /// How isolated credentials are opened, and what is remembered about each one.
 extension Places {
   private static let sessionMinutes = 15

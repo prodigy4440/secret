@@ -52,7 +52,7 @@ package struct SavedPassphrase: Codable, Equatable {
 
     static let minimum = Cost(memory: 65_536, passes: 3)
     /// Settings from elsewhere must not use up the memory or take minutes.
-    static let maximum = Cost(memory: 1_048_576, passes: 16)
+    static let maximum = Cost(memory: 524_288, passes: 16)
 
     func check() throws {
       guard (Self.minimum.memory...Self.maximum.memory).contains(memory),
@@ -61,7 +61,7 @@ package struct SavedPassphrase: Codable, Equatable {
     }
 
     /// Slow enough that one try takes about half a second here. Memory first, because that also slows
-    /// down special hardware.
+    /// down special hardware. At most half the memory that is accepted.
     static func chosen(_ seconds: (Cost) -> TimeInterval) -> Cost {
       var cost = minimum
       var taken = seconds(cost)

@@ -24,6 +24,9 @@ extension Places {
         }
       } catch { note("Isolated credentials are not included in this backup. \(error)") }
     }
+    if Platform.sealing {
+      print("The passphrases of this file and of the vault should differ.")
+    }
     let passphrase = try hiddenValue("Backup passphrase: ")
     try Backup.check(passphrase: passphrase)
     guard try hiddenValue("Repeat passphrase: ") == passphrase else {
@@ -94,7 +97,12 @@ extension Places {
         "Nothing was backed up. \(both.name) is in both places after an unfinished move. "
           + "Finish it with secret move \(both.name) --to service, or --to keychain")
     }
-    return found
+    // The last use is not saved, so it may change during the backup.
+    return found.map {
+      var entry = $0
+      (entry.used, entry.use) = (nil, nil)
+      return entry
+    }
   }
 
   private func export(_ name: String) throws -> String {
@@ -123,12 +131,20 @@ extension Places {
     let existing = login.union(isolated)
     let toVault = Platform.sealing && !toLogin && isInstalled
     let normal = try toVault ? defaultLimits(applying: apply) : .strictest
+    let saved = entries
     if toVault { entries = entries.map { $0.inVault(normal: normal) } }
     var new: [BackupEntry] = []
     var kept: [String] = []
     var skipped: [BackupEntry] = []
     var missingUsername = false
-    for entry in entries {
+    var unfit = 0
+    // The last line, because the ones above are easy to miss.
+    defer {
+      if unfit > 0 {
+        print("\(unfit) credential\(unfit == 1 ? "" : "s") left out. See the reason after \"skipped\" above")
+      }
+    }
+    for (entry, saved) in zip(entries, saved) {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       if existing.contains(entry.name) {
         // Usernames are not secret. This one would otherwise stay lost without a word.
@@ -138,6 +154,7 @@ extension Places {
         } else {
           print("exists  \(entry.name)")
         }
+        if let text = difference(saved) { print(text) }
         kept.append(entry.name)
       } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
@@ -150,6 +167,7 @@ extension Places {
         skipped.append(entry)
       } else if toVault, let reason = Self.vaultRefuses(entry) {
         print("skipped \(entry.name). \(reason)")
+        unfit += 1
       } else {
         print("new     \(entry.name)\(entry.protection(toLogin: toLogin))")
         new.append(entry)
@@ -177,15 +195,21 @@ extension Places {
         let mode = open.isEmpty ? "" : ", \(open.count) of them open without any approval,"
         try store.confirm("Restore \(new.count) credentials\(place)\(mode) from \(source)")
       } else if !toVault || !takesPassphrase {
-        try acceptUnusable(new.filter { !$0.protection().isEmpty }, toLogin: toLogin)
+        try acceptUnusable(
+          new.compactMap {
+            var entry = $0
+            // Nothing looser than the default can be approved now.
+            if toVault, let limits = entry.limits { entry.limits = limits.stricter(normal) }
+            return entry.protection().isEmpty || (toVault && entry.limits?.mode == .open) ? nil : entry
+          }, toLogin: toLogin)
       }
     } catch {
       for entry in new where !toVault { try store.audit.begin("restore", entry.name, native: false) }
       throw error
     }
     var restored = 0
-    var stricter: [String] = []
-    defer { explainStricter(stricter) }
+    var stricter: [BackupEntry] = []
+    defer { explainStricter(stricter, normal: normal) }
     for entry in new {
       do {
         if !toVault { try store.audit.begin("restore", entry.name, native: false) }
@@ -195,7 +219,7 @@ extension Places {
           if let limits = entry.limits, !limits.tightens(normal),
             !stricter.isEmpty || !loosen(entry.name, to: limits)
           {
-            stricter.append(entry.name)
+            stricter.append(entry)
           }
         } else if try !store.create(entry) {
           print("Skipped \(entry.name), which appeared during the restore")
@@ -247,34 +271,49 @@ extension Places {
         name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
         username: entry.username,
         // The service never makes it looser than the user's default without an approval.
-        limits: entry.limits ?? .strictest))
+        limits: entry.limits ?? .strictest, expires: entry.expires))
+    try Platform.reached(.saved)
     do { try verify(entry.name, entry.value) } catch {
       throw Failure(
         "It was saved but could not be checked. \(error). "
           + "Remove it first with secret delete \(entry.name) --yes")
-    }
-    guard let date = entry.expires else { return }
-    do { try change(.expire(name: entry.name, date: date)) } catch {
-      throw Failure(
-        "It was saved, but not its expiry date. \(error). "
-          + "Add it with secret edit \(entry.name) --expires \(date)")
     }
   }
 
   /// The service asks, and names the old and the new mode.
   private func loosen(_ name: String, to limits: Limits) -> Bool {
     do { try change(.limit(name: name, to: limits)) } catch {
-      note("\(name) was restored, but not how it was opened. \(error)")
+      note("\(name) was restored, but asks more often than before. \(error)")
       return false
     }
     return true
   }
 
-  private func explainStricter(_ names: [String]) {
-    guard !names.isEmpty else { return }
-    print(
-      "These stay stricter than in the file, because nothing more was approved: \(names.joined(separator: ", ")). "
-        + "To change that, run secret edit NAME --mode")
+  private func explainStricter(_ entries: [BackupEntry], normal: Limits) {
+    for entry in entries {
+      guard let limits = entry.limits else { continue }
+      print(
+        "Not applied: \(entry.name) was \(limits.text). It is now \(limits.stricter(normal).text). "
+          + "To change it, run secret edit \(entry.name) \(limits.options)")
+    }
+  }
+
+  /// A restore may have stopped before everything was applied, or the user changed it since.
+  private func difference(_ saved: BackupEntry) -> String? {
+    guard saved.limits != nil, let wanted = saved.inVault(normal: .strictest).limits,
+      let live = try? entry(saved.name), let mode = live.mode
+    else { return nil }
+    let now = Limits(mode: mode, minutes: live.minutes)
+    var commands: [String] = []
+    if wanted != now || live.since == nil { commands.append(wanted.options) }
+    if saved.expires != live.expires { commands.append("--expires \(saved.expires ?? "none")") }
+    guard !commands.isEmpty else { return nil }
+    let text = { (limits: Limits, date: String?) in
+      limits.text + (date.map { ", expires \($0)" } ?? ", no expiry date")
+    }
+    return "        In the file: \(text(wanted, saved.expires)). Now: \(text(now, live.expires)). "
+      + "To use the file's, run "
+      + commands.map { "secret edit \(saved.name) \($0)" }.joined(separator: ", then ")
   }
 
   private func defaultLimits(applying: Bool) throws -> Limits {

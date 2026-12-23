@@ -129,7 +129,7 @@ use it. Both are missing without Touch ID. `mode` and `minutes` are the default 
 `passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`
 and `check`. `check` is HKDF-SHA256 of the result of Argon2id (version 19, one lane, 32 bytes), without a
 salt, with the info `local.secret.passphrase.check.v1`. The passphrase is UTF-8 in the form NFC. A reader
-refuses less than 65,536 KiB or 3 passes, and more than 1,048,576 KiB or 16 passes.
+refuses less than 65,536 KiB or 3 passes, and more than 524,288 KiB or 16 passes.
 
 ### `tries`
 
@@ -239,7 +239,7 @@ versions 1-3    PBKDF2-HMAC-SHA256(passphrase, salt, rounds)
 ```
 
 Argon2id has version 19, one lane and a result of 32 bytes. A reader refuses less than 65,536 KiB or
-3 passes, and more than 1,048,576 KiB or 16 passes, **before it uses any memory**.
+3 passes, and more than 524,288 KiB or 16 passes, **before it uses any memory**.
 
 The content is a JSON object with one field, `entries`, a list of objects. No name appears twice.
 
@@ -254,7 +254,7 @@ The content is a JSON object with one field, `entries`, a list of objects. No na
 | `programs` | 4 | 1 to 20 objects with `path` and `identity`, only with the place `service`. If it is missing, every program |
 | `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
 
-- In version 4, optional fields without a value are left out.
+- In version 4, optional fields without a value are left out. A file with a repeated field is refused.
 - **Allowed programs and decoys cannot be used yet.** A version that does not have them refuses a file with
   `programs` or the kind `decoy`, and names the credential. It does the same for a field, kind or mode that
   it does not know. Nothing of such a file is restored. It also refuses to back up such a credential.
@@ -273,7 +273,11 @@ With the encrypted vault, everything goes there. These decide how each credentia
 The preview shows the result for each one. If any would be `open`, the user must also type `open`. If the
 file allows more than the user's default, the credential is first saved with the stricter of both. The
 service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
-are.
+are, and each is named with the command that changes it. The expiry date is saved together with the
+credential.
+
+A credential that exists is never changed. If its mode or expiry date differs from the file, for example
+after a restore that was interrupted, both are shown with the command to use the file's.
 
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
 dates are left out and listed.

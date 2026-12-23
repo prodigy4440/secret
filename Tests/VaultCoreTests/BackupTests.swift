@@ -322,7 +322,7 @@ final class BackupTests: XCTestCase {
     XCTAssertEqual(try opened([:]), "Wrong passphrase or damaged backup")
     let none: Any? = nil
     for change: [String: Any?] in [
-      ["memory": 65_535], ["memory": 1_048_577], ["memory": Int.max], ["memory": -1], ["memory": true],
+      ["memory": 65_535], ["memory": 524_289], ["memory": Int.max], ["memory": -1], ["memory": true],
       ["memory": 65536.5], ["memory": "65536"], ["memory": none], ["passes": 2], ["passes": 17],
       ["passes": 4_294_967_299], ["passes": none], ["rounds": 600_000], ["version": 5], ["version": 3],
       ["salt": "AAAA"], ["lanes": 1],
@@ -372,6 +372,39 @@ final class BackupTests: XCTestCase {
       let text = try opened(change)
       XCTAssertFalse(text == "accepted" || text.contains("newer"), "\(change): \(text)")
     }
+  }
+
+  /// Two readers of JSON can choose different ones.
+  func testRepeatedFieldsHideNothing() throws {
+    func opened(_ content: String) throws -> String {
+      let file = try Backup.encrypt(Data(content.utf8), passphrase: Self.passphrase, cost: Self.cost)
+      return message { _ = try Backup.open(file, passphrase: Self.passphrase) }
+    }
+    func row(_ more: String) -> String {
+      #"{"name":"app/a","value":"v","description":"","rule":"touch","place":"service""# + more + "}"
+    }
+    let good = row(#","kind":"password","mode":"ask""#)
+    let decoy = row(#","kind":"decoy","mode":"ask""#)
+    XCTAssertEqual(try opened(#"{"entries":[\#(good)]}"#), "accepted")
+    for content in [
+      #"{"entries":[\#(row(#","kind":"password","kind":"decoy","mode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"decoy","kind":"password","mode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"password","mode":"open","mode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"password","mode":"open","\u006dode":"ask""#))]}"#,
+      #"{"entries":[\#(good)],"entries":[\#(decoy)]}"#, #"{"entries":[\#(decoy)],"entries":[\#(good)]}"#,
+      #"{"entries":[\#(good)],"entries":[]}"#,
+    ] {
+      XCTAssertNotEqual(try opened(content), "accepted", content)
+    }
+    // Text that only looks like a field is fine.
+    let text = good.replacingOccurrences(of: #""description":"""#, with: #""description":"\",\"kind\":\"x""#)
+    XCTAssertEqual(try opened(#"{"entries":[\#(text)]}"#), "accepted")
+  }
+
+  func testAnInvisibleFirstCharacterSurvivesInVersion4() throws {
+    let entry = isolated("app/a", value: "\u{FEFF}value")
+    let opened = try Backup.open(seal4([entry]), passphrase: Self.passphrase)
+    XCTAssertEqual(opened.map { Data($0.value.utf8) }, [Data(entry.value.utf8)])
   }
 
   func testWhatThisVersionCannotKeepIsNotSaved() throws {

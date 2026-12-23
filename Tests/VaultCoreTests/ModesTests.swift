@@ -280,20 +280,37 @@ final class ModesTests: ServiceTestCase {
 
   /// What a restore relies on.
   func testAddingIsNeverLooserThanTheDefault() throws {
-    for (index, normal) in [Limits.strictest, session, open].enumerated() {
+    let all = [.strictest, session, Limits(mode: .session, minutes: 60), open]
+    for (index, normal) in all.enumerated() {
       XCTAssertEqual(try send(.request(.setDefault(.strictest))), .done)
       if normal != .strictest {
         let change = ServiceRequest.setDefault(normal)
         XCTAssertEqual(try send(.proof(proof(challenge(change), change))), .done)
       }
-      for (number, limits) in [Limits.strictest, session, open].enumerated() {
+      for (number, limits) in all.enumerated() {
         let name = "app/\(index)-\(number)"
         XCTAssertEqual(
           try send(
             .request(.add(name: name, value: "v", description: "", rule: "touch", limits: limits))), .done)
         XCTAssertEqual(try listed(name).mode, limits.stricter(normal).mode)
+        XCTAssertEqual(try listed(name).minutes, limits.stricter(normal).minutes)
       }
     }
+  }
+
+  func testAnExpiryDateIsAddedInOneStep() throws {
+    func adding(_ name: String, _ date: String?) -> ServiceRequest {
+      .add(name: name, value: "v", description: "", rule: "touch", limits: .strictest, expires: date)
+    }
+    XCTAssertEqual(try send(.request(adding("app/a", "2027-03-01"))), .done)
+    XCTAssertEqual(try listed("app/a").expires, "2027-03-01")
+    for date in ["", "2027-02-29", "none"] {
+      assertFailed(try send(.request(adding("app/b", date))), "Use a date")
+    }
+    assertFailed(try send(.request(.expire(name: "app/b", date: ""))), "Unknown")
+    // Messages without a date stay as they were.
+    let text = String(decoding: try Wire.encode(ClientMessage.request(adding("app/b", nil))), as: UTF8.self)
+    XCTAssertFalse(text.contains("expires"))
   }
 
   // MARK: History
@@ -593,6 +610,7 @@ final class NoModesTests: ServiceTestCase {
     for request: ServiceRequest in [
       .limit(name: "app/key", to: Limits(mode: .open)), .setDefault(Limits(mode: .open)),
       .expire(name: "app/key", date: "2027-03-01"), .clearNotices,
+      .add(name: "b", value: "v", description: "", rule: "touch", expires: "2027-03-01"),
     ] { assertFailed(try send(.request(request)), "encrypted vault") }
     XCTAssertEqual(try send(.request(.notices)), .notices([]))
     XCTAssertEqual(try send(.request(.defaultLimits)), .limits(.strictest))

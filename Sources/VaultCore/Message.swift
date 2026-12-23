@@ -21,7 +21,7 @@ package enum ServiceRequest: Codable, Equatable {
   case list(after: String)
   case add(
     name: String, value: String, description: String, rule: String, username: String? = nil,
-    limits: Limits? = nil)
+    limits: Limits? = nil, expires: String? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)

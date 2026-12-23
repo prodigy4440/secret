@@ -303,7 +303,7 @@ package struct Vault: Sendable {
   /// one renames, or without `replacing` copies.
   package func write(
     _ entry: StoredEntry, name: String, uid: UserID, replacing: Bool, old: String? = nil,
-    limits: Limits? = nil
+    limits: Limits? = nil, expires: String? = nil
   ) throws {
     guard let vault = try open(uid) else {
       return try plain.write(entry, name: name, uid: uid, replacing: replacing)
@@ -318,7 +318,7 @@ package struct Vault: Sendable {
       let note = try old.map { try vault.credential($0).note } ?? nil
       // A copy of a credential whose settings are lost must not be looser than it was.
       let limits = limits ?? (old != nil && note == nil ? .strictest : nil)
-      try vault.add(entry, like: note, limits: limits)
+      try vault.add(entry, like: note, limits: limits, expires: expires)
     }
   }
 

@@ -259,7 +259,9 @@ package enum Backup {
 
   private static func decode(_ content: Data) throws -> [BackupEntry] {
     guard let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
-      Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: Any]]
+      Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: Any]],
+      // JSONDecoder below could choose another one of two equal fields.
+      fields(in: content) == fields(of: json)
     else { throw unsupported }
     for row in rows {
       guard let name = row["name"] as? String, (try? validate(name)) != nil else { throw unsupported }
@@ -284,6 +286,32 @@ package enum Backup {
       entry.expires = row.expires
       return entry
     }
+  }
+
+  /// In valid JSON, every colon outside text follows the name of a field.
+  private static func fields(in content: Data) -> Int {
+    var count = 0
+    var isText = false, isEscaped = false
+    for byte in content {
+      if isEscaped {
+        isEscaped = false
+      } else if isText, byte == UInt8(ascii: "\\") {
+        isEscaped = true
+      } else if byte == UInt8(ascii: "\"") {
+        isText.toggle()
+      } else if !isText, byte == UInt8(ascii: ":") {
+        count += 1
+      }
+    }
+    return count
+  }
+
+  /// Repeated ones count once here.
+  private static func fields(of json: Any) -> Int {
+    if let object = json as? [String: Any] {
+      return object.values.reduce(object.count) { $0 + fields(of: $1) }
+    }
+    return (json as? [Any])?.reduce(0) { $0 + fields(of: $1) } ?? 0
   }
 
   private static func decode(_ content: Data, version: Int) throws -> [BackupEntry] {

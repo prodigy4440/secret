@@ -526,9 +526,14 @@ package final class Service: @unchecked Sendable {
         try vault.expire(name, date: date, uid: peer.uid)
         return .done
       }
-    case .add(let name, let value, let description, let rule, let username, let limits):
+    case .add(let name, let value, let description, let rule, let username, let limits, let expires):
       do {
         if let limits { try check(limits) }
+        if let expires {
+          try vault.checkModern(uid: peer.uid)
+          guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01, or none") }
+          try Self.check(date: expires)
+        }
         try check(name, value: value, description: description, rule: rule, username: username)
         try checkSpace(for: name, uid: peer.uid)
       } catch {
@@ -538,7 +543,7 @@ package final class Service: @unchecked Sendable {
       return try logged(request, uid: peer.uid) {
         try add(
           name, value: value, description: description, rule: rule, username: username, limits: limits,
-          uid: peer.uid)
+          expires: expires, uid: peer.uid)
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
@@ -647,7 +652,7 @@ package final class Service: @unchecked Sendable {
 
   private func add(
     _ name: String, value: String, description: String, rule: String, username: String?,
-    limits: Limits?, uid: UserID
+    limits: Limits?, expires: String?, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
     var details = StoredEntry.Details(
@@ -662,7 +667,7 @@ package final class Service: @unchecked Sendable {
     }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
-      name: name, uid: uid, replacing: false)
+      name: name, uid: uid, replacing: false, expires: expires)
   }
 
   private func check(
@@ -1457,7 +1462,8 @@ extension ServiceRequest {
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
     case .deleteLogin(let name, let code): return Login(name: name).parts(code: code)
     case .deleteDamaged(let id): return ["damaged/\(id)"]
-    case .add(let name, _, _, _, _, _), .setUsername(let name, _), .delete(let name), .describe(let name, _),
+    case .add(let name, _, _, _, _, _, _), .setUsername(let name, _), .delete(let name),
+      .describe(let name, _),
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _),
