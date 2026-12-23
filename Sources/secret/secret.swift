@@ -133,7 +133,7 @@ struct CLI {
   static func main() {
     Task.detached {
       do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
-        FileHandle.standardError.write(Data("secret: \(error)\n".utf8))
+        try? FileHandle.standardError.write(contentsOf: Data("secret: \(error)\n".utf8))
         exit(1)
       }
       exit(0)
@@ -236,7 +236,7 @@ struct CLI {
         }
       }
     case ("history", 1):
-      FileHandle.standardOutput.write(try places.history())
+      try FileHandle.standardOutput.write(contentsOf: places.history())
     case ("info", 2):
       try validate(name)
       let attrs = try store.attributes(name)
@@ -260,7 +260,7 @@ struct CLI {
         let reply = try await Broker().fetch(url, token: token)
         let output = try JSONSerialization.data(
           withJSONObject: reply.json ?? [:], options: [.sortedKeys])
-        FileHandle.standardOutput.write(output + Data([10]))
+        try FileHandle.standardOutput.write(contentsOf: output + Data([10]))
       } catch {
         throw Failure("Broker request failed or response rejected")
       }

@@ -335,6 +335,9 @@ package struct Vault: Sendable {
     for rule in (try? plain.grants(uid: uid).rules) ?? [] where rule.name == name {
       try plain.deleteGrant(rule.id.uuidString, uid: uid)
     }
+    // A problem with the vault that v0.7.0 replaced must not keep anyone from the one in use.
+    guard let aside = aside(uid), aside.isUnlocked, let items = try? aside.all().items else { return }
+    for item in items where item.details.name == name { try aside.delete(.record(item.id)) }
   }
 
   // MARK: Entries

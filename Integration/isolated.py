@@ -6,8 +6,10 @@ import hmac
 import json
 import os
 import pathlib
+import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1739,6 +1741,23 @@ def unreadable_access():
         assert names() == [] and "new" in login()
 
 
+def closed_terminal():
+    """Closing the window at a question ends the command, without a crash or a change."""
+    reset()
+    put(x=("v", "", ""))
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ.update(FIXTURE_STORE=str(store), FIXTURE_SERVICE=str(vault))
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        os.execv(program, [program, "move", "x", "--to", "service"])
+    out = b""
+    while b"Type yes" not in out:
+        out += os.read(fd, 4096)
+    os.close(fd)
+    status = os.waitpid(pid, 0)[1]
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and list(login()) == ["x"], status
+
+
 def help_names_the_vault():
     for args in (["doctor"], ["service", "other"]):
         out = run(*args, ok=args[0] != "service")
@@ -1752,7 +1771,7 @@ failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
               later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, ending_access,
-              old_access_and_new_entries, unreadable_access, help_names_the_vault,
+              old_access_and_new_entries, unreadable_access, closed_terminal, help_names_the_vault,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,

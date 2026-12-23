@@ -640,6 +640,37 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
   }
 
+  func testDeletingOrChangingAlsoRemovesTheReplacedCopy() throws {
+    for name in ["a", "b", "c", "d", "e"] { try put(name, "one") }
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    let records = try ["a", "b", "c", "d", "e"].reduce(into: [String: String]()) {
+      $0[$1] = try record(of: $1, vault).lastPathComponent
+    }
+    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    try startOld().delete(id: Vault.id("c"), uid: alice.uid)
+    try start(files: files)
+    XCTAssertEqual(try names(), ["a", "b", "d", "e"])
+    let copy = { (name: String) in self.file("vault.old/records/" + records[name]!) }
+    for name in records.keys { XCTAssertTrue(Disk.exists(copy(name)), name) }
+
+    XCTAssertEqual(try approve(.delete(name: "a")), .done)
+    XCTAssertEqual(try approve(.rename(name: "b", to: "new")), .done)
+    XCTAssertEqual(try approve(.rotate(name: "d", value: "two")), .done)
+    for name in ["a", "b", "d"] { XCTAssertFalse(Disk.exists(copy(name)), name) }
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["c"]))
+    // A problem with the replaced vault does not keep anyone from the one in use.
+    files.unreadable = [records["e"]!]
+    try start(files: files)
+    XCTAssertEqual(try approve(.delete(name: "e")), .done)
+    files.unreadable = []
+    try start(files: files)
+    XCTAssertEqual(try names(), ["d", "new"])
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["c", "e"]))
+  }
+
   func testRenamingALoginNeverOpensIt() throws {
     try put("site/password", "word")
     let vault = try start()

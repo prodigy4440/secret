@@ -48,9 +48,9 @@ func hiddenValue(_ label: String = "Enter secret: ", oneLine: Bool = false, opti
     var original = try enterInputMode()
     defer {
       tcsetattr(STDIN_FILENO, TCSAFLUSH, &original)
-      FileHandle.standardError.write(Data([10]))
+      try? FileHandle.standardError.write(contentsOf: Data([10]))
     }
-    FileHandle.standardError.write(Data(label.utf8))
+    try? FileHandle.standardError.write(contentsOf: Data(label.utf8))
     var count = 0
     var byte: UInt8 = 0
     while true {

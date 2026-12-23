@@ -6,7 +6,7 @@ import VaultMac
 func emitJSON<T: Encodable>(_ value: T) throws {
   let encoder = JSONEncoder()
   encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-  FileHandle.standardOutput.write(try encoder.encode(value) + Data([10]))
+  try FileHandle.standardOutput.write(contentsOf: encoder.encode(value) + Data([10]))
 }
 
 func password(length: Int) throws -> String {

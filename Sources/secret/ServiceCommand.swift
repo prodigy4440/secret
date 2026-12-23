@@ -142,7 +142,7 @@ enum ServiceCommand {
       With both, either one is enough, so your credentials are only as safe as the weaker one. A program can
       show a false window and learn a passphrase, but not a fingerprint.
       """)
-    FileHandle.standardOutput.write(Data("Type a number, or press Return for 1: ".utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data("Type a number, or press Return for 1: ".utf8))
     switch readLine() {
     case "", "1": return (true, false)
     case "2": return (false, true)
@@ -330,7 +330,7 @@ enum ServiceCommand {
     }
     print("How do you want to approve?")
     for (index, way) in ways.enumerated() { print("  \(index + 1)  \(way.text)") }
-    FileHandle.standardOutput.write(Data("Type a number: ".utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data("Type a number: ".utf8))
     guard let number = readLine().flatMap(Int.init), ways.indices.contains(number - 1) else {
       throw Denied("Cancelled")
     }
@@ -477,7 +477,7 @@ enum ServiceCommand {
   }
 
   private static func ask(_ answer: String, _ question: String) throws {
-    FileHandle.standardOutput.write(Data(question.utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data(question.utf8))
     guard readLine() == answer else { throw Denied("Cancelled") }
   }
 

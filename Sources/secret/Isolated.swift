@@ -234,7 +234,7 @@ final class Places {
   }
 
   func note(_ text: String) {
-    FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+    try? FileHandle.standardError.write(contentsOf: Data("secret: \(text)\n".utf8))
   }
 
   // MARK: Agents and history
@@ -813,7 +813,7 @@ final class Places {
     }
     if !copying { print(digits) }
     fflush(stdout)
-    FileHandle.standardError.write(Data("Valid for \(Self.duration(seconds))\n".utf8))
+    try? FileHandle.standardError.write(contentsOf: Data("Valid for \(Self.duration(seconds))\n".utf8))
     if copying { try copyValue(digits) }
   }
 

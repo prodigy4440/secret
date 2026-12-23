@@ -370,7 +370,7 @@ package enum Installer {
     guard code.utf8.count == 64 else { throw Failure("Nothing was changed") }
     var reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
     if case .warning(let text, let rest) = reply {
-      FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+      try? FileHandle.standardError.write(contentsOf: Data("secret: \(text)\n".utf8))
       reply = rest
     }
     if case .failed(let text, _) = reply { throw Failure(text) }
