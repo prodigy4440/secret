@@ -1,15 +1,10 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
+import VaultTesting
 
 final class ActionTests: XCTestCase {
-  static let example = #"""
-    {"name":"restart-staging","method":"POST","url":"https://api.example.com/restart",
-     "body":{"service":"{{service}}","count":"{{count}}","environment":"staging","list":["{{service}}",{"price":19.99}]},
-     "choices":{"service":["web","api"],"count":[1,2]},"return":["id","status"]}
-    """#
+  static let example = Samples.action
 
   func action(_ text: String = example) throws -> Action { try Action(file: Data(text.utf8)) }
 

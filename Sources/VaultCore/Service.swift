@@ -1,10 +1,14 @@
 import Foundation
-import VaultCore
 
-/// The caller, as reported by macOS. Never taken from a message.
+/// The caller, as reported by the system. Never taken from a message.
 package struct Peer: Hashable {
-  let uid: uid_t
-  let connection: UUID
+  package let uid: UserID
+  package let connection: UUID
+
+  package init(uid: UserID, connection: UUID) {
+    self.uid = uid
+    self.connection = connection
+  }
 }
 
 /// Decides every request for isolated entries. Knows nothing about how messages arrive.
@@ -40,6 +44,7 @@ package final class Service: @unchecked Sendable {
 
   let vault: Vault
   let web: Web
+  /// Seconds that keep counting during sleep, and that changing the date cannot move.
   let uptime: () -> TimeInterval
   /// The calendar date, which grants use because they last for days.
   let date: () -> Date
@@ -47,9 +52,9 @@ package final class Service: @unchecked Sendable {
   let lock = NSLock()
   var leases = Leases()
   /// Web requests under way for each user.
-  var running: [uid_t: Int] = [:]
+  var running: [UserID: Int] = [:]
   /// Changes that are on their way to a website, by attempt.
-  var sending: [String: (uid: uid_t, grant: AccessRule)] = [:]
+  var sending: [String: (uid: UserID, grant: AccessRule)] = [:]
   /// Changes sent on a connection that is still open.
   var changes: [Peer: [UUID: Change]] = [:]
   var pending: [Peer: Pending] = [:] {
@@ -69,25 +74,20 @@ package final class Service: @unchecked Sendable {
   /// Entries that an approved backup may still open, as they were then.
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Rejected requests logged in the current minute, so they cannot flood the history.
-  private var rejected: [uid_t: (minute: Int, count: Int, day: Int, total: Int)] = [:]
+  private var rejected: [UserID: (minute: Int, count: Int, day: Int, total: Int)] = [:]
 
   package init(
-    vault: Vault, web: Web = Platform.web, uptime: @escaping () -> TimeInterval = Service.clock,
-    date: @escaping () -> Date = Date.init, maximumEntries: Int = 2000
+    vault: Vault, web: Web, clock: @escaping () -> TimeInterval, date: @escaping () -> Date,
+    maximumEntries: Int
   ) {
     self.vault = vault
     self.web = web
     self.date = date
-    self.uptime = uptime
+    uptime = clock
     self.maximumEntries = maximumEntries
   }
 
-  /// Keeps counting during sleep, and cannot be moved by changing the date.
-  package static func clock() -> TimeInterval {
-    TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
-  }
-
-  func handle(_ data: Data, from peer: Peer, reply: @escaping (Data) -> Void) {
+  package func handle(_ data: Data, from peer: Peer, reply: @escaping (Data) -> Void) {
     let next = lock.withLock { () -> Reply in
       dropExpired()
       do { return try respond(to: data, from: peer) } catch { return .now(Self.failure(error)) }
@@ -99,7 +99,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// Waits for the answer.
-  func handle(_ data: Data, from peer: Peer) -> Data {
+  package func handle(_ data: Data, from peer: Peer) -> Data {
     let done = DispatchSemaphore(value: 0)
     var answer = Data()
     handle(data, from: peer) {
@@ -124,7 +124,7 @@ package final class Service: @unchecked Sendable {
     return (try? Wire.encode(message)) ?? (try? Wire.encode(tooLarge)) ?? Data()
   }
 
-  func disconnected(_ peer: Peer) {
+  package func disconnected(_ peer: Peer) {
     lock.lock()
     defer { lock.unlock() }
     dropExpired()
@@ -137,7 +137,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// Whether the user is being asked something on this connection.
-  func isWaiting(_ peer: Peer) -> Bool {
+  package func isWaiting(_ peer: Peer) -> Bool {
     waitingLock.withLock { waiting[peer].map { uptime() < $0 } ?? false }
   }
 
@@ -279,7 +279,7 @@ package final class Service: @unchecked Sendable {
 
   /// These requests need no fingerprint, so they work only on the exact entry this connection
   /// has just added or been allowed to move.
-  private func unchanged(_ name: String, in known: [String: Data]?, uid: uid_t) throws
+  private func unchanged(_ name: String, in known: [String: Data]?, uid: UserID) throws
     -> Vault.Entry
   {
     guard let fingerprint = known?[name] else { throw Denied("This needs an approval first") }
@@ -288,7 +288,7 @@ package final class Service: @unchecked Sendable {
     return entry
   }
 
-  private func page(after: String, uid: uid_t) throws -> ServiceMessage {
+  private func page(after: String, uid: UserID) throws -> ServiceMessage {
     let all = try vault.all(uid: uid)
     var page: [IsolatedEntry] = []
     var size = 0
@@ -306,7 +306,7 @@ package final class Service: @unchecked Sendable {
     return .entries(page, damaged: after.isEmpty ? all.damaged : [], more: page.count < rest.count)
   }
 
-  private func checkSpace(for name: String, uid: uid_t) throws {
+  private func checkSpace(for name: String, uid: UserID) throws {
     guard !vault.contains(name, uid: uid) else { throw Failure("\(name) already exists") }
     let all = try vault.all(uid: uid)
     guard all.entries.count + all.damaged.count < maximumEntries else {
@@ -315,7 +315,7 @@ package final class Service: @unchecked Sendable {
   }
 
   private func add(
-    _ name: String, value: String, description: String, rule: String, username: String?, uid: uid_t
+    _ name: String, value: String, description: String, rule: String, username: String?, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
     let details = StoredEntry.Details(
@@ -428,7 +428,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// Lists every request, so that a new one cannot be used before someone decides about it here.
-  private func checkRules(_ request: ServiceRequest, entries: [Vault.Entry], uid: uid_t) throws {
+  private func checkRules(_ request: ServiceRequest, entries: [Vault.Entry], uid: UserID) throws {
     guard request.isExport || entries.reduce(0, { $0 + $1.stored.box.count }) <= Self.maximumRead
     else {
       throw Failure("These values are too large to send together. Use fewer entries")
@@ -491,7 +491,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// Checked again after the approval, because another connection may have added something.
-  private func checkLogin(_ request: ServiceRequest, entries: [Vault.Entry], uid: uid_t) throws {
+  private func checkLogin(_ request: ServiceRequest, entries: [Vault.Entry], uid: UserID) throws {
     let login: Login
     let expected: Bool
     switch request {
@@ -573,7 +573,7 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private func fingerprints(_ waiting: Pending, uid: uid_t) throws -> [Data] {
+  private func fingerprints(_ waiting: Pending, uid: UserID) throws -> [Data] {
     if let id = waiting.request.deletedID {
       return [(try? vault.fingerprint(id: id, uid: uid).hash) ?? Data()]
     }
@@ -582,7 +582,7 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private func perform(_ waiting: Pending, keys: [Data], uid: uid_t) throws -> ServiceMessage {
+  private func perform(_ waiting: Pending, keys: [Data], uid: UserID) throws -> ServiceMessage {
     let values = try zip(waiting.entries, keys).map { try $0.open(with: $1) }
     func save(
       _ value: String, of index: Int = 0, replacing: Bool = true,
@@ -675,7 +675,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// A pause also ends prompts that are already waiting, or a caller could queue them in advance.
-  private func countRefusal(uid: uid_t) {
+  private func countRefusal(uid: UserID) {
     guard refusals.add(uid: uid, now: uptime()) else { return }
     for (peer, waiting) in pending where peer.uid == uid {
       pending[peer] = nil
@@ -691,7 +691,7 @@ package final class Service: @unchecked Sendable {
   // MARK: History
 
   private func logged(
-    _ request: ServiceRequest, uid: uid_t, _ work: () throws -> ServiceMessage
+    _ request: ServiceRequest, uid: UserID, _ work: () throws -> ServiceMessage
   ) throws -> ServiceMessage {
     try record(request, "attempt", uid: uid)
     do {
@@ -705,7 +705,7 @@ package final class Service: @unchecked Sendable {
   }
 
   private func logRejected(
-    _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
+    _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: UserID
   ) {
     // Counts lines, because one request can name 64 entries. The daily limit keeps older history
     // for months, whatever a program asks for.
@@ -723,7 +723,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// Logs a refusal within the limits above.
-  private func allowed<T>(_ request: ServiceRequest, uid: uid_t, _ work: () throws -> T) throws -> T {
+  private func allowed<T>(_ request: ServiceRequest, uid: UserID, _ work: () throws -> T) throws -> T {
     do { return try work() } catch {
       logRejected(request, error is Denied ? "denied" : "failed", uid: uid)
       throw error
@@ -731,7 +731,7 @@ package final class Service: @unchecked Sendable {
   }
 
   package func record(
-    _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: uid_t
+    _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: UserID
   ) throws {
     let names = grant.map { [$0.name] } ?? request.names
     try vault.record(

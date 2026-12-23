@@ -11,8 +11,8 @@ package struct Action: Hashable {
     package init?(_ json: Any) {
       if let text = json as? String {
         self = .text(text)
-      } else if let number = json as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-        !CFNumberIsFloatType(number), let value = Int(exactly: number)
+      } else if let number = json as? NSNumber, !isBoolean(number),
+        !isFraction(number), let value = Int(exactly: number)
       {
         self = .number(value)
       } else {

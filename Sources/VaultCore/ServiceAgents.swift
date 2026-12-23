@@ -1,5 +1,4 @@
 import Foundation
-import VaultCore
 
 /// Grants and web requests. Every function here runs while the service holds its lock, except
 /// the work returned by `start`.
@@ -15,7 +14,7 @@ extension Service {
 
   // MARK: Grants
 
-  func grantPage(after: String, uid: uid_t) throws -> ServiceMessage {
+  func grantPage(after: String, uid: UserID) throws -> ServiceMessage {
     let all = try vault.grants(uid: uid)
     let rest = all.rules.filter { $0.id.uuidString > after }
     var page: [AccessRule] = []
@@ -29,7 +28,7 @@ extension Service {
   }
 
   /// Everything a new grant promises must still be true for this entry.
-  func checkGrant(_ rule: AccessRule, entry: StoredEntry.Details, uid: uid_t) throws {
+  func checkGrant(_ rule: AccessRule, entry: StoredEntry.Details, uid: UserID) throws {
     try rule.validateRule()
     guard let created = rule.created, abs(created.timeIntervalSince(date())) < 120 else {
       throw Failure("New grants must start now and expire")
@@ -52,7 +51,7 @@ extension Service {
   }
 
   /// Replaces an expired grant for the same thing.
-  package func save(grant rule: AccessRule, uid: uid_t) throws {
+  package func save(grant rule: AccessRule, uid: UserID) throws {
     let entry = try vault.entry(rule.name, uid: uid)
     try checkGrant(rule, entry: entry.details, uid: uid)
     let expired = try vault.grants(uid: uid).rules.filter { $0.conflicts(with: rule) }
@@ -61,7 +60,7 @@ extension Service {
   }
 
   /// Takes effect at once: also ends short approvals, and prompts that are still open.
-  func revoke(_ filter: GrantFilter, uid: uid_t) throws -> ServiceMessage {
+  func revoke(_ filter: GrantFilter, uid: UserID) throws -> ServiceMessage {
     for (peer, waiting) in pending where peer.uid == uid {
       var rule = waiting.grant
       if case .allow(let new) = waiting.request { rule = new }
@@ -96,7 +95,7 @@ extension Service {
   }
 
   /// Removes an entry. A later entry with the same name must not inherit its grants.
-  func remove(id: String, uid: uid_t) throws {
+  func remove(id: String, uid: UserID) throws {
     for rule in try vault.grants(uid: uid, complete: true).rules where Vault.id(rule.name) == id {
       _ = try revoke(.one(rule.id), uid: uid)
     }
@@ -105,7 +104,7 @@ extension Service {
 
   // MARK: Checks
 
-  func grant(for use: GrantUse, uid: uid_t) throws -> AccessRule {
+  func grant(for use: GrantUse, uid: UserID) throws -> AccessRule {
     guard let rule = try vault.grants(uid: uid).rules.first(where: { $0.id == use.grant }),
       rule.agent == use.agent, rule.workspace == use.workspace, rule.active(at: date())
     else { throw Denied("No matching permission") }
@@ -130,14 +129,14 @@ extension Service {
   }
 
   /// The grant may have been revoked or expired since the user was asked.
-  func isAllowed(_ waiting: Pending, uid: uid_t) -> Bool {
+  func isAllowed(_ waiting: Pending, uid: UserID) -> Bool {
     guard let grant = waiting.grant else { return true }
     return grant.active(at: date())
       && (try? vault.grants(uid: uid).rules.contains(grant)) == true
   }
 
   /// What a short approval depends on. A new Touch ID key ends it too.
-  private func limits(_ grant: AccessRule, uid: uid_t) throws -> Data {
+  private func limits(_ grant: AccessRule, uid: UserID) throws -> Data {
     try Wire.encode(grant) + vault.keys(uid: uid).signing
   }
 
@@ -193,7 +192,7 @@ extension Service {
     return work
   }
 
-  private func finished(_ waiting: Pending, _ audit: String, uid: uid_t) {
+  private func finished(_ waiting: Pending, _ audit: String, uid: UserID) {
     running[uid] = running[uid].flatMap { $0 > 1 ? $0 - 1 : nil }
     try? record(waiting.request, grant: waiting.grant, audit, uid: uid)
   }
@@ -246,11 +245,11 @@ extension Service {
     return "\(Vault.id(change.joined(separator: "\n")))-\(Vault.id(name))"
   }
 
-  private func unresolved(_ id: String, uid: uid_t) throws -> [String] {
+  private func unresolved(_ id: String, uid: UserID) throws -> [String] {
     try vault.unresolved(uid: uid).filter { $0.hasPrefix(id) }
   }
 
-  func isUnresolved(_ use: GrantUse, grant: AccessRule, uid: uid_t) throws -> Bool {
+  func isUnresolved(_ use: GrantUse, grant: AccessRule, uid: UserID) throws -> Bool {
     guard case .act(let choices) = use.how, let action = grant.action else { return false }
     return try !unresolved(id(of: action, choices: choices, name: grant.name), uid: uid).isEmpty
   }
@@ -299,7 +298,7 @@ extension Service {
 
   // MARK: History
 
-  package func history(skip: Int, uid: uid_t) throws -> ServiceMessage {
+  package func history(skip: Int, uid: UserID) throws -> ServiceMessage {
     guard skip >= 0 else { throw Failure("Unsupported message") }
     let rest = try vault.history(uid: uid).dropFirst(skip)
     return .history(Data(rest.prefix(Self.historyPart)), more: rest.count > Self.historyPart)

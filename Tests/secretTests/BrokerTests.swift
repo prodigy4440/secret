@@ -50,27 +50,6 @@ final class BrokerTests: XCTestCase {
     } catch {}
   }
 
-  func testTokenRefusedInAnySpelling() {
-    for body in [
-      #"{"x":"ab/cd"}"#, #"{"x":"ab\/cd"}"#, #"{"x":"Bearer \u0061b\/cd!"}"#,
-      #"{"ab\/cd":1}"#, #"{"x":[1,{"y":["ab\/cd"]}]}"#,
-    ] {
-      XCTAssertThrowsError(try rejectToken("ab/cd", body: Data(body.utf8)), body)
-    }
-    XCTAssertThrowsError(try rejectToken("12345", body: Data(#"{"x":12345}"#.utf8)))
-  }
-
-  func testOverflowingNumbersRefusedWithoutCrashing() {
-    for number in ["-1e400", "1e400"] {
-      XCTAssertThrowsError(try rejectToken("token", body: Data(#"{"x":\#(number)}"#.utf8)))
-    }
-  }
-
-  func testSafeResponseIsDecoded() throws {
-    let json = try rejectToken("ab/cd", body: Data(#"{"x":"ab-cd"}"#.utf8))
-    XCTAssertEqual(json as? [String: String], ["x": "ab-cd"])
-  }
-
   func testSuccessfulFetch() async throws {
     StubProtocol.body = Data(#"{"plan":"pro"}"#.utf8)
     let reply = try await fetch()

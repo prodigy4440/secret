@@ -1,5 +1,4 @@
 import Foundation
-import VaultCore
 
 /// A login is not stored as one thing. It is the isolated password `NAME/password`, which can have
 /// a username, and the authenticator code `NAME/otp` if there is one. Each keeps its own approval.

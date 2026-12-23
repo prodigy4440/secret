@@ -1,8 +1,6 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
 
 final class InboxTests: XCTestCase {
   /// Feeds lines on demand, like a client that is still connected.
@@ -29,7 +27,7 @@ final class InboxTests: XCTestCase {
   }
   func settle(_ done: @escaping () -> Bool) {
     let end = Date(timeIntervalSinceNow: 10)
-    while !done(), Date() < end { usleep(2000) }
+    while !done(), Date() < end { Thread.sleep(forTimeInterval: 0.002) }
   }
 
   func testCancelBeforeSendingStopsTheRequest() {
@@ -121,7 +119,7 @@ final class InboxTests: XCTestCase {
     feed.send(request("1"))
     let first = try XCTUnwrap(inbox.next())
     for id in 0..<Inbox.limit { feed.send(request("\(id + 2)")) }
-    usleep(50_000)
+    Thread.sleep(forTimeInterval: 0.05)
     XCTAssertFalse(first.call.isCancelled)
     feed.send(request("9999"))
     settle { first.call.isCancelled }

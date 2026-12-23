@@ -26,20 +26,6 @@ final class MappingTests: XCTestCase {
 }
 
 final class PolicyTests: XCTestCase {
-  func testProduction() {
-    XCTAssertTrue(production("Prod/token"))
-    XCTAssertTrue(production("app/PRODUCTION/key"))
-    XCTAssertFalse(production("products/dev"))
-  }
-  func testBrokerEndpoint() throws {
-    XCTAssertEqual(try endpoint("https://example.org/api").host, "example.org")
-    for value in [
-      "http://example.org", "https://user@example.org", "https://example.org/?token=1",
-      "https://example.org/#x", "touch",
-    ] {
-      XCTAssertThrowsError(try endpoint(value))
-    }
-  }
   func testEnv() throws {
     let rows = try parseEnv(
       "# ignored\nexport A='two words'\nB=x=y\nC=$(whoami)", prefix: "test/dev")
@@ -86,15 +72,6 @@ final class GenerationTests: XCTestCase {
       let value = try password(length: size)
       XCTAssertEqual(value.utf8.count, size)
       XCTAssertNotNil(value.wholeMatch(of: #/[a-zA-Z0-9_-]+/#))
-    }
-  }
-}
-
-final class RotationTests: XCTestCase {
-  func testBearerValidationBeforeUpdatingBroker() {
-    XCTAssertNoThrow(try validateBearer("test-value.1=="))
-    for input in ["", "invalid value", "value\nheader"] {
-      XCTAssertThrowsError(try validateBearer(input))
     }
   }
 }

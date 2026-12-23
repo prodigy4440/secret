@@ -1,4 +1,8 @@
-import CryptoKit
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
 import Foundation
 
 package enum Approval {
@@ -8,11 +12,11 @@ package enum Approval {
     let label: String
     let challenge: Challenge
     let request: Data
-    let uid: uid_t
+    let uid: UserID
   }
 
   /// What the user's fingerprint signs: the text they saw and the exact request behind it.
-  package static func statement(_ challenge: Challenge, request: Data, uid: uid_t) throws -> Data {
+  package static func statement(_ challenge: Challenge, request: Data, uid: UserID) throws -> Data {
     try Wire.encode(
       Statement(
         label: "local.secret.approval.v1", challenge: challenge,
@@ -32,11 +36,11 @@ package struct Refusals {
 
   package init() {
   }
-  private var times: [uid_t: [TimeInterval]] = [:]
-  private var paused: [uid_t: TimeInterval] = [:]
+  private var times: [UserID: [TimeInterval]] = [:]
+  private var paused: [UserID: TimeInterval] = [:]
 
   /// Returns true when this refusal starts a pause.
-  package mutating func add(uid: uid_t, now: TimeInterval) -> Bool {
+  package mutating func add(uid: UserID, now: TimeInterval) -> Bool {
     let recent = (times[uid] ?? []).filter { now - $0 < 60 } + [now]
     times[uid] = recent
     guard recent.count >= 3 else { return false }
@@ -45,7 +49,7 @@ package struct Refusals {
     return true
   }
 
-  package func isPaused(uid: uid_t, now: TimeInterval) -> Bool { now < paused[uid] ?? 0 }
+  package func isPaused(uid: UserID, now: TimeInterval) -> Bool { now < paused[uid] ?? 0 }
 }
 
 /// Short MCP approvals. Kept in memory only, and tied to one connection.
@@ -60,14 +64,14 @@ package struct Leases {
   private struct Lease {
     let limits: Data
     let revision: UUID
-    let uid: uid_t
+    let uid: UserID
     let deadline: TimeInterval
   }
   private var leases: [Key: Lease] = [:]
 
   /// Production entries and change actions need a fingerprint every time.
   package mutating func allow(
-    name: String, grant: UUID, limits: Data, revision: UUID, connection: UUID, uid: uid_t,
+    name: String, grant: UUID, limits: Data, revision: UUID, connection: UUID, uid: UserID,
     minutes: Int, changes: Bool, now: TimeInterval
   ) {
     let key = Key(grant: grant, connection: connection)
@@ -87,5 +91,5 @@ package struct Leases {
 
   package mutating func end(connection: UUID) { leases = leases.filter { $0.key.connection != connection } }
   package mutating func end(grant: UUID) { leases = leases.filter { $0.key.grant != grant } }
-  package mutating func end(uid: uid_t) { leases = leases.filter { $0.value.uid != uid } }
+  package mutating func end(uid: UserID) { leases = leases.filter { $0.value.uid != uid } }
 }

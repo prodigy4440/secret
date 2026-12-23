@@ -54,9 +54,7 @@ package func hasHiddenText(_ text: String) -> Bool {
 func readable(_ number: NSNumber) -> NSNumber {
   // Already exact. Its doubleValue is not, so converting twice would change it.
   if number is NSDecimalNumber { return number }
-  guard CFGetTypeID(number) != CFBooleanGetTypeID(), CFNumberIsFloatType(number) else {
-    return number
-  }
+  guard !isBoolean(number), isFraction(number) else { return number }
   let decimal = NSDecimalNumber(
     string: "\(number.doubleValue)", locale: Locale(identifier: "en_US_POSIX"))
   // Very large or small values do not fit a decimal, so keep the original.

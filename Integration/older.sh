@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks that the storage code of v0.7.0 can read an entry with the details that v0.8.0 adds, so that
-# going back is possible. Uses software keys and a temporary folder. Never the installed service.
+# going back is possible, and that each version reads the files of the other. Uses software keys and a
+# temporary folder. Never the installed service.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -11,8 +12,35 @@ git archive v0.7.0 | tar -x -C "$work/source"
 # Its own command line would start instead of the test.
 sed -i '' 's/^@main$//' "$work/source/Sources/secret/secret.swift"
 cp Integration/older.swift "$work/source/Integration/main.swift"
-cd "$work/source"
+mkdir "$work/source/Exchange" "$work/new"
+cp Integration/exchange.swift "$work/source/Exchange/main.swift"
 shopt -s extglob
-swiftc -D FIXTURE -I Sources/Prompt/include Integration/{main,Fixture,SoftwareKeys}.swift \
-  Sources/secret/!(Store|Review|Platform).swift -o "$work/older"
+(
+  cd "$work/source"
+  old() { # test program, output
+    swiftc -D FIXTURE -I Sources/Prompt/include "$1" Integration/{Fixture,SoftwareKeys}.swift \
+      Sources/secret/!(Store|Review|Platform).swift -o "$2"
+  }
+  old Integration/main.swift "$work/older" & first=$!
+  old Exchange/main.swift "$work/exchange-old"
+  wait "$first"
+) & older=$!
+options=(-D FIXTURE -D SPLIT -enable-testing -package-name secret -I "$work/new" -I Sources/Prompt/include)
+part() { # name, source files
+  swiftc "${options[@]}" -module-name "$1" -parse-as-library -static -emit-library -emit-module \
+    -emit-module-path "$work/new/$1.swiftmodule" "${@:2}" -o "$work/new/lib$1.a"
+}
+part VaultCore Sources/VaultCore/*.swift
+part VaultMac Integration/{Fixture,SoftwareKeys}.swift Sources/VaultMac/!(Store|Review|Platform).swift
+swiftc "${options[@]}" "$work/source/Exchange/main.swift" -L "$work/new" -lVaultMac -lVaultCore \
+  -o "$work/exchange-new"
+wait "$older"
+
 "$work/older" "$work/vault"
+mkdir "$work/from-old" "$work/from-new"
+"$work/exchange-old" write "$work/from-old"
+"$work/exchange-new" write "$work/from-new"
+echo "This version reads the files of v0.7.0"
+"$work/exchange-new" read "$work/from-old"
+echo "v0.7.0 reads the files of this version"
+"$work/exchange-old" read "$work/from-new"

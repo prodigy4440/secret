@@ -1,9 +1,7 @@
-import Security
+import Foundation
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
 
 final class BackupTests: XCTestCase {
   static let passphrase = "correct horse battery"
@@ -137,30 +135,6 @@ final class BackupTests: XCTestCase {
     XCTAssertEqual(opened.map { Data($0.description.utf8) }, entries.map { Data($0.description.utf8) })
   }
 
-  func testWriteNeverReplacesOrLeavesFiles() throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let target = folder.appendingPathComponent("all.backup")
-    let files = { try FileManager.default.contentsOfDirectory(atPath: folder.path) }
-    let data = Data("new".utf8)
-    XCTAssertThrowsError(try Backup.write(data, to: target) { _ in false })
-    XCTAssertEqual(try files(), [])
-    XCTAssertThrowsError(try Backup.write(data, to: target) { _ in throw Failure("Damaged") })
-    XCTAssertEqual(try files(), [])
-    // Another program creates the file while the backup is being checked.
-    XCTAssertThrowsError(
-      try Backup.write(data, to: target) { _ in
-        try Data("theirs".utf8).write(to: target)
-        return true
-      })
-    XCTAssertEqual(try files(), ["all.backup"])
-    XCTAssertEqual(try Data(contentsOf: target), Data("theirs".utf8))
-    try FileManager.default.removeItem(at: target)
-    XCTAssertNoThrow(try Backup.write(data, to: target) { $0 == data })
-    XCTAssertEqual(try files(), ["all.backup"])
-  }
-
   func testEquivalentTypingOpensTheFile() throws {
     let file = try Backup.seal(Self.entries, passphrase: "caf\u{E9} au lait 12")
     XCTAssertNoThrow(try Backup.open(file, passphrase: "cafe\u{301} au lait 12"))
@@ -249,14 +223,4 @@ final class BackupTests: XCTestCase {
     }
   }
 
-  func testRuleIsWrittenWithTheValue() throws {
-    let attributes = try Store().attributes(for: Self.entries[2])
-    XCTAssertEqual(attributes[kSecAttrAccount as String] as? String, "bank")
-    XCTAssertEqual(attributes[kSecAttrGeneric as String] as? Data, Data("touch".utf8))
-    XCTAssertEqual(attributes[kSecValueData as String] as? Data, Data("two words".utf8))
-    XCTAssertNil(attributes[kSecAttrComment as String])
-    XCTAssertNil(try Store().attributes(for: Self.entries[0])[kSecAttrGeneric as String])
-    XCTAssertEqual(
-      try Store().attributes(for: Self.entries[1])[kSecAttrComment as String] as? String, "Note ✓")
-  }
 }

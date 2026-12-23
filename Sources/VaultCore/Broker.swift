@@ -1,17 +1,28 @@
 import Foundation
 
-/// The web requests of the service. Tests replace them.
+/// The web requests of the service.
 package struct Web {
-  /// The address, the credential, and whether only the status matters.
-  package var fetch: (URL, String, Bool) async throws -> Broker.Reply = {
-    try await Broker().fetch($0, token: $1, statusOnly: $2)
-  }
-  /// The address, method, body and credential.
-  package var send: (URL, String, Data?, String) async throws -> Outcome = {
-    try await Sender().send($0, method: $1, body: $2, token: $3)
-  }
+  package struct Reply {
+    package let status: Int
+    package let json: Any?
 
-  package init() {}
+    package init(status: Int, json: Any?) {
+      self.status = status
+      self.json = json
+    }
+  }
+  package typealias Fetch = (URL, String, Bool) async throws -> Reply
+  package typealias Send = (URL, String, Data?, String) async throws -> Outcome
+
+  /// The address, the credential, and whether only the status matters.
+  package var fetch: Fetch
+  /// The address, method, body and credential.
+  package var send: Send
+
+  package init(fetch: @escaping Fetch, send: @escaping Send) {
+    self.fetch = fetch
+    self.send = send
+  }
 }
 
 package func endpoint(_ text: String) throws -> URL {
@@ -22,58 +33,8 @@ package func endpoint(_ text: String) throws -> URL {
   return url
 }
 
-package final class Broker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  package struct Reply {
-    package let status: Int
-    package let json: Any?
-
-    package init(status: Int, json: Any?) {
-      self.status = status
-      self.json = json
-    }
-  }
-
-  private let protocols: [AnyClass]
-  /// Tests pass a stub protocol here. Normal use keeps the system defaults.
-  package init(protocols: [AnyClass] = []) { self.protocols = protocols }
-
-  package func urlSession(
-    _ session: URLSession, task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    completionHandler: @escaping @Sendable (URLRequest?) -> Void
-  ) {
-    completionHandler(nil)
-  }
-
-  package func fetch(_ url: URL, token: String, statusOnly: Bool = false) async throws -> Reply {
-    try validateBearer(token)
-    let config = URLSessionConfiguration.ephemeral
-    if !protocols.isEmpty { config.protocolClasses = protocols }
-    config.urlCache = nil
-    config.httpCookieStorage = nil
-    config.urlCredentialStorage = nil
-    config.timeoutIntervalForResource = 30
-    let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    defer { session.invalidateAndCancel() }
-    var request = URLRequest(url: url)
-    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-    let (bytes, response) = try await session.bytes(for: request)
-    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-      throw Failure("Request rejected")
-    }
-    if statusOnly { return Reply(status: http.statusCode, json: nil) }
-    var body = Data()
-    for try await byte in bytes {
-      guard body.count < 1_048_576 else { throw Failure("Response exceeds 1 MiB") }
-      body.append(byte)
-    }
-    return Reply(status: http.statusCode, json: try rejectToken(token, body: body))
-  }
-}
-
 /// Decodes a JSON response, refusing it if the credential appears anywhere in it.
-func rejectToken(_ token: String, body: Data) throws -> Any {
+package func rejectToken(_ token: String, body: Data) throws -> Any {
   let secret = Data(token.utf8)
   guard body.range(of: secret) == nil else { throw Failure("Response contains credential") }
   let json = try JSONSerialization.jsonObject(with: body)

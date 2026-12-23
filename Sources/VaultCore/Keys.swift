@@ -1,4 +1,8 @@
-import CryptoKit
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
 import Foundation
 
 /// Public halves of a user's two Secure Enclave keys, plus the encrypted handles needed to use
@@ -34,7 +38,7 @@ package enum Lock {
 /// An encrypted value. Its details are readable, but cannot change without being noticed.
 package struct StoredEntry: Codable, Equatable {
   package struct Details: Codable, Equatable {
-    package let uid: uid_t
+    package let uid: UserID
     package var name: String
     package var description: String
     package var rule: String
@@ -47,7 +51,7 @@ package struct StoredEntry: Codable, Equatable {
     package var revision: UUID
 
     package init(
-      uid: uid_t, name: String, description: String, rule: String, username: String? = nil, created: Int,
+      uid: UserID, name: String, description: String, rule: String, username: String? = nil, created: Int,
       modified: Int, revision: UUID
     ) {
       self.uid = uid

@@ -58,7 +58,7 @@ jobs=()
 # Starts, but never answers.
 variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
-variant blind VaultMac/Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
+variant blind VaultCore/Vault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Released versions, for the updates that people will really do.
 released() { # name, tag
   mkdir "$work/$1.src"

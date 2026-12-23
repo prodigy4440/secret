@@ -1,8 +1,10 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
+import VaultTesting
+#if canImport(VaultMac)
+  @testable import VaultMac
+#endif
 
 /// Grants, agent requests and history in the service.
 final class ServiceAgentTests: ServiceTestCase {
@@ -10,7 +12,7 @@ final class ServiceAgentTests: ServiceTestCase {
   final class Site: @unchecked Sendable {
     let lock = NSLock()
     var log: [String] = []
-    var reply = Broker.Reply(status: 200, json: ["status": "ok", "email": "private-field"])
+    var reply = Web.Reply(status: 200, json: ["status": "ok", "email": "private-field"])
     var outcome = Outcome.succeeded(status: 200, reply: .json(["status": "ok", "email": "private-field"]))
     var error: Error?
     /// Runs while the request is under way.
@@ -539,8 +541,8 @@ final class ServiceAgentTests: ServiceTestCase {
     for number in 0..<499 {
       let extra = try rule(workspace: Workspace(path: "/tmp/\(number)", device: 1, inode: 100))
       let file = folder.appendingPathComponent(extra.id.uuidString + ".json")
-      try GrantFormat.encode(extra).write(to: file)
-      chmod(file.path, 0o600)
+      try GrantFormat.encode(extra).save(to: file)
+      Disk.setMode(file, 0o600)
     }
     assertFailed(try send(.request(.allow(rule(agent: .claude)))), "Revoke unused")
     XCTAssertEqual(try send(.request(.revoke(.agent(.codex)))), .revoked(500))
@@ -584,8 +586,8 @@ final class ServiceAgentTests: ServiceTestCase {
     let good = try grant(rule(.action, action: restartAction()))
     let asked = try challenge(act(good))
     let folder = root.appendingPathComponent("users/501/unresolved")
-    try? FileManager.default.removeItem(at: folder)
-    try Data().write(to: folder)
+    try? Disk.remove(folder)
+    try Data().save(to: folder)
     assertFailed(try send(.proof(proof(asked, act(good)))))
     XCTAssertEqual(site.requests, [])
   }
@@ -622,7 +624,7 @@ final class ServiceAgentTests: ServiceTestCase {
     let good = try grant(rule())
     let bad = try grant(rule(agent: .claude))
     let folder = root.appendingPathComponent("users/501/grants")
-    try Data("{".utf8).write(to: folder.appendingPathComponent(bad.id.uuidString + ".json"))
+    try Data("{".utf8).save(to: folder.appendingPathComponent(bad.id.uuidString + ".json"))
     guard case .grants(let rules, let damaged, _) = try send(.request(.grants(after: ""))) else {
       return XCTFail()
     }
@@ -632,20 +634,20 @@ final class ServiceAgentTests: ServiceTestCase {
     _ = try approve(use(good))
     XCTAssertEqual(try send(.request(.revoke(.agent(.codex)))), .revoked(1, damaged: 1))
     XCTAssertEqual(try send(.request(.revoke(.all))), .revoked(1))
-    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+    XCTAssertEqual(try Disk.list(folder), [])
   }
 
   func testUnreadableGrantCannotBlockRevocation() throws {
     let good = try grant(rule())
     let bad = try grant(rule(agent: .claude))
     let file = root.appendingPathComponent("users/501/grants/\(bad.id.uuidString).json")
-    chmod(file.path, 0)
+    Disk.setMode(file, 0)
     // A later entry with this name could inherit it, so the entry has to stay for now.
     assertFailed(try approve(.delete(name: "app/token")))
     XCTAssertEqual(result(try approve(use(good))).audit, "success")
     XCTAssertEqual(try send(.request(.revoke(.agent(.codex)))), .revoked(1, damaged: 1))
     XCTAssertEqual(try send(.request(.revoke(.all))), .revoked(1))
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    XCTAssertFalse(Disk.exists(file))
   }
 
   func testGrantsEndWithTheirEntry() throws {
@@ -776,8 +778,8 @@ final class ServiceAgentTests: ServiceTestCase {
     vault.historyLimit = 4_194_304
     let lines = String(repeating: "2026-12-22T10:00:00Z list a success\n", count: 90_000)
     let log = root.appendingPathComponent("users/501/history.log")
-    try Data(lines.utf8).write(to: log)
-    XCTAssertEqual(chmod(log.path, 0o600), 0)
+    try Data(lines.utf8).save(to: log)
+    XCTAssertEqual(Disk.setMode(log, 0o600), 0)
     var data = Data()
     var more = true
     while more {

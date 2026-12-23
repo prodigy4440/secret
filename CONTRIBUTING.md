@@ -41,10 +41,11 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 
 | Path | Contents |
 |---|---|
-| `Sources/VaultCore` | Rules, messages, codes and encryption. Imports only CryptoKit and Foundation, as a first step towards sharing it with Linux and Windows |
+| `Sources/VaultCore` | Rules, messages, codes and encryption. Also builds on Linux and Windows, so it may use only what they have too |
 | `Sources/VaultMac` | Keychain, Touch ID, the security chip and the isolated service |
 | `Sources/secret` | The commands and the MCP server. `secret.swift` has the help text |
-| `Tests/secretTests` | Unit tests |
+| `Tests/VaultCoreTests` | Unit tests that also run on Linux and Windows |
+| `Tests/secretTests` | Unit tests of the macOS parts |
 | `Integration` | Tests of the complete program, and live checks |
 | `skills/secret/SKILL.md` | The guide that agents read |
 | `docs/superpowers/specs` | Designs, including the service's threat model |
@@ -56,7 +57,8 @@ Some files to start with:
 | `VaultCore/Access.swift`, `Action.swift` | What an agent may do |
 | `VaultCore/Message.swift`, `VaultMac/Link.swift` | Messages between the command and the service |
 | `VaultMac/Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
-| `VaultMac/Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
+| `VaultCore/Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
+| `VaultCore/Files.swift`, `VaultMac/DiskFiles.swift` | How the service reads and writes its files |
 | `VaultMac/Install.swift`, `secret/ServiceCommand.swift` | Install, update and remove the service |
 | `secret/Isolated.swift`, `Move.swift`, `BackupCommand.swift` | Commands that work with both places |
 | `secret/MCP.swift` | Agent access through MCP |

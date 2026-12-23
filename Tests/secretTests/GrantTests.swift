@@ -2,6 +2,7 @@ import XCTest
 
 @testable import VaultCore
 @testable import VaultMac
+import VaultTesting
 @testable import secret
 
 /// Copy of the v0.4.0 grant decoder, to prove older binaries refuse newer grants.
@@ -15,8 +16,9 @@ private struct GrantV040: Codable {
 }
 
 final class GrantTests: XCTestCase {
-  let project = Workspace(path: "/work/app", device: 42, inode: 7)
-  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  let samples = Samples()
+  var project: Workspace { samples.project }
+  var start: Date { samples.start }
   var directory: URL!
   var file: AccessFile { AccessFile(directory: directory) }
 
@@ -26,52 +28,18 @@ final class GrantTests: XCTestCase {
   }
   override func tearDown() { try? FileManager.default.removeItem(at: directory) }
 
-  func grant(
-    kind: AccessRule.Kind = .fetch, url: String? = "https://example.invalid",
-    fields: String? = "status", minutes: Int = 0, seconds: TimeInterval = 3600
-  ) throws -> AccessRule {
-    AccessRule(
-      id: UUID(), agent: .codex, workspace: project, name: "app/dev/key", url: url,
-      minutes: minutes, kind: kind, fields: try fields.map { try FieldList($0) },
-      created: start, expires: start.addingTimeInterval(seconds))
-  }
-
-  func actionGrant(
-    _ name: String = "restart", url: String? = nil, minutes: Int = 0, fields: String? = nil,
-    seconds: TimeInterval = 3600, kind: AccessRule.Kind = .action
-  ) throws -> AccessRule {
-    let action = try Action(
-      file: Data(#"{"name":"\#(name)","method":"POST","url":"https://a.example/x"}"#.utf8))
-    return AccessRule(
-      id: UUID(), agent: .codex, workspace: project, name: "app/dev/key", url: url ?? action.url,
-      minutes: minutes, kind: kind, fields: try fields.map { try FieldList($0) }, action: action,
-      created: start, expires: start.addingTimeInterval(seconds))
-  }
-
   func testActionsSitBesideOneNormalGrant() throws {
-    let normal = try grant()
-    let restart = try actionGrant()
-    let deploy = try actionGrant("deploy")
+    let normal = try samples.grant()
+    let restart = try samples.actionGrant()
+    let deploy = try samples.actionGrant("deploy")
     for rule in [normal, restart, deploy] { try file.insert(rule) }
     XCTAssertEqual(Set(try file.matching(.codex, project, now: start)), [normal, restart, deploy])
-    try file.insert(actionGrant())
+    try file.insert(samples.actionGrant())
     XCTAssertThrowsError(try file.matching(.codex, project, now: start))
   }
 
-  func testActionLimits() throws {
-    let day: TimeInterval = 86400
-    XCTAssertNoThrow(try actionGrant(seconds: 30 * day).validateRule())
-    for rule in [
-      try actionGrant(seconds: 30 * day + 1), try actionGrant(minutes: 1),
-      try actionGrant(fields: "id"), try actionGrant(url: "https://a.example/other"),
-      try actionGrant(kind: .check), try grant(kind: .action, fields: nil),
-    ] {
-      XCTAssertThrowsError(try rule.validateRule())
-    }
-  }
-
   func testEditedActionIsRefused() throws {
-    let rule = try actionGrant()
+    let rule = try samples.actionGrant()
     try file.insert(rule)
     try edit(rule) { json in
       var inner = json["grant"] as! [String: Any]
@@ -79,21 +47,6 @@ final class GrantTests: XCTestCase {
       json["grant"] = inner
     }
     XCTAssertThrowsError(try file.rules())
-  }
-
-  func testActionMustUseTheRegisteredHost() throws {
-    let url = "https://api.example.com/restart"
-    for registered in [
-      "https://api.example.com/account", "https://API.example.com", "https://api.example.com:443/x",
-    ] {
-      XCTAssertNoThrow(try checkHost(of: url, matches: registered), registered)
-    }
-    for registered in [
-      "https://example.com/", "https://api.example.com:8443/", "https://api.example.com.evil.test/",
-      "touch", "",
-    ] {
-      XCTAssertThrowsError(try checkHost(of: url, matches: registered), registered)
-    }
   }
 
   func edit(_ rule: AccessRule, _ change: (inout [String: Any]) -> Void) throws {
@@ -104,7 +57,7 @@ final class GrantTests: XCTestCase {
   }
 
   func testRoundTrip() throws {
-    let rule = try grant()
+    let rule = try samples.grant()
     try file.insert(rule)
     XCTAssertEqual(try file.rules(), [rule])
   }
@@ -123,23 +76,15 @@ final class GrantTests: XCTestCase {
   }
 
   func testV040DecoderRefusesNewGrant() throws {
-    for rule in [try grant(), try grant(kind: .metadata, url: nil, fields: nil)] {
+    for rule in [try samples.grant(), try samples.grant(kind: .metadata, url: nil, fields: nil)] {
       try file.insert(rule)
       let data = try Data(contentsOf: file.file(rule.id))
       XCTAssertThrowsError(try JSONDecoder().decode(GrantV040.self, from: data))
     }
   }
 
-  func testExpiryBoundaries() throws {
-    let rule = try grant()
-    XCTAssertFalse(rule.active(at: start.addingTimeInterval(-1)))
-    XCTAssertTrue(rule.active(at: start))
-    XCTAssertTrue(rule.active(at: start.addingTimeInterval(3599)))
-    XCTAssertFalse(rule.active(at: start.addingTimeInterval(3600)))
-  }
-
   func testMatchingSkipsExpiredGrants() throws {
-    let rule = try grant()
+    let rule = try samples.grant()
     try file.insert(rule)
     XCTAssertEqual(try file.matching(.codex, project, now: start), [rule])
     XCTAssertEqual(try file.matching(.codex, project, now: start.addingTimeInterval(3600)), [])
@@ -149,14 +94,15 @@ final class GrantTests: XCTestCase {
   func testInconsistentGrantsRefused() throws {
     let day: TimeInterval = 86400
     for rule in [
-      try grant(url: nil), try grant(fields: nil), try grant(kind: .check),
-      try grant(kind: .metadata, fields: nil), try grant(kind: .metadata, url: nil),
-      try grant(seconds: 0), try grant(seconds: 3599), try grant(seconds: 90 * day + 1),
-      try grant(minutes: 16),
+      try samples.grant(url: nil), try samples.grant(fields: nil), try samples.grant(kind: .check),
+      try samples.grant(kind: .metadata, fields: nil), try samples.grant(kind: .metadata, url: nil),
+      try samples.grant(seconds: 0), try samples.grant(seconds: 3599),
+      try samples.grant(seconds: 90 * day + 1),
+      try samples.grant(minutes: 16),
     ] {
       XCTAssertThrowsError(try file.insert(rule))
     }
-    XCTAssertNoThrow(try file.insert(grant(minutes: 15, seconds: 90 * day)))
+    XCTAssertNoThrow(try file.insert(samples.grant(minutes: 15, seconds: 90 * day)))
   }
 
   func testUnknownContentRefusedNamingTheFile() throws {
@@ -185,7 +131,7 @@ final class GrantTests: XCTestCase {
       },
     ]
     for change in changes {
-      let rule = try grant()
+      let rule = try samples.grant()
       try file.insert(rule)
       try edit(rule, change)
       XCTAssertThrowsError(try file.rules()) {

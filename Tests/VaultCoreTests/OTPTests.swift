@@ -1,8 +1,6 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
 
 final class OTPTests: XCTestCase {
   /// The keys from the sample code in RFC 6238, in base32.
