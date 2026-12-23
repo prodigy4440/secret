@@ -20,6 +20,10 @@ final class FailingFiles: Files, @unchecked Sendable {
   /// Everything written to a folder with this name is changed on the way.
   var spoiled: String?
 
+  /// Files with these names are never written. Saves time in tests with thousands of requests, because
+  /// each one is flushed.
+  var ignored: Set<String> = []
+
   private func spoil(_ data: Data, _ file: URL) -> Data {
     guard file.deletingLastPathComponent().lastPathComponent == spoiled, let last = data.last else {
       return data
@@ -58,6 +62,7 @@ final class FailingFiles: Files, @unchecked Sendable {
   func write(
     _ data: Data, to file: URL, replacing: Bool, reached: (SaveStep) throws -> Void
   ) throws {
+    if ignored.contains(file.lastPathComponent) { return }
     try change()
     if file.deletingLastPathComponent().lastPathComponent == closed { throw Full() }
     try files.write(spoil(data, file), to: file, replacing: replacing, reached: reached)

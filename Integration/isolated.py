@@ -1049,7 +1049,7 @@ def decoys_and_alerts():
     run("generate", "aws/prod/real-key")
     run("decoy", "add", "aws/prod/root-key", **denied)
     assert "production name" in run("decoy", "add", "aws/prod/other", "--mode", "open", ok=False)
-    for bad in (["add"], ["add", "a", "--mode"], ["add", "a", "open"], ["add", "../a"], ["remove", "a"], []):
+    for bad in (["add", "--mode"], ["add", "a", "--mode"], ["add", "a", "open"], ["add", "../a"], ["remove", "a"], []):
         run("decoy", *bad, ok=False)
 
     # Which ones they are needs an approval. Everything else looks the same.
@@ -1109,6 +1109,42 @@ def decoys_and_alerts():
     assert "ALERT: " in run("list")
     run("decoy", "clear")
     assert "No alerts" in run("decoy", "clear", ok=False)
+
+    # Only the newest are shown, and the list shows all.
+    for number in range(7):
+        run("decoy", "add", f"many/n{number}")
+        run("get", f"many/n{number}", ok=False, **denied)
+    out = run("list")
+    assert out.count("ALERT: ") == 5 and "many/n6, last" in out and "many/n1, last" not in out, out
+    assert "and 2 more. See secret decoy list" in out, out
+    out = run("decoy", "list")
+    assert out.count("secret: ALERT: ") == 7 and "more. See" not in out, out
+    run("decoy", "clear")
+    for number in range(7):
+        run("delete", f"many/n{number}", "--yes")
+    run("decoy", "clear")
+
+    # Without a name in the command, it asks, so that the shell history does not have it.
+    assert "no shell history" in run("decoy", ok=False)
+    out = run("decoy", "add", steps=[("root-key): ", "asked/one\n")])
+    assert "Saved asked/one as a decoy" in out
+    out = run("decoy", "add", "--mode", "session", steps=[("root-key): ", "asked/two\n")])
+    assert "asked/two: session" in out, out
+    out = run("decoy", "list")
+    assert "asked/one" in out and "asked/two" in out
+    for name in ("asked/one", "asked/two"):
+        run("delete", name, "--yes")
+    run("decoy", "clear")
+
+    # Alerts of another version stay, stop nothing, and the user is told.
+    [saved] = vault.rglob("alerts")
+    kept = saved.read_bytes()
+    saved.chmod(0)
+    out = run("get", "app/one")
+    assert out.count("ALERT: the alerts about decoys cannot be read now") == 2, out
+    saved.chmod(0o600)
+    saved.write_bytes(kept)
+    assert "ALERT" not in run("list")
 
     # An open one asks nobody. Its value is saved nowhere in readable form.
     run("decoy", "add", "github/token", "--mode", "open")

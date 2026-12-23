@@ -14,29 +14,54 @@ struct Alerts: Codable, Equatable {
   }
   /// One for each decoy.
   var alerts: [Alert] = []
+  /// Backups that nobody has approved, if there were decoys. One line for all of them.
+  var backup: Uses?
   /// Whether earlier ones were damaged. Left out otherwise.
   var lost: Bool?
 
-  static let fields: Set = ["alerts", "lost"]
+  static let fields: Set = ["alerts", "backup", "lost"]
 
   static func decode(_ content: Data) throws -> Alerts {
     let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any]
-    for alert in json?["alerts"] as? [[String: Any]] ?? [] {
-      let uses = alert["uses"] as? [String: Any] ?? [:]
-      guard Set(alert.keys).isSubset(of: Alert.fields), Set(uses.keys).isSubset(of: Uses.fields) else {
-        throw NeedsNewerVersion()
-      }
-    }
+    let alerts = json?["alerts"] as? [[String: Any]] ?? []
+    let uses = (alerts.map { $0["uses"] } + [json?["backup"]]).compactMap { $0 as? [String: Any] }
+    guard alerts.allSatisfy({ Set($0.keys).isSubset(of: Alert.fields) }),
+      uses.allSatisfy({ Set($0.keys).isSubset(of: Uses.fields) })
+    else { throw NeedsNewerVersion() }
     return try Record.decode(Alerts.self, from: content, fields: fields)
   }
 
   mutating func add(_ decoy: (id: String, name: String), use: String, program: String?) {
+    add(Alert(credential: decoy.id, name: decoy.name, uses: Uses(now: use, program)))
+  }
+  /// What was saved apart from these.
+  mutating func add(_ more: Alerts) {
+    for alert in more.alerts { add(alert) }
+    if let new = more.backup { backup = backup?.adding(new) ?? new }
+    if more.lost == true { lost = true }
+  }
+  private mutating func add(_ alert: Alert) {
+    if let index = alerts.firstIndex(where: { $0.credential == alert.credential }) {
+      alerts[index].name = alert.name
+      alerts[index].uses = alerts[index].uses.adding(alert.uses)
+    } else {
+      alerts.append(alert)
+    }
+  }
+
+  var notices: [Notice] {
+    alerts.map { Notice(name: $0.name, uses: $0.uses) } + (backup.map { [Notice(name: "", uses: $0)] } ?? [])
+  }
+}
+
+extension Uses {
+  fileprivate init(now use: String, _ program: String? = nil) {
     let now = StoredEntry.Details.now()
-    let index = alerts.firstIndex { $0.credential == decoy.id }
-    var uses = index.map { alerts[$0].uses } ?? Uses(count: 0, first: now, last: now, use: use)
-    (uses.count, uses.last, uses.use, uses.program) = (uses.count + 1, now, use, program)
-    let alert = Alert(credential: decoy.id, name: decoy.name, uses: uses)
-    if let index { alerts[index] = alert } else { alerts.append(alert) }
+    self.init(count: 1, first: now, last: now, use: use, program: program)
+  }
+  /// `new` is the later one.
+  fileprivate func adding(_ new: Uses) -> Uses {
+    Uses(count: count + new.count, first: first, last: new.last, use: new.use, program: new.program)
   }
 }
 
@@ -44,6 +69,15 @@ struct Alerts: Codable, Equatable {
 enum Decoy {
   private static let lower = "abcdefghijklmnopqrstuvwxyz", digits = "0123456789"
   private static let letters = lower + lower.uppercased() + digits
+
+  /// Starts a prompt about several credentials. Has no names in it, because one could look like a part of
+  /// this sentence.
+  static func opening(_ decoys: Int, of count: Int) -> String {
+    guard decoys < count else { return "These are decoys. A program is looking for credentials. " }
+    return "\(decoys) of these \(count) \(decoys == 1 ? "is a decoy" : "are decoys"), "
+      + (count - decoys == 1 ? "the other is real. " : "the others are real. ")
+  }
+  static let longestOpening = 56
 
   /// Kinds of keys with a check sum are left out, because a wrong one would tell without any request.
   static func value(for name: String) -> String {
@@ -76,48 +110,76 @@ extension Vault {
     try open(uid)?.all().items.filter { $0.details.kind == .decoy }.map { ($0.id, $0.details.name) } ?? []
   }
 
-  /// By name.
-  func alerts(uid: UserID) throws -> (notices: [Notice], lost: Bool) {
-    guard let alerts = try saved(uid) else { return ([], false) }
-    let notices = alerts.alerts.map { Notice(name: $0.name, uses: $0.uses) }
-    return (notices.sorted { $0.name < $1.name }, alerts.lost == true)
+  /// By name. The one without a name is about backups.
+  func alerts(uid: UserID) throws -> (notices: [Notice], lost: Bool, isComplete: Bool) {
+    guard let vault = try open(uid) else { return ([], false, true) }
+    var (all, isComplete) = try vault.alerts()
+    try rename(&all, uid)
+    return (all.notices.sorted { $0.name < $1.name }, all.lost == true, isComplete)
   }
 
-  /// With the names that the decoys have now. One that is gone keeps its last name.
-  private func saved(_ uid: UserID) throws -> Alerts? {
-    guard var alerts = try open(uid)?.alerts() else { return nil }
-    guard !alerts.alerts.isEmpty else { return alerts }
+  /// To the names that the decoys have now. One that is gone keeps its last name.
+  private func rename(_ alerts: inout Alerts, _ uid: UserID) throws {
+    guard !alerts.alerts.isEmpty else { return }
     let names = Dictionary(uniqueKeysWithValues: try decoys(uid: uid).map { ($0.id, $0.name) })
     for (index, alert) in alerts.alerts.enumerated() {
       alerts.alerts[index].name = names[alert.credential] ?? alert.name
     }
-    return alerts
   }
 
-  /// Safely on disk when this returns.
-  func alert(about decoys: [(id: String, name: String)], use: String, program: String?, uid: UserID) throws {
+  /// Safely on disk when this returns. Written even if nothing changes.
+  private func changeAlerts(uid: UserID, _ change: (inout Alerts, SealedVault) throws -> Void) throws {
     guard let vault = try open(uid) else { return }
-    var alerts = try vault.alerts()
-    for decoy in decoys { alerts.add(decoy, use: use, program: program) }
-    try vault.save(alerts)
+    var (all, isComplete) = try vault.alerts()
+    try change(&all, vault)
+    try vault.save(all, isComplete: isComplete)
+  }
+
+  func alert(about decoys: [(id: String, name: String)], use: String, program: String?, uid: UserID) throws {
+    try changeAlerts(uid: uid) { all, _ in
+      for decoy in decoys { all.add(decoy, use: use, program: program) }
+    }
+  }
+
+  /// Returns what was there before, and what is there now.
+  func alertAboutBackup(uid: UserID) throws -> (old: Uses?, new: Uses) {
+    let new = Uses(now: "backup")
+    var result = (old: Uses?.none, new: new)
+    try changeAlerts(uid: uid) { all, _ in
+      result = (all.backup, all.backup?.adding(new) ?? new)
+      all.backup = result.new
+    }
+    return result
+  }
+
+  /// The user approved it, so it was no search. Keeps those that came before and after it.
+  func forgetBackup(_ backup: (old: Uses?, new: Uses), uid: UserID) throws {
+    try changeAlerts(uid: uid) { all, _ in
+      guard var now = all.backup, now.first == backup.new.first else { return }
+      if now == backup.new { return all.backup = backup.old }
+      now.count -= 1
+      all.backup = now.count > 0 ? now : nil
+    }
   }
 
   /// Only these, because others may have come since the user was asked.
   func clearAlerts(_ notices: [Notice], uid: UserID) throws {
-    guard let vault = try open(uid), var alerts = try saved(uid) else { return }
-    alerts.alerts.removeAll { notices.contains(Notice(name: $0.name, uses: $0.uses)) }
-    alerts.lost = nil
-    try vault.save(alerts)
+    try changeAlerts(uid: uid) { all, _ in
+      try rename(&all, uid)
+      all.alerts.removeAll { notices.contains(Notice(name: $0.name, uses: $0.uses)) }
+      if let backup = all.backup, notices.contains(Notice(name: "", uses: backup)) { all.backup = nil }
+      all.lost = nil
+    }
   }
 
   /// To a copy under another name, so that one decoy keeps one line.
   func carryAlert(from id: String, to name: String, uid: UserID) throws {
-    guard let vault = try open(uid) else { return }
-    var alerts = try vault.alerts()
-    guard let index = alerts.alerts.firstIndex(where: { $0.credential == id }) else { return }
-    alerts.alerts[index].credential = try vault.credential(name).id
-    alerts.alerts[index].name = name
-    try vault.save(alerts)
+    guard try open(uid)?.alerts().all.alerts.contains(where: { $0.credential == id }) == true else { return }
+    try changeAlerts(uid: uid) { all, vault in
+      guard let index = all.alerts.firstIndex(where: { $0.credential == id }) else { return }
+      all.alerts[index].credential = try vault.credential(name).id
+      all.alerts[index].name = name
+    }
   }
 }
 
@@ -133,16 +195,37 @@ extension Service {
   }
 
   /// Comes before any answer, so that stopping `secret` early does not hide the request. If this fails, so
-  /// does the request, with the same words as any other problem with the files.
+  /// does the request. The same is written if no decoy is involved, because with a full disk a difference
+  /// would tell which ones are decoys, and could not leave an alert.
   func saveAlert(about request: ServiceRequest, from peer: Peer) throws {
+    guard request.asksForEntries, !continues(request, from: peer) else { return }
     let decoys = try decoys(in: request, uid: peer.uid)
-    guard !decoys.isEmpty, !continues(request, from: peer) else { return }
+    if request.isExport {
+      // One line, because a backup always asks for all of them.
+      backups[peer] = nil
+      if !decoys.isEmpty { return backups[peer] = try vault.alertAboutBackup(uid: peer.uid) }
+    }
     var program = request.use?.program
     // Not checked yet, and the user will see it.
     if program?.wholeMatch(of: #/[A-Za-z0-9._+-]{1,64}/#) == nil { program = nil }
     if case .use(let use) = request { program = use.agent.rawValue }
     let use = request.use?.kind ?? String(request.action().prefix { $0 != "/" })
     try vault.alert(about: decoys, use: use, program: program, uid: peer.uid)
+  }
+
+  /// After an approval.
+  func forgetBackup(_ peer: Peer) {
+    guard let backup = backups.removeValue(forKey: peer) else { return }
+    // If this fails, the user is told about it once more.
+    try? vault.forgetBackup(backup, uid: peer.uid)
+  }
+
+  /// What a prompt can start with counts for every request for several, whether or not one is a decoy.
+  func maximumPrompt(_ request: ServiceRequest, uid: UserID) throws -> Int {
+    guard case .read(let names, _) = request, names.count > 1, try vault.isSealed(uid: uid) else {
+      return request.maximumPrompt
+    }
+    return request.maximumPrompt - Decoy.longestOpening
   }
 
   /// Tells the user about decoys in this request, and about earlier requests for others.
@@ -158,31 +241,34 @@ extension Service {
       }
     } else if !names.isEmpty {
       let all = max(1, request.names(existing: true).count)
-      let what: String
-      switch names.count {
-      case all: what = all == 1 ? "This is a decoy" : "These are decoys"
-      case 1: what = "\(names[0]) is a decoy"
-      default: what = "\(names.count) of these are decoys"
-      }
       // First, because a long prompt can be cut off at its end.
-      text =
-        what + (continues(request, from: peer) ? ". " : ". A program is looking for credentials. ") + text
+      if all > 1 {
+        text = Decoy.opening(names.count, of: all) + text
+      } else {
+        let isNew = continues(request, from: peer)
+        text = "This is a decoy. " + (isNew ? "" : "A program is looking for credentials. ") + text
+      }
     }
     guard request != .clearAlerts else { return text }
     // At the end, so that nobody can use them to push out what the user approves.
-    guard let alerts = try? vault.alerts(uid: peer.uid) else {
-      return text + ". ALERT: the alerts about decoys cannot be read now"
+    guard let alerts = try? vault.alerts(uid: peer.uid) else { return text + ". " + Self.unreadableAlerts }
+    let others = alerts.notices.filter {
+      if $0.name.isEmpty { return !request.isExport || backups[peer]?.old != nil }
+      return request.isExport || !names.contains($0.name)
     }
-    let others = alerts.notices.filter { !names.contains($0.name) }.count
-    if others > 0 {
-      text +=
-        ". ALERT: a program asked for \(others == 1 ? "a decoy" : "\(others) decoys"). "
-        + "Run secret list in a terminal"
+    let decoys = others.filter { !$0.name.isEmpty }.count
+    if decoys > 0 {
+      text += ". ALERT: a program asked for \(decoys == 1 ? "a decoy" : "\(decoys) decoys")"
+    } else if !others.isEmpty {
+      text += ". ALERT: a backup was requested"
     } else if alerts.lost {
       text += ". ALERT: earlier alerts about decoys were damaged"
     }
-    return text
+    if !others.isEmpty { text += ". Run secret list in a terminal" }
+    return text + (alerts.isComplete ? "" : ". " + Self.unreadableAlerts)
   }
+
+  package static let unreadableAlerts = "ALERT: the alerts about decoys cannot be read now"
 }
 
 extension ServiceRequest {

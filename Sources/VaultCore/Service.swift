@@ -159,6 +159,8 @@ package final class Service: @unchecked Sendable {
   /// Entries released by an approved move, as they were then.
   private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Entries that an approved backup may still open, as they were then.
+  /// Alerts about backups that the user has not approved yet.
+  var backups: [Peer: (old: Uses?, new: Uses)] = [:]
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Changes that wait for an administrator, with the only code that confirms each one.
   private var proposals: [UserID: (change: Prepared, code: String, deadline: TimeInterval)] = [:]
@@ -241,6 +243,7 @@ package final class Service: @unchecked Sendable {
     added[peer] = nil
     moving[peer] = nil
     exporting[peer] = nil
+    backups[peer] = nil
     changes[peer] = nil
     shown[peer] = nil
     leases.end(connection: peer.connection)
@@ -557,7 +560,7 @@ package final class Service: @unchecked Sendable {
     case .notices: return .notices(try vault.notices(uid: peer.uid))
     case .alerts:
       let alerts = try vault.alerts(uid: peer.uid)
-      return .alerts(alerts.notices, lost: alerts.lost)
+      return .alerts(alerts.notices, lost: alerts.lost, unreadable: !alerts.isComplete)
     case .setDefault(let limits):
       try vault.checkModern(uid: peer.uid)
       try check(limits)
@@ -900,16 +903,17 @@ package final class Service: @unchecked Sendable {
           limits: limits, notices: notices))
     if request == .check, vault.sealing { text = "check that approving works with isolated credentials" }
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
-    if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
+    let maximum = try maximumPrompt(request, uid: peer.uid)
+    if text.utf8.count + addition.utf8.count <= maximum {
       text += addition
     } else {
       // Nothing is covered that the prompt does not say.
       opening = []
     }
-    guard !hasHiddenText(text), text.utf8.count <= request.maximumPrompt else {
+    guard !hasHiddenText(text), text.utf8.count <= maximum else {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
-    // Not part of the limit, or a decoy with a long name would be refused where others are not.
+    // `maximum` has room for this whether or not one is a decoy, or a refusal would tell which ones are.
     text = try mentionDecoys(text, about: request, from: peer)
     let keys = try vault.keys(uid: peer.uid)
     var takesPassphrase = try vault.checker(uid: peer.uid) != nil
@@ -1069,7 +1073,9 @@ package final class Service: @unchecked Sendable {
     case .clearAlerts:
       try vault.checkModern(uid: uid)
       let alerts = try vault.alerts(uid: uid)
-      guard !alerts.notices.isEmpty || alerts.lost else { throw Failure("No alerts to clear") }
+      guard !alerts.notices.isEmpty || alerts.lost else {
+        throw Failure(alerts.isComplete ? "No alerts to clear" : "The alerts cannot be read now")
+      }
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
       .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
       .notices, .addDecoy, .alerts, .lock:
@@ -1296,6 +1302,7 @@ package final class Service: @unchecked Sendable {
         )
       }
       if request.isExport {
+        forgetBackup(peer)
         let names = waiting.entries.map(\.details.name)
         exporting[peer] = (
           Dictionary(uniqueKeysWithValues: zip(names, waiting.fingerprints)),
@@ -1745,7 +1752,8 @@ extension ServiceRequest {
     case .lock: return "lock"
     // These lines must not say who has decoys.
     case .addDecoy: return "add"
-    case .decoys, .alerts: return "list"
+    case .decoys: return "check"
+    case .alerts: return "list"
     case .clearNotices, .clearAlerts: return "clear-notices"
     case .broker: return "broker"
     case .use(let use):
@@ -1802,6 +1810,7 @@ extension ServiceRequest {
     case .clearAlerts:
       let count = notices.reduce(0) { $0 + $1.count }
       return "clear the alerts about \(count) request\(count == 1 ? "" : "s") for decoys"
+        + (notices.contains { $0.name.isEmpty } ? " or backups" : "")
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }
       let codes = entries.filter { EntryKind(rule: $0.rule) == .code }.count

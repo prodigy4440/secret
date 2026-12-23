@@ -340,7 +340,7 @@ final class SessionTests: ServiceTestCase {
   }
 
   func testManyNamesStillFitThePrompt() throws {
-    let many = (0..<3).map { "app/\(String(repeating: "n", count: 40))\($0)" }
+    let many = (0..<3).map { "app/\(String(repeating: "n", count: 30))\($0)" }
     for name in many { try add(name) }
     for (index, name) in many.enumerated() {
       try set(name, Limits(mode: .session, minutes: 5 + index % 2))

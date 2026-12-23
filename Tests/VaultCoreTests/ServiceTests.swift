@@ -41,8 +41,8 @@ class ServiceTestCase: XCTestCase {
   // MARK: Helpers
 
   /// Like a new start of the service, after each user has connected once.
-  func openVault() throws -> Vault {
-    let vault = try Vault(root: root, sealing: sealing)
+  func openVault(files: any Files = Disk.system) throws -> Vault {
+    let vault = try Vault(root: root, files: files, cleaning: true, sealing: sealing)
     for (keys, peer) in [(keys, alice), (bobKeys, bob)] {
       let locks = try vault.locks(uid: peer.uid)
       if !locks.isEmpty {
@@ -50,6 +50,13 @@ class ServiceTestCase: XCTestCase {
       }
     }
     return vault
+  }
+  /// For thousands of requests, without the file that each one writes.
+  func skipAlerts() throws {
+    let files = FailingFiles(Disk.system)
+    files.ignored = ["alerts"]
+    vault = try openVault(files: files)
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
   }
   /// For tests of the older files. The encrypted ones have their own.
   func plainOnly() throws { try XCTSkipIf(sealing, "Only for the files of v0.7.0") }
@@ -1074,6 +1081,7 @@ class ServiceTests: ServiceTestCase {
   }
 
   func testRejectedRequestsCannotPushOutTheHistory() throws {
+    try skipAlerts()
     _ = try send(.request(read("victim")))
     let names = (0..<64).map { "x\($0)/" + String(repeating: "n", count: 70) }
     let flood = ServiceRequest.read(names: names, purpose: .show)

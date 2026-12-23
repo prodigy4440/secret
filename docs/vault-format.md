@@ -13,7 +13,8 @@ vault/
   lock, lock.copy   only without a security chip: the user's private key, locked with a passphrase
   settings
   tries                 only after a passphrase was set up
-  alerts                only after something asked for a decoy
+  alerts                after the first request for any credential
+  alerts.more           only while `alerts` cannot be read
   records/ID        a credential, a grant or a change with an unknown result
   notes/ID          the note of the credential with the same ID
   history/NUMBER    history, in parts numbered from 1 with no zeros in front
@@ -158,16 +159,24 @@ checked. If this file is damaged, the longest wait applies.
 
 ### `alerts`
 
-Requests for decoys since the user last cleared the alerts. Saved before such a request is answered, and apart
-from the notes, so that deleting a decoy does not delete its alert.
+Requests for decoys since the user last cleared the alerts. Apart from the notes, so that deleting a decoy does
+not delete its alert.
 
 | Field | Meaning |
 |---|---|
 | `alerts` | One object for each decoy: its ID as `credential`, its `name` at the last request, and `uses` as in a note |
+| `backup` | `uses` for the backups that were requested and not approved, if there were decoys. Left out otherwise |
 | `lost` | `true` if an earlier file was damaged. Left out otherwise |
 
-A damaged file is replaced at the next request, with `lost`. One with unknown fields needs a newer version. It is
-never replaced, and until then no decoy is released.
+The file is written before the answer to every request for a credential, even if nothing in it changes. Otherwise
+a full disk would show which credentials are decoys. If it cannot be written, the request fails.
+
+A damaged file is replaced, with `lost`. One that cannot be read now, or that needs a newer version, is not
+replaced. New alerts then go to `alerts.more`, which has the same content and is added to `alerts` as soon as that
+can be read. So neither stops a request or a backup.
+
+A real value that is stored in a decoy, for example with `secret rotate`, stays a decoy. Going back to v0.7.0
+leaves it out like every decoy.
 
 ### `grant`
 

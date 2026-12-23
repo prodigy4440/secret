@@ -62,7 +62,8 @@ final class DecoyTests: ServiceTestCase {
     return try challenge(request, from: peer).text
   }
   private func alerts(_ peer: Peer? = nil) throws -> [Notice] {
-    guard case .alerts(let all, lost: false) = try send(.request(.alerts), from: peer) else {
+    guard case .alerts(let all, lost: false, unreadable: false) = try send(.request(.alerts), from: peer)
+    else {
       throw Failure("No alerts")
     }
     return all
@@ -81,6 +82,14 @@ final class DecoyTests: ServiceTestCase {
       // Without the time.
       $0.split(separator: " ").dropFirst().joined(separator: " ")
     }
+  }
+  /// As another version would.
+  private func save(_ alerts: String) throws {
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let id = String(repeating: "0", count: 32)
+    let index = try XCTUnwrap(sealed.locks().first)
+    let key = try index.open(with: keys.open(index.lock, for: .index))
+    try Record.seal(Data(alerts.utf8), .alerts, id: id, key: key).save(to: alertsFile)
   }
   private var alertsFile: URL {
     get throws { try XCTUnwrap(vault.sealed(alice.uid)).folder.appendingPathComponent("alerts") }
@@ -228,14 +237,130 @@ final class DecoyTests: ServiceTestCase {
   func testAFullDiskFailsTheSameWay() throws {
     try add("app/one")
     try decoy("app/two")
-    var replies: [ServiceMessage] = []
-    for name in ["app/one", "app/two"] {
-      files.left = 0
-      replies.append(try send(.request(read(name)), from: other()))
-      files.left = nil
+    let requests: [(String) -> ServiceRequest] = [
+      { .read(names: [$0], purpose: .show) }, { .read(names: [$0], purpose: .run(program: "make")) },
+      { .expire(name: $0, date: "tomorrow") }, { .expire(name: $0, date: "2030-01-01") },
+      { .code(name: $0, purpose: .show) }, { .limit(name: $0, to: .strictest) },
+      { .limit(name: $0, to: Limits(mode: .session, minutes: 1000)) }, { .rename(name: $0, to: "app/three") },
+      { .rename(name: $0, to: $0) }, { .rename(name: $0, to: "../x") }, { .delete(name: $0) },
+      { .compare(name: $0, value: "x") }, { .describe(name: $0, text: "x") },
+      { .rotate(name: $0, value: "") },
+      { .setUsername(name: $0, username: "me") }, { .protect(name: $0, rule: "x") }, { .broker(name: $0) },
+      { .finishMove(name: $0) }, { .reopen(name: $0) }, { .exportValue(name: $0, key: Data()) },
+      { .verify(name: $0, value: "x", key: Data()) },
+    ]
+    for (index, request) in requests.enumerated() {
+      // Before and after there is anything about alerts, with every number of changes that still work.
+      for left in 0..<6 {
+        if left < 2 { try? Disk.remove(alertsFile) }
+        var seen: [String] = []
+        for name in ["app/one", "app/two"] {
+          now += 61
+          files.left = left
+          let peer = other()
+          let reply = try send(.request(request(name)), from: peer)
+          let rest = files.left
+          files.left = nil
+          _ = try? send(.cancel, from: peer)
+          let text: String
+          switch reply {
+          case .challenge, .unlock: text = "asked"
+          default: text = "\(reply)".replacingOccurrences(of: name, with: "NAME")
+          }
+          if left == 0 { assertFailed(reply, "could not finish") }
+          seen.append("\(text) \(rest ?? -1)")
+        }
+        XCTAssertEqual(seen[0], seen[1], "request \(index), \(left) changes")
+      }
     }
-    assertFailed(replies[0])
-    XCTAssertEqual(replies[0], replies[1])
+    // What needs no file of the vault still answers.
+    files.left = 0
+    guard case .entries = try send(.request(.list(after: ""))) else { return XCTFail("Not listed") }
+    files.left = nil
+  }
+
+  func testAlertsThatCannotBeReadBlockNothing() throws {
+    try add("app/one")
+    try decoy("app/two")
+    try decoy("app/b", open)
+    try allow(read("app/two"))
+    files.unreadable = ["alerts"]
+    for name in ["app/one", "app/two", "app/b"] {
+      guard case .values = try allow(read(name)).reply else { return XCTFail("Not released") }
+    }
+    let text = "ALERT: the alerts about decoys cannot be read now"
+    XCTAssertTrue(try prompt(read("app/one")).hasSuffix(". " + text))
+    XCTAssertTrue(try prompt(.setDefault(open)).contains("ALERT: a program asked for 2 decoys"))
+    let peer = other()
+    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let asked = try allow(backup, from: peer)
+    XCTAssertEqual(asked.reply, .done)
+    XCTAssertTrue(try XCTUnwrap(asked.prompt).contains("2 of them are decoys"))
+    guard case .alerts(let new, lost: false, unreadable: true) = try send(.request(.alerts)) else {
+      return XCTFail("Hidden")
+    }
+    XCTAssertEqual(new.map(\.name), ["app/b", "app/two"])
+    XCTAssertEqual(new.map(\.count), [1, 1])
+    // Everything counts once it can be read again.
+    files.unreadable = []
+    XCTAssertEqual(try alerts().map(\.count), [1, 2])
+    try allow(read("app/two"))
+    XCTAssertEqual(try alerts().map(\.count), [1, 3])
+    try clear()
+    XCTAssertEqual(try alerts(), [])
+    files.unreadable = ["alerts"]
+    assertFailed(try send(.request(.clearAlerts)), "cannot be read now")
+  }
+
+  func testABackupIsOneAlertUntilItIsApproved() throws {
+    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    try add("app/one")
+    _ = try prompt(backup)
+    XCTAssertEqual(try alerts(), [], "Without a decoy there is nothing to tell")
+    try decoy("app/a", open)
+    try decoy("app/b")
+    try allow(read("app/a"))
+    let real = try alerts()
+    // Whoever approves one has asked for it.
+    let peer = other()
+    let challenge = try challenge(backup, from: peer)
+    XCTAssertEqual(try alerts().map(\.name), ["", "app/a"], "Saved before the answer")
+    XCTAssertTrue(
+      challenge.text.hasSuffix("ALERT: a program asked for a decoy. Run secret list in a terminal"))
+    XCTAssertEqual(try send(.proof(proof(challenge, backup)), from: peer), .done)
+    XCTAssertEqual(try alerts(), real)
+    try clear()
+    // A refused or abandoned one stays, also after another one that was approved.
+    XCTAssertFalse(try prompt(backup).contains("ALERT"))
+    _ = try send(.request(backup), from: other())
+    let left = try alerts()
+    XCTAssertEqual(left.map(\.count), [2])
+    XCTAssertEqual(left.map(\.use), ["backup"])
+    XCTAssertTrue(
+      try prompt(read("app/one")).hasSuffix("ALERT: a backup was requested. Run secret list in a terminal"))
+    XCTAssertTrue(try XCTUnwrap(allow(backup).prompt).contains("ALERT: a backup was requested"))
+    XCTAssertEqual(try alerts(), left)
+    // One that comes while another one is being approved is not forgotten.
+    let first = try self.challenge(backup, from: peer)
+    _ = try send(.request(backup), from: other())
+    XCTAssertEqual(try send(.proof(proof(first, backup)), from: peer), .done)
+    XCTAssertEqual(try alerts().map(\.count), [3])
+    XCTAssertEqual(
+      try prompt(.clearAlerts), "clear the alerts about 3 requests for decoys or backups")
+    // Nor is one that came after the others were cleared.
+    let second = try self.challenge(backup, from: peer)
+    try clear()
+    _ = try send(.request(backup), from: other())
+    XCTAssertEqual(try send(.proof(proof(second, backup)), from: peer), .done)
+    XCTAssertEqual(try alerts().map(\.count), [1])
+  }
+
+  func testTheHistoryDoesNotTellThatDecoysWereListed() throws {
+    try allow(.check)
+    try allow(.decoys)
+    let lines = try history()
+    XCTAssertEqual(lines.count, 4)
+    XCTAssertEqual(lines.prefix(2), lines.suffix(2))
   }
 
   /// Names that fit without the sentence must not be refused with it.
@@ -289,7 +414,8 @@ final class DecoyTests: ServiceTestCase {
       _ = try send(.request(request), from: other())
       try restart()
       let alert = try XCTUnwrap(alerts().first, use)
-      XCTAssertEqual([alert.name, alert.use, "\(alert.count)"], ["app/a", use, "1"])
+      XCTAssertEqual(
+        [alert.name, alert.use, "\(alert.count)"], [request.isExport ? "" : "app/a", use, "1"])
       XCTAssertEqual(alert.program, use == "run" ? "make" : nil)
       XCTAssertLessThan(abs(alert.last - StoredEntry.Details.now()), 60_000)
       XCTAssertEqual(try alerts().count, 1)
@@ -305,9 +431,8 @@ final class DecoyTests: ServiceTestCase {
       assertFailed(try send(.request(request), from: other()))
     }
     XCTAssertEqual(try history(), before, "Refused before anything else")
-    guard case .challenge = try send(.request(read("app/real")), from: other()) else {
-      return XCTFail("Others are not affected")
-    }
+    // Others neither, because a difference would tell which ones are decoys.
+    assertFailed(try send(.request(read("app/real")), from: other()))
     files.closed = nil
     guard case .values = try allow(read("app/a")).reply else { return XCTFail("Not released") }
   }
@@ -336,10 +461,10 @@ final class DecoyTests: ServiceTestCase {
     guard case .lock(let lock, _) = try send(.request(.reopen(name: "app/a")), from: peer),
       case .values = try send(.request(.exportValue(name: "app/a", key: keys.open(lock))), from: peer)
     else { return XCTFail("Not exported") }
-    XCTAssertEqual(try alerts().map(\.count), [1])
+    XCTAssertEqual(try alerts(), [])
     try allow(.read(names: ["app/a"], purpose: .move), from: peer)
     XCTAssertEqual(try send(.request(.finishMove(name: "app/a")), from: peer), .done)
-    XCTAssertEqual(try alerts().map(\.count), [2], "Also after it is gone")
+    XCTAssertEqual(try alerts().map(\.count), [1], "Also after it is gone")
   }
 
   func testAlertsStayUntilTheUserClearsThem() throws {
@@ -371,10 +496,12 @@ final class DecoyTests: ServiceTestCase {
     try decoy("app/a", open)
     try allow(read("app/a"))
     try Data("junk".utf8).save(to: alertsFile)
-    XCTAssertEqual(try send(.request(.alerts)), .alerts([], lost: true))
+    XCTAssertEqual(try send(.request(.alerts)), .alerts([], lost: true, unreadable: false))
     XCTAssertTrue(try prompt(.setDefault(open)).contains("ALERT"))
     guard case .values = try allow(read("app/a")).reply else { return XCTFail("Not released") }
-    guard case .alerts(let new, lost: true) = try send(.request(.alerts)) else { return XCTFail("Forgotten") }
+    guard case .alerts(let new, lost: true, unreadable: false) = try send(.request(.alerts)) else {
+      return XCTFail("Forgotten")
+    }
     XCTAssertEqual(new.map(\.count), [1])
     try allow(.clearAlerts)
     XCTAssertEqual(try alerts(), [])
@@ -382,13 +509,19 @@ final class DecoyTests: ServiceTestCase {
 
   func testAlertsOfALaterVersionAreNotReplaced() throws {
     try decoy("app/a", open)
-    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
     try allow(read("app/a"))
     for text in [#"{"alerts":[],"new":1}"#, #"{"alerts":[{"credential":"a","name":"b","new":1}]}"#] {
       XCTAssertThrowsError(try Alerts.decode(Data(text.utf8))) { XCTAssertTrue($0 is NeedsNewerVersion) }
     }
     XCTAssertThrowsError(try Alerts.decode(Data(#"{"alerts":1}"#.utf8))) { XCTAssertTrue($0 is Damaged) }
-    XCTAssertEqual(try sealed.alerts().alerts.count, 1)
+    try save(#"{"alerts":[],"new":1}"#)
+    let later = try Disk.read(alertsFile)
+    guard case .values = try allow(read("app/a")).reply else { return XCTFail("Not released") }
+    guard case .alerts(let new, lost: false, unreadable: true) = try send(.request(.alerts)) else {
+      return XCTFail("Hidden")
+    }
+    XCTAssertEqual(new.map(\.count), [1])
+    XCTAssertEqual(try Disk.read(alertsFile), later)
   }
 
   func testRenamingKeepsOneLine() throws {
@@ -417,12 +550,12 @@ final class DecoyTests: ServiceTestCase {
     try clear()
     XCTAssertEqual(
       try prompt(read("app/a", "app/real")),
-      "app/a is a decoy. A program is looking for credentials. show app/a, app/real in the terminal")
+      "1 of these 2 is a decoy, the other is real. show app/a, app/real in the terminal")
     try clear()
     // Also about one that is open, so that the user would not be asked about it.
     XCTAssertEqual(
       try prompt(read("app/b", "app/real")),
-      "app/b is a decoy. A program is looking for credentials. show app/real in the terminal")
+      "1 of these 2 is a decoy, the other is real. show app/real in the terminal")
     try clear()
     XCTAssertEqual(
       try prompt(read("app/a", "app/b")),
@@ -430,11 +563,60 @@ final class DecoyTests: ServiceTestCase {
     try clear()
     XCTAssertEqual(
       try prompt(read("app/a", "app/b", "app/real")),
-      "2 of these are decoys. A program is looking for credentials. show app/a, app/real in the terminal")
+      "2 of these 3 are decoys, the other is real. show app/a, app/real in the terminal")
+    try clear()
+    try add("app/more")
+    XCTAssertEqual(
+      try prompt(read("app/a", "app/real", "app/more")),
+      "1 of these 3 is a decoy, the others are real. show app/a, app/real, app/more in the terminal")
     try clear()
     XCTAssertEqual(
       try prompt(.export(login: 0, production: false, path: "/tmp/x")),
-      "Export all 3 credentials (3 isolated) to /tmp/x. 2 of them are decoys, which a restore makes ordinary")
+      "Export all 4 credentials (4 isolated) to /tmp/x. 2 of them are decoys, which a restore makes ordinary")
+  }
+
+  /// Otherwise a program could hide a real one behind a decoy with such a name.
+  func testNoNameCanLookLikeTheStartOfThePrompt() throws {
+    try add("app/real")
+    for name in ["This", "These"] {
+      try decoy(name)
+      XCTAssertEqual(
+        try prompt(read(name, "app/real")),
+        "1 of these 2 is a decoy, the other is real. show \(name), app/real in the terminal")
+      try clear()
+    }
+  }
+
+  func testTheStartCountsForTheLimitOfEveryPrompt() throws {
+    let long = (0..<3).map { "\($0)" + String(repeating: "a", count: 40) }
+    for name in long.dropLast() { try add(name) }
+    try decoy(long[2])
+    for count in [10, 11, 60] {
+      // One is real and one is not, but both or neither fit.
+      let short = String(repeating: "b", count: count)
+      try add(short)
+      now += 61
+      let replies = try [[long[0], long[1], short], [long[0], long[2], short]].map {
+        let peer = other()
+        defer { _ = try? send(.cancel, from: peer) }
+        return try send(.request(.read(names: $0, purpose: .show)), from: peer)
+      }
+      if count == 60 {
+        for reply in replies { assertFailed(reply, "too long") }
+        continue
+      }
+      for reply in replies {
+        guard case .challenge(let challenge) = reply else { return XCTFail("\(reply)") }
+        XCTAssertLessThanOrEqual(
+          challenge.text.components(separatedBy: ". ALERT")[0].utf8.count, 200)
+      }
+      try clear()
+    }
+    for count in 2...64 {
+      for decoys in 1...count {
+        XCTAssertLessThanOrEqual(Decoy.opening(decoys, of: count).utf8.count, Decoy.longestOpening)
+      }
+    }
   }
 
   func testChoosingTheModeOfANewOneIsNoAlarm() throws {

@@ -79,6 +79,7 @@ package final class SealedVault {
   private var lockFiles: [URL] { ["lock", "lock.copy"].map { folder.appendingPathComponent($0) } }
   private var triesFile: URL { folder.appendingPathComponent("tries") }
   private var alertsFile: URL { folder.appendingPathComponent("alerts") }
+  private var moreAlertsFile: URL { folder.appendingPathComponent("alerts.more") }
 
   // MARK: Key
 
@@ -340,19 +341,33 @@ package final class SealedVault {
 
   // MARK: Alerts about decoys
 
-  /// The user has to know if they are damaged, but that must not keep new ones from being saved.
-  func alerts() throws -> Alerts {
+  /// The user has to know if they are damaged, but that must not keep new ones from being saved. The
+  /// second value is false if the first file cannot be read now or needs a newer version.
+  func alerts() throws -> (all: Alerts, isComplete: Bool) {
     let key = try opened()
-    guard files.exists(alertsFile) else { return Alerts() }
-    do {
-      return try Alerts.decode(Record.open(read(alertsFile), .alerts, id: Self.settingsID, key: key))
-    } catch is Damaged { return Alerts(lost: true) }
+    func saved(_ file: URL) throws -> Alerts {
+      guard files.exists(file) else { return Alerts() }
+      do {
+        return try Alerts.decode(Record.open(read(file), .alerts, id: Self.settingsID, key: key))
+      } catch is Damaged { return Alerts(lost: true) }
+    }
+    let more = (try? saved(moreAlertsFile)) ?? Alerts(lost: true)
+    guard var all = try? saved(alertsFile) else { return (more, false) }
+    all.add(more)
+    return (all, true)
   }
 
-  func save(_ alerts: Alerts) throws {
-    try write(
-      Record.seal(Record.encode(alerts), .alerts, id: Self.settingsID, key: opened()), to: alertsFile,
-      replacing: true)
+  /// Never replaces a file that could not be read. What is new then waits in a second one.
+  func save(_ alerts: Alerts, isComplete: Bool) throws {
+    // Without `reached`, which is for the steps of a change to a credential.
+    try files.write(
+      Record.seal(Record.encode(alerts), .alerts, id: Self.settingsID, key: opened()),
+      to: isComplete ? alertsFile : moreAlertsFile, replacing: true
+    ) { _ in }
+    guard isComplete, files.exists(moreAlertsFile) else { return }
+    // A failure must be known, because these would count again each time.
+    try files.delete(moreAlertsFile)
+    try files.flush(folder)
   }
 
   // MARK: Credentials
@@ -748,6 +763,12 @@ package final class SealedVault {
       }
       return DamagedEntry(id: id, name: name.flatMap { Vault.id($0) == id ? $0 : nil })
     }
+  }
+
+  /// Those that are known to be decoys.
+  func decoysSetAside() throws -> Set<String> {
+    let key = try opened()
+    return try Set(setAsideIDs().filter { (try? details($0, in: damagedFolder, key: key))?.kind == .decoy })
   }
 
   private func setAsideEntry(_ id: String) throws -> DamagedEntry {

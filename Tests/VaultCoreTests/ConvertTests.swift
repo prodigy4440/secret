@@ -640,6 +640,25 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
   }
 
+  func testDecoysAreNotNamedAfterReturning() throws {
+    try put("a", "one")
+    try put("b", "two")
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    for name in ["trap", "lost"] {
+      XCTAssertEqual(try send(.request(.addDecoy(name: name))), .done)
+    }
+    // Its kind is known again after the return.
+    try setAside(try record(of: "lost", vault).lastPathComponent, files)
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    try startOld().delete(id: Vault.id("b"), uid: alice.uid)
+    files.unreadable = []
+    try start(files: files)
+    XCTAssertEqual(try names(), ["a"])
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+  }
+
   func testRenamingALoginNeverOpensIt() throws {
     try put("site/password", "word")
     let vault = try start()

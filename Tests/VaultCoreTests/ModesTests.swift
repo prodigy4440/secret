@@ -260,6 +260,7 @@ final class ModesTests: ServiceTestCase {
   // MARK: History
 
   func testRequestsWithoutAnApprovalCannotPushOutTheHistory() throws {
+    try skipAlerts()
     try add("app/key")
     try add("app/other")
     try set("app/key", open)
