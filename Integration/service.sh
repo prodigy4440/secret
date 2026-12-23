@@ -434,6 +434,8 @@ refuse "no passphrase in any file" found "$one"
 refuse "nor the other one" found "$two"
 refuse "or in the history" grep -qF "made-up passphrase" <(isolated history)
 echo "Checking modes and notices"
+# The refusals above and below would pause every prompt together.
+restart
 check "a new credential" isolated generate moving/open
 if (echo open | isolated edit moving/open --mode open) > "$work/output" 2>&1; then ok "opened to every program"; else bad "opened to every program"; fi
 touch "$plan-cancel"

@@ -221,7 +221,14 @@ package enum Installer {
     do {
       try perform(keys: keys, uid: uid, undo: &undo)
       try say("ready")
-      guard readLine() == "keep" else { throw Failure("Setup was not finished") }
+      var line = readLine()
+      // A passphrase is set up here, because no other administrator's half can run at the same time.
+      while let code = line, code.hasPrefix("confirm ") {
+        try confirm(String(code.dropFirst(8)), uid: uid)
+        try say("confirmed")
+        line = readLine()
+      }
+      guard line == "keep" else { throw Failure("Setup was not finished") }
     } catch {
       let failures = undo.run()
       guard failures == 0 else {
@@ -352,7 +359,11 @@ package enum Installer {
   /// Confirms what the same user has just proposed to the service.
   package static func confirm() throws {
     let uid = try caller()
-    guard let code = readLine(), code.utf8.count == 64 else { throw Failure("Nothing was changed") }
+    try confirm(readLine() ?? "", uid: uid)
+  }
+
+  private static func confirm(_ code: String, uid: uid_t) throws {
+    guard code.utf8.count == 64 else { throw Failure("Nothing was changed") }
     let reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard reply == .done else { throw Failure("Unexpected answer from the service") }

@@ -99,7 +99,7 @@ final class PassphraseInput: NSObject, NSApplicationDelegate {
       button.refusesFirstResponder = true
       // Other programs with access to the screen's contents must not read it there. VoiceOver cannot
       // either, so its users choose their own.
-      suggestion.setAccessibilityElement(false)
+      suggestion.cell?.setAccessibilityElement(false)
       suggestion.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
       view.addArrangedSubview(button)
       view.addArrangedSubview(suggestion)
