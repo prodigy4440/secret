@@ -226,7 +226,10 @@ if [[ $live ]]; then
   echo "Checking sleep"
   slept() { "$probe" state "$label" | sed 's/.*slept=//'; }
   before=$(slept)
-  if confirm "The Mac will sleep now. Wait ten seconds, then wake it. Save your work first. Ready?"; then
+  # Then choosing Sleep only turns the screen off, so there would be nothing to notice.
+  if grep -qE "^ +PreventSystemSleep +1" <<< "$(pmset -g assertions)"; then
+    skip "sleep: a program keeps this Mac awake. Try on battery, or quit it. See: pmset -g assertions"
+  elif confirm "The Mac will sleep now. Wait ten seconds, then wake it. Save your work first. Ready?"; then
     pmset sleepnow >/dev/null
     for _ in {1..60}; do [[ $(slept) -gt $((before + 2)) ]] && break; sleep 1; done
     if [[ $(slept) -gt $((before + 2)) ]]; then ok "the service notices that the Mac slept"

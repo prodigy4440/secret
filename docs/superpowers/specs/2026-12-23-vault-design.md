@@ -258,6 +258,8 @@ MCP never shows decoys, because agents see only what they were allowed. Decoys d
 
 It does not cover a screen saver before the Mac really locks, a Mac that stays awake with its lid closed, or values that were already given out.
 
+**A program can keep a Mac awake**, as `caffeinate` and some agent apps do, usually while it is plugged in. Choosing Sleep then only turns the screen off. Sessions end there only if the screen also locks, so the documentation recommends that macOS asks for the password immediately after the screen turns off. Step 8 tests whether the service can also notice that the screen is off, and ends sessions then if it can.
+
 Values and keys are kept in memory only as long as a request needs them, and are overwritten where Swift allows it. Crash reports with memory contents are turned off for the service and the client. Swift can leave copies that cannot be cleared, so the README does not promise a clean memory.
 
 ## Moving in
@@ -422,7 +424,7 @@ Checked on 2026-12-23 with `Integration/vault-platform.sh --live` on the user's 
 |---|---|
 | A program can read another account's terminal session leader and its start time | Confirmed from a separate account. A closed terminal and a reused process number are noticed |
 | Whether the screen is locked can be read | Confirmed from a separate account, for locking and unlocking |
-| Sleep can be detected | Confirmed with a real sleep. On a Mac that never slept, the difference between the two system clocks can be slightly below zero, which must not stop the service |
+| Sleep can be detected | Confirmed with a real sleep. On a Mac that never slept, the difference between the two system clocks can be slightly below zero, which must not stop the service. A Mac that another program keeps awake does not really sleep when the user chooses Sleep. This happened in the second live check |
 | Commands started by Claude Code have no terminal | True for this session's commands |
 | Swift Crypto works on Linux and Windows | Confirmed on Intel computers: both compute the same bytes as a Mac. Swift 6.4.4 could not use the newest Visual Studio on Windows, but the 2022 version works |
 | Programs of the same user can read the environment of others | Confirmed. The design therefore promises no more |
