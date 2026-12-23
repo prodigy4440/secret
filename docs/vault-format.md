@@ -199,14 +199,23 @@ not delete its alert.
 |---|---|
 | `alerts` | One object for each decoy: its ID as `credential`, its `name` at the last request, and `uses` as in a note |
 | `backup` | `uses` for the backups that were requested and not approved, if there were decoys. Left out otherwise |
+| `dropped` | How many older requests are no longer listed. Left out if there are none |
 | `lost` | `true` if an earlier file was damaged. Left out otherwise |
 
 The file is written before the answer to every request for a credential, even if nothing in it changes. Otherwise
 a full disk would show which credentials are decoys. If it cannot be written, the request fails.
 
+The content always has 36,000 bytes, with spaces after the JSON. Otherwise a disk that is almost full would show
+it too, because only an alert makes the content longer. At most 100 decoys are listed. Those with the oldest last
+request make room for newer ones and are counted in `dropped`.
+
 A damaged file is replaced, with `lost`. One that cannot be read now, or that needs a newer version, is not
-replaced. New alerts then go to `alerts.more`, which has the same content and is added to `alerts` as soon as that
-can be read. So neither stops a request or a backup.
+replaced. New alerts then go to `alerts.more`, which has the same content and size, and is added to `alerts` as
+soon as both can be read. So this stops no request or backup. `alerts.more` is also never replaced or deleted
+unless it could be read or is damaged. If neither can be read, every request for a credential fails.
+
+When the user clears the alerts, a file that still cannot be read is moved to `damaged/alerts-ID`, with a new
+ID. It is never used again.
 
 A real value that is stored in a decoy, for example with `secret rotate`, stays a decoy. Going back to v0.7.0
 leaves it out like every decoy.

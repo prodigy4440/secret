@@ -201,7 +201,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case notices([Notice])
   /// `lost` if earlier ones were damaged, `unreadable` if there are others that cannot be read now. One
   /// without a name is about backups, which ask for every decoy.
-  case alerts([Notice], lost: Bool, unreadable: Bool)
+  /// `dropped` counts older requests that are no longer listed.
+  case alerts([Notice], dropped: Int, lost: Bool, unreadable: Bool)
   /// The request was carried out, but the user should know this.
   case warning(String, ServiceMessage)
   case values([String])

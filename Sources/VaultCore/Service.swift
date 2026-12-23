@@ -52,6 +52,8 @@ package final class Service: @unchecked Sendable {
     /// What the prompt said about each entry, or about the default.
     let limits: [Limits]
     let notices: [Notice]
+    /// What clearing them would clear.
+    let alerts: AlertReport
     /// What is wrong with the entry that will be deleted or set aside.
     let problem: DamagedEntry?
     var setsAside: Bool { problem?.reason == .unreadable || problem?.reason == .settings }
@@ -162,9 +164,9 @@ package final class Service: @unchecked Sendable {
   private var arriving: [Peer: [String: Limits]] = [:]
   /// Entries released by an approved move, as they were then.
   private var moving: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
-  /// Entries that an approved backup may still open, as they were then.
   /// Alerts about backups that the user has not approved yet.
   var backups: [Peer: (old: Uses?, new: Uses)] = [:]
+  /// Entries that an approved backup may still open, as they were then.
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Changes that wait for an administrator, with the only code that confirms each one.
   private var proposals: [UserID: (change: Prepared, code: String, deadline: TimeInterval)] = [:]
@@ -579,7 +581,8 @@ package final class Service: @unchecked Sendable {
     case .notices: return .notices(try vault.notices(uid: peer.uid))
     case .alerts:
       let alerts = try vault.alerts(uid: peer.uid)
-      return .alerts(alerts.notices, lost: alerts.lost, unreadable: !alerts.isComplete)
+      return .alerts(
+        alerts.notices, dropped: alerts.dropped, lost: alerts.lost, unreadable: !alerts.isComplete)
     case .setDefault(let limits):
       try vault.checkModern(uid: peer.uid)
       try check(limits)
@@ -981,8 +984,8 @@ package final class Service: @unchecked Sendable {
     var opening =
       canOpen ? entries.filter { $0.limits.mode == .session && !inSession.contains($0.details.name) } : []
     let limits = try self.limits(request, entries: entries, uid: peer.uid)
-    var notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
-    if request == .clearAlerts { notices = try vault.alerts(uid: peer.uid).notices }
+    let notices = request == .clearNotices ? try vault.notices(uid: peer.uid) : []
+    let alerts = request == .clearAlerts ? try vault.alerts(uid: peer.uid) : AlertReport()
     // Only where the limits matter, because other prompts can already be as long as allowed.
     var problem: DamagedEntry?
     if case .deleteDamaged(let id) = request { problem = try vault.problem(id: id, uid: peer.uid) }
@@ -993,7 +996,7 @@ package final class Service: @unchecked Sendable {
       + (problem.flatMap(Self.prompt)
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
-          limits: limits, isIncomplete: isIncomplete, notices: notices))
+          limits: limits, isIncomplete: isIncomplete, notices: notices, alerts: alerts))
     if request == .check, vault.sealing { text = "check that approving works with isolated credentials" }
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
     if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
@@ -1039,6 +1042,7 @@ package final class Service: @unchecked Sendable {
       keys: keys, entries: entries, fingerprints: fingerprints, grant: grant, leased: leased,
       warned: warned, open: open, inSession: inSession, terminal: terminal,
       opening: Set(opening.map(\.details.name)), ended: ended(peer.uid), limits: limits, notices: notices,
+      alerts: alerts,
       problem: problem)
     try record(waiting, "attempt", uid: peer.uid)
     pending[peer] = waiting
@@ -1181,10 +1185,7 @@ package final class Service: @unchecked Sendable {
     case .decoys: try vault.checkModern(uid: uid)
     case .clearAlerts:
       try vault.checkModern(uid: uid)
-      let alerts = try vault.alerts(uid: uid)
-      guard !alerts.notices.isEmpty || alerts.lost else {
-        throw Failure(alerts.isComplete ? "No alerts to clear" : "The alerts cannot be read now")
-      }
+      guard try !vault.alerts(uid: uid).isEmpty else { throw Failure("No alerts to clear") }
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
       .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
       .notices, .addDecoy, .alerts, .lock:
@@ -1498,7 +1499,7 @@ package final class Service: @unchecked Sendable {
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
     case .clearNotices: try vault.clear(waiting.notices, uid: uid)
     case .decoys: return .names(try vault.decoys(uid: uid).map(\.name))
-    case .clearAlerts: try vault.clearAlerts(waiting.notices, uid: uid)
+    case .clearAlerts: try vault.clearAlerts(waiting.alerts, uid: uid)
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Failure.differ(name) }
@@ -1929,7 +1930,8 @@ extension ServiceRequest {
   /// Completes the sentence "secret is trying to …".
   func prompt(
     damaged: Bool, grant: AccessRule?, entries: [StoredEntry.Details], free: Set<String> = [],
-    limits: [Limits] = [], isIncomplete: Bool = false, notices: [Notice] = []
+    limits: [Limits] = [], isIncomplete: Bool = false, notices: [Notice] = [],
+    alerts: AlertReport = AlertReport()
   ) -> String {
     let list = names(existing: true).filter { !free.contains($0) }.joined(separator: ", ")
     let old = limits.first?.text ?? ""
@@ -1963,9 +1965,11 @@ extension ServiceRequest {
       return action()
     case .decoys: return "show which credentials are decoys"
     case .clearAlerts:
-      let count = notices.reduce(0) { $0 + $1.count }
-      return "clear the alerts about \(count) request\(count == 1 ? "" : "s") for decoys"
-        + (notices.contains { $0.name.isEmpty } ? " or backups" : "")
+      let count = alerts.notices.reduce(alerts.dropped) { $0 + $1.count }
+      return "clear the alerts about "
+        + (count == 0 ? "decoys" : "\(count) request\(count == 1 ? "" : "s") for decoys")
+        + (alerts.notices.contains { $0.name.isEmpty } ? " or backups" : "")
+        + (alerts.isComplete ? "" : ", also those that cannot be read now")
     case .export(let login, let risky, let path):
       let risky = risky || entries.contains { production($0.name) }
       let codes = entries.filter { EntryKind(rule: $0.rule) == .code }.count

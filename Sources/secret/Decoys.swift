@@ -65,7 +65,9 @@ extension Places {
   // MARK: Alerts
 
   /// The newest ones first, and not many, because they come after every command.
-  static func lines(_ alerts: [Notice], lost: Bool, unreadable: Bool, all: Bool) -> [String] {
+  static func lines(
+    _ alerts: [Notice], dropped: Int, lost: Bool, unreadable: Bool, all: Bool
+  ) -> [String] {
     let shown = alerts.sorted { $0.last > $1.last }.prefix(all ? alerts.count : 5)
     var lines = shown.map { alert -> String in
       let date = Date(timeIntervalSince1970: Double(alert.last) / 1000)
@@ -81,11 +83,15 @@ extension Places {
     if shown.count < alerts.count {
       lines.append("and \(alerts.count - shown.count) more. See secret decoy list")
     }
+    if dropped > 0 {
+      lines.append(
+        "ALERT: \(dropped) older request\(dropped == 1 ? "" : "s") for decoys, which are no longer listed")
+    }
     if lost { lines.append("ALERT: earlier alerts about decoys were damaged") }
     if !lines.isEmpty {
       lines.append("A program may be looking for credentials. To clear this, run secret decoy clear")
     }
-    if unreadable { lines.append(Service.unreadableAlerts) }
+    if unreadable { lines.append(Service.unreadableAlerts + ". To stop this, run secret decoy clear") }
     return lines
   }
 
@@ -101,8 +107,10 @@ extension Places {
     client.asks = false
     client.seconds = min(client.seconds, 5)
     switch try? client.send(.request(.alerts)) {
-    case .alerts(let alerts, let lost, let unreadable):
-      for line in Self.lines(alerts, lost: lost, unreadable: unreadable, all: all) { note(line) }
+    case .alerts(let alerts, let dropped, let lost, let unreadable):
+      for line in Self.lines(alerts, dropped: dropped, lost: lost, unreadable: unreadable, all: all) {
+        note(line)
+      }
     case .failed: note(Service.unreadableAlerts)
     default: break
     }

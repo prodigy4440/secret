@@ -358,32 +358,45 @@ package final class SealedVault {
 
   // MARK: Alerts about decoys
 
-  /// The user has to know if they are damaged, but that must not keep new ones from being saved. The
-  /// second value is false if the first file cannot be read now or needs a newer version.
-  func alerts() throws -> (all: Alerts, isComplete: Bool) {
+  /// The user has to know if they are damaged, but that must not keep new ones from being saved. `unread`
+  /// has the files that cannot be read now or need a newer version.
+  func alerts() throws -> (all: Alerts, unread: [URL]) {
     let key = try opened()
-    func saved(_ file: URL) throws -> Alerts {
-      guard files.exists(file) else { return Alerts() }
+    var all = Alerts()
+    var unread: [URL] = []
+    for file in [alertsFile, moreAlertsFile] where files.exists(file) {
       do {
-        return try Alerts.decode(Record.open(read(file), .alerts, id: Self.settingsID, key: key))
-      } catch is Damaged { return Alerts(lost: true) }
+        all.add(try Alerts.decode(Record.open(read(file), .alerts, id: Self.settingsID, key: key)))
+      } catch is Damaged { all.lost = true } catch { unread.append(file) }
     }
-    let more = (try? saved(moreAlertsFile)) ?? Alerts(lost: true)
-    guard var all = try? saved(alertsFile) else { return (more, false) }
-    all.add(more)
-    return (all, true)
+    return (all, unread)
   }
 
-  /// Never replaces a file that could not be read. What is new then waits in a second one.
-  func save(_ alerts: Alerts, isComplete: Bool) throws {
+  /// Never replaces or deletes a file that could not be read. What is new then waits in the other one.
+  /// Which one is used, and its size, must not depend on what is in them.
+  func save(_ alerts: Alerts, unread: [URL]) throws {
+    guard let file = [alertsFile, moreAlertsFile].first(where: { !unread.contains($0) }) else {
+      throw Failure("The alerts about decoys can be neither read nor saved. Run secret decoy clear")
+    }
     // Without `reached`, which is for the steps of a change to a credential.
     try files.write(
-      Record.seal(Record.encode(alerts), .alerts, id: Self.settingsID, key: opened()),
-      to: isComplete ? alertsFile : moreAlertsFile, replacing: true
+      Record.seal(alerts.encoded(), .alerts, id: Self.settingsID, key: opened()), to: file, replacing: true
     ) { _ in }
-    guard isComplete, files.exists(moreAlertsFile) else { return }
+    guard file == alertsFile, !unread.contains(moreAlertsFile), files.exists(moreAlertsFile) else { return }
     // A failure must be known, because these would count again each time.
     try files.delete(moreAlertsFile)
+    try files.flush(folder)
+  }
+
+  /// Only after the user agreed to do without them, or they would be mentioned for ever.
+  func setUnreadAlertsAside() throws {
+    let unread = try alerts().unread
+    guard !unread.isEmpty else { return }
+    try files.makeFolder(damagedFolder)
+    for file in unread {
+      try files.rename(file, to: damagedFolder.appendingPathComponent("alerts-" + Record.newID()))
+    }
+    try files.flush(damagedFolder)
     try files.flush(folder)
   }
 

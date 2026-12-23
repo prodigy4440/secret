@@ -2059,6 +2059,13 @@ def decoys_and_alerts():
     saved.chmod(0o600)
     saved.write_bytes(kept)
     assert "ALERT" not in run("list")
+    # One that stays unreadable can be cleared, with nothing else to clear.
+    saved.chmod(0)
+    out = run("decoy", "clear")
+    assert "clear the alerts about decoys, also those that cannot be read now" in out, out
+    assert "ALERT" not in run("list") + run("get", "app/one")
+    [aside] = vault.rglob("damaged/alerts-*")
+    aside.unlink()
 
     # An open one asks nobody. Its value is saved nowhere in readable form.
     run("decoy", "add", "github/token", "--mode", "open")

@@ -25,8 +25,11 @@ final class DecoyCommandTests: XCTestCase {
         uses: Uses(
           count: number, first: 0, last: number * 1000, use: "run", program: number == 7 ? "sh" : nil))
     }
-    func lines(_ count: Int, lost: Bool = false, unreadable: Bool = false, all: Bool = false) -> [String] {
-      Places.lines(Array(alerts.prefix(count)), lost: lost, unreadable: unreadable, all: all)
+    func lines(
+      _ count: Int, dropped: Int = 0, lost: Bool = false, unreadable: Bool = false, all: Bool = false
+    ) -> [String] {
+      Places.lines(
+        Array(alerts.prefix(count)), dropped: dropped, lost: lost, unreadable: unreadable, all: all)
     }
     XCTAssertEqual(lines(0), [])
     XCTAssertEqual(lines(5).filter { $0.hasPrefix("ALERT") }.count, 5)
@@ -40,7 +43,17 @@ final class DecoyCommandTests: XCTestCase {
     XCTAssertTrue(some[6].contains("secret decoy clear"))
     XCTAssertEqual(lines(7, all: true).filter { $0.hasPrefix("ALERT") }.count, 7)
     XCTAssertFalse(lines(7, all: true).contains { $0.contains("more") })
-    XCTAssertEqual(lines(0, unreadable: true), ["ALERT: the alerts about decoys cannot be read now"])
+    for all in [false, true] {
+      let some = lines(7, dropped: 12, all: all)
+      XCTAssertEqual(some.contains("and 2 more. See secret decoy list"), !all)
+      XCTAssertEqual(
+        some.dropLast().last, "ALERT: 12 older requests for decoys, which are no longer listed")
+    }
+    XCTAssertEqual(
+      lines(0, unreadable: true),
+      [
+        "ALERT: the alerts about decoys cannot be read now. To stop this, run secret decoy clear"
+      ])
     XCTAssertEqual(lines(0, lost: true).first, "ALERT: earlier alerts about decoys were damaged")
   }
 }

@@ -16,10 +16,39 @@ struct Alerts: Codable, Equatable {
   var alerts: [Alert] = []
   /// Backups that nobody has approved, if there were decoys. One line for all of them.
   var backup: Uses?
+  /// Requests whose alert had to make room for newer ones. Left out if there are none.
+  var dropped: Int?
   /// Whether earlier ones were damaged. Left out otherwise.
   var lost: Bool?
 
-  static let fields: Set = ["alerts", "backup", "lost"]
+  static let fields: Set = ["alerts", "backup", "dropped", "lost"]
+  /// More than one request can name.
+  private static let maximum = 100
+  /// Has room for that many of the longest ones.
+  private static let size = 36_000
+
+  /// Always the same size. Otherwise a program could fill the disk almost completely and see which
+  /// requests make the file larger. Those for decoys would.
+  func encoded() throws -> Data {
+    var all = self
+    all.dropOldest()
+    var content = try Record.encode(all)
+    while content.count > Self.size, !all.alerts.isEmpty {
+      all.dropOldest(keeping: all.alerts.count - 1)
+      content = try Record.encode(all)
+    }
+    guard content.count <= Self.size else { throw Failure("The alerts are too large") }
+    // Spaces after JSON mean nothing.
+    return content + Data(repeating: 32, count: Self.size - content.count)
+  }
+
+  private mutating func dropOldest(keeping count: Int = maximum) {
+    while alerts.count > count,
+      let oldest = alerts.indices.min(by: { alerts[$0].uses.last < alerts[$1].uses.last })
+    {
+      dropped = (dropped ?? 0) + alerts.remove(at: oldest).uses.count
+    }
+  }
 
   static func decode(_ content: Data) throws -> Alerts {
     let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any]
@@ -38,7 +67,9 @@ struct Alerts: Codable, Equatable {
   mutating func add(_ more: Alerts) {
     for alert in more.alerts { add(alert) }
     if let new = more.backup { backup = backup?.adding(new) ?? new }
+    if let new = more.dropped { dropped = (dropped ?? 0) + new }
     if more.lost == true { lost = true }
+    dropOldest()
   }
   private mutating func add(_ alert: Alert) {
     if let index = alerts.firstIndex(where: { $0.credential == alert.credential }) {
@@ -52,6 +83,18 @@ struct Alerts: Codable, Equatable {
   var notices: [Notice] {
     alerts.map { Notice(name: $0.name, uses: $0.uses) } + (backup.map { [Notice(name: "", uses: $0)] } ?? [])
   }
+}
+
+/// What the user can be told about them.
+struct AlertReport {
+  /// By name. The one without a name is about backups.
+  var notices: [Notice] = []
+  var dropped = 0
+  var lost = false
+  /// False if a file cannot be read now or needs a newer version.
+  var isComplete = true
+
+  var isEmpty: Bool { notices.isEmpty && dropped == 0 && !lost && isComplete }
 }
 
 extension Uses {
@@ -109,12 +152,13 @@ extension Vault {
     try open(uid)?.all().items.filter { $0.details.kind == .decoy }.map { ($0.id, $0.details.name) } ?? []
   }
 
-  /// By name. The one without a name is about backups.
-  func alerts(uid: UserID) throws -> (notices: [Notice], lost: Bool, isComplete: Bool) {
-    guard let vault = try open(uid) else { return ([], false, true) }
-    var (all, isComplete) = try vault.alerts()
+  func alerts(uid: UserID) throws -> AlertReport {
+    guard let vault = try open(uid) else { return AlertReport() }
+    var (all, unread) = try vault.alerts()
     try rename(&all, uid)
-    return (all.notices.sorted { $0.name < $1.name }, all.lost == true, isComplete)
+    return AlertReport(
+      notices: all.notices.sorted { $0.name < $1.name }, dropped: all.dropped ?? 0, lost: all.lost == true,
+      isComplete: unread.isEmpty)
   }
 
   /// To the names that the decoys have now. One that is gone keeps its last name.
@@ -129,9 +173,9 @@ extension Vault {
   /// Safely on disk when this returns. Written even if nothing changes.
   private func changeAlerts(uid: UserID, _ change: (inout Alerts, SealedVault) throws -> Void) throws {
     guard let vault = try open(uid) else { return }
-    var (all, isComplete) = try vault.alerts()
+    var (all, unread) = try vault.alerts()
     try change(&all, vault)
-    try vault.save(all, isComplete: isComplete)
+    try vault.save(all, unread: unread)
   }
 
   func alert(about decoys: [(id: String, name: String)], use: String, program: String?, uid: UserID) throws {
@@ -162,11 +206,15 @@ extension Vault {
   }
 
   /// Only these, because others may have come since the user was asked.
-  func clearAlerts(_ notices: [Notice], uid: UserID) throws {
+  func clearAlerts(_ report: AlertReport, uid: UserID) throws {
+    let notices = report.notices
+    if !report.isComplete { try open(uid)?.setUnreadAlertsAside() }
     try changeAlerts(uid: uid) { all, _ in
       try rename(&all, uid)
       all.alerts.removeAll { notices.contains(Notice(name: $0.name, uses: $0.uses)) }
       if let backup = all.backup, notices.contains(Notice(name: "", uses: backup)) { all.backup = nil }
+      let dropped = (all.dropped ?? 0) - report.dropped
+      all.dropped = dropped > 0 ? dropped : nil
       all.lost = nil
     }
   }
@@ -246,14 +294,16 @@ extension Service {
       return request.isExport || !names.contains($0.name)
     }
     let decoys = others.filter { !$0.name.isEmpty }.count
-    if decoys > 0 {
+    if alerts.dropped > 0 {
+      text += ". ALERT: a program asked for \(decoys > 1 ? "at least \(decoys) " : "")decoys"
+    } else if decoys > 0 {
       text += ". ALERT: a program asked for \(decoys == 1 ? "a decoy" : "\(decoys) decoys")"
     } else if !others.isEmpty {
       text += ". ALERT: a backup was requested"
     } else if alerts.lost {
       text += ". ALERT: earlier alerts about decoys were damaged"
     }
-    if !others.isEmpty { text += ". Run secret list in a terminal" }
+    if !others.isEmpty || alerts.dropped > 0 { text += ". Run secret list in a terminal" }
     return text + (alerts.isComplete ? "" : ". " + Self.unreadableAlerts)
   }
 

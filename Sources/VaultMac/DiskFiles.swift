@@ -80,7 +80,8 @@ struct DiskFiles: Files {
     } catch { throw Failure("Cannot write a service file") }
     try reached(.written)
     guard renamex_np(temporary, file.path, replacing ? 0 : UInt32(RENAME_EXCL)) == 0 else {
-      throw Failure(errno == EEXIST ? "That name already exists" : "Cannot save a service file")
+      // The same words as above. With a full disk, the difference would tell how large the file is.
+      throw Failure(errno == EEXIST ? "That name already exists" : "Cannot write a service file")
     }
     try reached(.placed)
     do { try flush(folder) } catch {

@@ -64,7 +64,9 @@ final class DecoyTests: ServiceTestCase {
     return try challenge(request, from: peer).text
   }
   private func alerts(_ peer: Peer? = nil) throws -> [Notice] {
-    guard case .alerts(let all, lost: false, unreadable: false) = try send(.request(.alerts), from: peer)
+    guard
+      case .alerts(let all, dropped: 0, lost: false, unreadable: false) = try send(
+        .request(.alerts), from: peer)
     else {
       throw Failure("No alerts")
     }
@@ -86,12 +88,12 @@ final class DecoyTests: ServiceTestCase {
     }
   }
   /// As another version would.
-  private func save(_ alerts: String) throws {
+  private func save(_ alerts: String, to file: URL? = nil) throws {
     let sealed = try XCTUnwrap(vault.sealed(alice.uid))
     let id = String(repeating: "0", count: 32)
     let index = try XCTUnwrap(sealed.locks().first)
     let key = try index.open(with: keys.open(index.lock, for: .index))
-    try Record.seal(Data(alerts.utf8), .alerts, id: id, key: key).save(to: alertsFile)
+    try Record.seal(Data(alerts.utf8), .alerts, id: id, key: key).save(to: file ?? alertsFile)
   }
   private var alertsFile: URL {
     get throws { try XCTUnwrap(vault.sealed(alice.uid)).folder.appendingPathComponent("alerts") }
@@ -325,7 +327,8 @@ final class DecoyTests: ServiceTestCase {
     let asked = try allow(backup, from: peer)
     XCTAssertEqual(asked.reply, .done)
     XCTAssertTrue(try XCTUnwrap(asked.prompt).contains("2 of them are decoys"))
-    guard case .alerts(let new, lost: false, unreadable: true) = try send(.request(.alerts)) else {
+    guard case .alerts(let new, dropped: 0, lost: false, unreadable: true) = try send(.request(.alerts))
+    else {
       return XCTFail("Hidden")
     }
     XCTAssertEqual(new.map(\.name), ["app/b", "app/two"])
@@ -337,8 +340,199 @@ final class DecoyTests: ServiceTestCase {
     XCTAssertEqual(try alerts().map(\.count), [1, 3])
     try clear()
     XCTAssertEqual(try alerts(), [])
+  }
+
+  // MARK: The files
+
+  private func sizes() throws -> [Int64?] {
+    try [alertsFile, moreFile].map { Disk.system.state($0)?.size }
+  }
+  private var moreFile: URL {
+    get throws { try alertsFile.deletingLastPathComponent().appendingPathComponent("alerts.more") }
+  }
+  /// The longest that anything can be.
+  private func flood(_ numbers: Range<Int>) throws {
+    let made = numbers.map { number in
+      (
+        id: String(format: "%032x", number),
+        name: String(format: "%03d", number) + String(repeating: "n", count: 77)
+      )
+    }
+    for decoy in made {
+      try vault.alert(
+        about: [decoy], use: "clear-notices", program: String(repeating: "p", count: 64), uid: alice.uid)
+    }
+  }
+
+  /// Near a full disk, any difference in size would tell which ones are decoys.
+  func testTheAlertsAlwaysTakeTheSameSpace() throws {
+    try add("app/one")
+    try decoy("app/two")
+    let names = ["b", "c"].map { $0 + String(repeating: "x", count: 79) }
+    try add(names[0])
+    try decoy(names[1])
+    for unreadable in [[], ["alerts"]] as [Set<String>] {
+      files.unreadable = unreadable
+      let written = unreadable.isEmpty ? 0 : 1
+      var seen: Set<Int64?> = []
+      for step in 0..<6 {
+        for name in ["app/one", "app/two"] + names {
+          now += 61
+          let peer = other()
+          _ = try send(.request(read(name)), from: peer)
+          _ = try? send(.cancel, from: peer)
+          seen.insert(try sizes()[written])
+          XCTAssertEqual(try sizes()[1] == nil, unreadable.isEmpty)
+        }
+        // One more, many, as many as are kept, and more than that.
+        let flooded = [0, 1, 40, 97, 98, 130]
+        if step > 0 { try flood(flooded[step - 1]..<flooded[step]) }
+        seen.insert(try sizes()[written])
+      }
+      XCTAssertEqual(seen.count, 1, "\(seen)")
+      XCTAssertNotEqual(seen, [nil])
+    }
+  }
+
+  #if canImport(VaultMac)
+    /// The first failure is without space for the file, the second without space for its name.
+    func testEveryFailureToWriteSaysTheSame() throws {
+      let folder = root.appendingPathComponent("folder")
+      try Disk.system.makeFolder(folder)
+      let missing = folder.appendingPathComponent("no/file")
+      for file in [folder, missing] {
+        XCTAssertThrowsError(try Disk.system.write(Data(), to: file, replacing: true) { _ in }) {
+          XCTAssertEqual("\($0)", "Cannot write a service file")
+        }
+      }
+    }
+  #endif
+
+  func testTheOldestAlertsAreOnlyCounted() throws {
+    try decoy("app/a", open)
+    for _ in 0..<3 { try allow(read("app/a")) }
+    now += 1
+    Thread.sleep(forTimeInterval: 0.002)
+    try flood(0..<104)
+    guard case .alerts(let all, let dropped, lost: false, unreadable: false) = try send(.request(.alerts))
+    else { return XCTFail("No alerts") }
+    XCTAssertEqual(all.count, 100)
+    XCTAssertEqual(dropped, 7, "Three requests for the first one, and four others")
+    XCTAssertFalse(all.contains { $0.name == "app/a" })
+    try add("app/real")
+    XCTAssertTrue(
+      try prompt(read("app/real")).contains("ALERT: a program asked for at least 100 decoys. Run"))
+    try restart()
+    // One that is dropped while the user is asked still counts.
+    let peer = other()
+    let challenge = try challenge(.clearAlerts, from: peer)
+    XCTAssertEqual(challenge.text, "clear the alerts about 107 requests for decoys")
+    try flood(200..<201)
+    XCTAssertEqual(try send(.proof(proof(challenge, .clearAlerts)), from: peer), .done)
+    guard case .alerts(let new, 1, lost: false, unreadable: false) = try send(.request(.alerts)) else {
+      return XCTFail("Forgotten")
+    }
+    XCTAssertEqual(new.count, 1)
+    XCTAssertEqual(try prompt(.clearAlerts), "clear the alerts about 2 requests for decoys")
+    try allow(.clearAlerts)
+    XCTAssertEqual(try alerts(), [])
+  }
+
+  func testTheSecondFileIsNotDeletedUnread() throws {
+    try decoy("app/a", open)
+    try allow(read("app/a"))
     files.unreadable = ["alerts"]
-    assertFailed(try send(.request(.clearAlerts)), "cannot be read now")
+    try allow(read("app/a"))
+    // Now it is the other way round.
+    files.unreadable = ["alerts.more"]
+    let waiting = try Disk.read(moreFile)
+    try allow(read("app/a"))
+    guard case .alerts(let new, dropped: 0, lost: false, unreadable: true) = try send(.request(.alerts))
+    else { return XCTFail("Hidden") }
+    XCTAssertEqual(new.map(\.count), [2])
+    XCTAssertEqual(try Disk.read(moreFile), waiting)
+    files.unreadable = []
+    XCTAssertEqual(try alerts().map(\.count), [3])
+    try allow(read("app/a"))
+    XCTAssertEqual(try alerts().map(\.count), [4])
+    XCTAssertNil(try sizes()[1])
+    // One of a later version stays, a damaged one does not.
+    try save(#"{"alerts":[],"new":1}"#, to: moreFile)
+    Disk.setMode(try moreFile, 0o600)
+    let later = try Disk.read(moreFile)
+    try allow(read("app/a"))
+    XCTAssertEqual(try Disk.read(moreFile), later)
+    try Data("junk".utf8).save(to: moreFile)
+    try allow(read("app/a"))
+    XCTAssertNil(try sizes()[1])
+    guard case .alerts(let all, dropped: 0, lost: true, unreadable: false) = try send(.request(.alerts))
+    else { return XCTFail("Forgotten") }
+    XCTAssertEqual(all.map(\.count), [6])
+  }
+
+  func testNothingIsReleasedIfNoFileOfAlertsCanBeRead() throws {
+    try add("app/one")
+    try decoy("app/two", open)
+    try allow(read("app/two"))
+    files.unreadable = ["alerts"]
+    try allow(read("app/two"))
+    files.unreadable = ["alerts", "alerts.more"]
+    for name in ["app/one", "app/two"] {
+      assertFailed(try send(.request(read(name))), "Run secret decoy clear")
+    }
+    let kept = try [alertsFile, moreFile].map(Disk.read)
+    XCTAssertEqual(try allow(.clearAlerts).reply, .done)
+    XCTAssertEqual(
+      try aside().map(Disk.read).sorted { $0.hashValue < $1.hashValue },
+      kept.sorted { $0.hashValue < $1.hashValue })
+    files.unreadable = []
+    XCTAssertEqual(try alerts(), [])
+    guard case .values = try allow(read("app/one")).reply else { return XCTFail("Not released") }
+  }
+  private func aside() throws -> [URL] {
+    let folder = try alertsFile.deletingLastPathComponent().appendingPathComponent("damaged")
+    guard Disk.system.state(folder) != nil else { return [] }
+    return try Disk.system.list(folder).filter { $0.hasPrefix("alerts-") }.map(folder.appendingPathComponent)
+  }
+
+  /// Or the user would see it for ever.
+  func testAnUnreadableFileCanBeCleared() throws {
+    try decoy("app/a", open)
+    try allow(read("app/a"))
+    files.unreadable = ["alerts"]
+    let text = "clear the alerts about decoys, also those that cannot be read now"
+    XCTAssertEqual(try prompt(.clearAlerts), text)
+    XCTAssertEqual(try aside(), [], "Refused")
+    // If it can be read by then, the user has not seen what it says.
+    var peer = other()
+    var challenge = try challenge(.clearAlerts, from: peer)
+    files.unreadable = []
+    XCTAssertEqual(try send(.proof(proof(challenge, .clearAlerts)), from: peer), .done)
+    XCTAssertEqual(try alerts().map(\.count), [1])
+    XCTAssertEqual(try aside(), [])
+
+    files.unreadable = ["alerts"]
+    let broken = try Disk.read(alertsFile)
+    try allow(read("app/a"))
+    peer = other()
+    challenge = try self.challenge(.clearAlerts, from: peer)
+    XCTAssertEqual(
+      challenge.text, "clear the alerts about 1 request for decoys, also those that cannot be read now")
+    XCTAssertEqual(try send(.proof(proof(challenge, .clearAlerts)), from: peer), .done)
+    XCTAssertEqual(try aside().map(Disk.read), [broken])
+    // Only the old file was unreadable, not every one with this name.
+    files.unreadable = []
+    XCTAssertEqual(try alerts(), [])
+    XCTAssertFalse(try prompt(.setDefault(open)).contains("ALERT"))
+    try allow(read("app/a"))
+    XCTAssertEqual(try alerts().map(\.count), [1])
+    try restart()
+    XCTAssertEqual(try alerts().map(\.count), [1])
+    // One of a later version is kept there too.
+    try save(#"{"alerts":[],"new":1}"#)
+    XCTAssertEqual(try allow(.clearAlerts).reply, .done)
+    XCTAssertEqual(try aside().count, 2)
+    XCTAssertEqual(try alerts(), [])
   }
 
   func testABackupIsOneAlertUntilItIsApproved() throws {
@@ -612,10 +806,11 @@ final class DecoyTests: ServiceTestCase {
     try decoy("app/a", open)
     try allow(read("app/a"))
     try Data("junk".utf8).save(to: alertsFile)
-    XCTAssertEqual(try send(.request(.alerts)), .alerts([], lost: true, unreadable: false))
+    XCTAssertEqual(try send(.request(.alerts)), .alerts([], dropped: 0, lost: true, unreadable: false))
     XCTAssertTrue(try prompt(.setDefault(open)).contains("ALERT"))
     guard case .values = try allow(read("app/a")).reply else { return XCTFail("Not released") }
-    guard case .alerts(let new, lost: true, unreadable: false) = try send(.request(.alerts)) else {
+    guard case .alerts(let new, dropped: 0, lost: true, unreadable: false) = try send(.request(.alerts))
+    else {
       return XCTFail("Forgotten")
     }
     XCTAssertEqual(new.map(\.count), [1])
@@ -633,7 +828,8 @@ final class DecoyTests: ServiceTestCase {
     try save(#"{"alerts":[],"new":1}"#)
     let later = try Disk.read(alertsFile)
     guard case .values = try allow(read("app/a")).reply else { return XCTFail("Not released") }
-    guard case .alerts(let new, lost: false, unreadable: true) = try send(.request(.alerts)) else {
+    guard case .alerts(let new, dropped: 0, lost: false, unreadable: true) = try send(.request(.alerts))
+    else {
       return XCTFail("Hidden")
     }
     XCTAssertEqual(new.map(\.count), [1])
