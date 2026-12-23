@@ -34,24 +34,26 @@ extension Program {
     }
   }
 
-  /// Nothing in a path can end the quotes. In the middle of a long one, some is left out, but its start and
-  /// its file name stay.
+  /// Only plain ASCII is shown as it is, because many other characters look like a quotation mark. In the
+  /// middle of a long path, some is left out, but its start and its file name stay.
   package var quotedPath: String {
+    func escape(_ text: Substring.UnicodeScalarView) -> String {
+      text.map { scalar in
+        if scalar == "\\" || scalar == "\"" { return "\\\(scalar)" }
+        return (0x20...0x7E).contains(scalar.value)
+          ? String(scalar) : "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+      }.joined()
+    }
     func shorten(_ text: Substring.UnicodeScalarView, _ start: Int, _ end: Int) -> String {
       text.count <= start + end
-        ? String(text) : String(text.prefix(start)) + "…" + String(text.suffix(end))
+        ? escape(text) : escape(text.prefix(start)) + "…" + escape(text.suffix(end))
     }
-    var shown = String(path)
-    if path.unicodeScalars.count > 160 {
-      let name = path.lastIndex(of: "/") ?? path.startIndex
-      shown = shorten(path[..<name].unicodeScalars, 60, 0) + shorten(path[name...].unicodeScalars, 50, 49)
-    }
-    var result = ""
-    for scalar in shown.unicodeScalars {
-      if scalar == "\\" || scalar != "'" && scalar.properties.isQuotationMark { result += "\\" }
-      result.unicodeScalars.append(scalar)
-    }
-    return "\"\(result)\""
+    let name = path.lastIndex(of: "/") ?? path.startIndex
+    let shown =
+      path.unicodeScalars.count > 160
+      ? shorten(path[..<name].unicodeScalars, 60, 0) + shorten(path[name...].unicodeScalars, 50, 49)
+      : escape(path[...].unicodeScalars)
+    return "\"\(shown)\""
   }
 
   package func check() throws {
@@ -61,35 +63,50 @@ extension Program {
   }
 }
 
+extension Program {
+  /// The list after `new` was added to `old`, or has replaced it. The same program somewhere else stays as
+  /// it was, and a new version replaces the old one.
+  static func list(_ new: [Program], only: Bool, _ old: [Program]) -> [Program] {
+    var list = only ? [] : old
+    for program in new where !list.contains(where: { $0.identity == program.identity }) {
+      list = list.filter { $0.path != program.path }
+      list.append(old.first { $0.identity == program.identity } ?? program)
+    }
+    return list
+  }
+}
+
 extension Vault.Entry {
-  /// Its limits with one more program, or with every program if it is nil. A new version replaces the old
-  /// one. If nobody knows any more which programs were allowed, it is the only one.
-  func allowing(_ program: Program?) -> Limits {
+  /// Its limits with these programs, or with every program if it is nil. If nobody knows any more which
+  /// programs were allowed, there are no others.
+  func allowing(_ programs: [Program]?, only: Bool) -> Limits {
     var new = limits
     let old = isComplete ? limits.programs ?? [] : []
-    if let program {
-      if old.contains(where: { $0.identity == program.identity }) { return limits }
-      new.programs = old.filter { $0.path != program.path } + [program]
-    } else {
-      new.programs = nil
-    }
+    new.programs = programs.map { Program.list($0, only: only, old) }
     return new
   }
 }
 
 extension Service {
-  func check(_ program: Program?, for entry: Vault.Entry) throws {
-    guard let program else { return }
-    try program.check()
+  func check(_ programs: [Program]?, only: Bool, for entry: Vault.Entry) throws {
+    guard let programs else {
+      guard !only else { throw Failure("Unsupported message") }
+      return
+    }
+    guard !programs.isEmpty else { throw Failure("Unsupported program") }
+    try programs.forEach { try $0.check() }
     let name = entry.details.name
     switch EntryKind(rule: entry.details.rule) {
     case .password: break
     case .brokerOnly: throw Denied("\(name) is a broker-only entry, so no program gets it")
-    case .code: throw Denied("\(name) is an authenticator code, so no program gets its setup key")
+    case .code: throw Self.codeHasNoPrograms(name)
     }
-    guard entry.allowing(program).programs?.count ?? 0 <= Program.maximum else {
-      throw Failure("\(name) can have up to \(Program.maximum) programs")
-    }
+    guard max(programs.count, entry.allowing(programs, only: only).programs?.count ?? 0) <= Program.maximum
+    else { throw Failure("\(name) can have up to \(Program.maximum) programs") }
+  }
+
+  static func codeHasNoPrograms(_ name: String) -> Denied {
+    Denied("\(name) is an authenticator code, so no program gets its setup key")
   }
 
   /// What a client says about a new credential.
@@ -113,7 +130,7 @@ extension Service {
           "\(name) allows no program, because its settings do not fit together. "
             + "Choose again, with \(edit) PATH, or \(edit) any")
       }
-      let list = allowed.map(\.path).joined(separator: ", ")
+      let list = allowed.map(\.quotedPath).joined(separator: ", ")
       guard let program else {
         throw Denied(
           "\(name) can be used only by secret run with \(list). To allow everything, run \(edit) any")
@@ -131,25 +148,72 @@ extension Service {
 extension ServiceRequest {
   /// `old` is nil if every program was allowed, or if nobody knows. Paths come last, because they can
   /// be long and have almost any text in them.
-  static func prompt(_ name: String, allowing program: Program?, _ old: [Program]?) -> String {
-    guard let program else {
-      let names = (old ?? []).map { programLabel($0.path) }.joined(separator: ", ")
+  static func prompt(_ name: String, allowing programs: [Program]?, only: Bool, _ old: [Program]?) -> String {
+    let old = old ?? []
+    guard let programs else {
+      let names = old.map { programLabel($0.path) }.joined(separator: ", ")
       return "let every program use \(name)" + (names.isEmpty ? "" : ", not only \(names)")
     }
-    let isUpdate = old?.contains { $0.path == program.path } == true
-    let what =
-      old?.isEmpty != false
-      ? "be used only by one program"
-      : isUpdate ? "be used by a changed program" : "also be used by one more program"
+    let list = Program.list(programs, only: only, old)
+    let added = list.filter { program in !old.contains { $0.identity == program.identity } }
+    let changed = added.filter { program in old.contains { $0.path == program.path } }
+    let new = added.filter { !changed.contains($0) }
     // Limiting a credential needs no approval, so the user may never have seen these.
-    let others = (old ?? []).filter { $0.path != program.path }
-    let text =
-      "let \(name) \(what)" + (program.survivesUpdates ? " and its updates" : ", exactly as it is now")
-      + (program.runsOthers ? ", which can run any other program or script" : "")
-      + (others.isEmpty ? "" : ", besides \(others.count) other\(others.count == 1 ? "" : "s")")
-      + ": \(program.quotedPath)"
-    guard !others.isEmpty else { return text }
-    return text + ". The other\(others.count == 1 ? "" : "s"): " + paths(others, besides: text)
+    let kept = list.filter { !added.contains($0) }
+    let dropped = old.filter { program in
+      !list.contains { $0.identity == program.identity || $0.path == program.path }
+    }
+
+    let counts =
+      " ("
+      + [(new.count, "new"), (changed.count, "changed")].filter { $0.0 > 0 }.map { "\($0) \($1)" }
+      .joined(separator: ", ") + ")"
+    // What the prompt is about.
+    let all = only || old.isEmpty ? list : added
+    let count = all.count
+    var text = "let \(name) "
+    if old.isEmpty {
+      text += "be used only by " + (count == 1 ? "one program" : "\(count) programs")
+    } else if only {
+      text += "be used only by \(count) program\(count == 1 ? "" : "s")" + (added.isEmpty ? "" : counts)
+    } else if new.isEmpty {
+      text += count == 1 ? "be used by a changed program" : "be used by \(count) changed programs"
+    } else if changed.isEmpty {
+      text += "also be used by " + (count == 1 ? "one more program" : "\(count) more programs")
+    } else {
+      text += "also be used by \(count) programs" + counts
+    }
+    let fixed = all.filter { !$0.survivesUpdates }.count
+    if fixed == count {
+      text += count == 1 ? ", exactly as it is now" : ", exactly as they are now"
+    } else {
+      text +=
+        count == 1 ? " and its updates" : " and their updates" + (fixed > 0 ? ", except for \(fixed)" : "")
+    }
+    let runners = all.filter(\.runsOthers).count
+    if runners > 0 {
+      text += count == 1 ? ", which" : runners == count ? ", all of which" : ", \(runners) of which"
+      text += " can run any other program or script"
+    }
+    if only || old.isEmpty {
+      if !dropped.isEmpty {
+        text += ", and no longer by \(dropped.count) other\(dropped.count == 1 ? "" : "s")"
+      }
+    } else if !kept.isEmpty {
+      text += ", besides \(kept.count) other\(kept.count == 1 ? "" : "s")"
+    }
+
+    if only && !old.isEmpty {
+      for (title, programs) in [
+        ("New", new), ("Changed", changed), ("Already allowed", kept), ("Dropped", dropped),
+      ] where !programs.isEmpty {
+        text += ". \(title): " + paths(programs, besides: text)
+      }
+      return text
+    }
+    text += ": " + paths(all, besides: text)
+    guard !old.isEmpty, !kept.isEmpty else { return text }
+    return text + ". The other\(kept.count == 1 ? "" : "s"): " + paths(kept, besides: text)
   }
 
   /// As many as fit in the prompt with the other text.
@@ -160,6 +224,7 @@ extension ServiceRequest {
       return room >= 0
     }
     let more = programs.count - shown.count
+    guard !shown.isEmpty else { return "\(more) program\(more == 1 ? "" : "s")" }
     return shown.joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
   }
 }

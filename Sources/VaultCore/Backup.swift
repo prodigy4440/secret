@@ -52,6 +52,7 @@ package struct BackupEntry: Equatable {
       }
       try limits?.check()
       try limits?.programs?.forEach { try $0.check() }
+      guard limits?.programs == nil || !isCode else { throw Service.codeHasNoPrograms(name) }
       if let expires {
         guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01") }
         try Service.check(date: expires)
@@ -79,7 +80,7 @@ package struct BackupEntry: Equatable {
   package func inVault(normal: Limits) -> BackupEntry {
     var entry = self
     if production(name) || isCode {
-      entry.limits = Limits(mode: .ask, programs: limits?.programs)
+      entry.limits = isCode ? .strictest : Limits(mode: .ask, programs: limits?.programs)
     } else if limits == nil {
       entry.limits = isolated || !rule.isEmpty ? .strictest : normal
     }

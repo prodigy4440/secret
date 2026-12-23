@@ -82,6 +82,7 @@ package final class Service: @unchecked Sendable {
   private static let maximumRead = 131_072
   private static let moveSeconds: TimeInterval = 120
   private static let exportSeconds: TimeInterval = 300
+  private static let nextValueSeconds: TimeInterval = 60
   private static let proposalSeconds: TimeInterval = 300
 
   let vault: Vault
@@ -600,14 +601,14 @@ package final class Service: @unchecked Sendable {
         try vault.tighten(name, to: new, uid: peer.uid)
         return .done
       }
-    case .allowProgram(let name, let program):
+    case .allowPrograms(let name, let programs, let only):
       let entry = try allowed(request, uid: peer.uid) {
         try vault.checkModern(uid: peer.uid)
         let entry = try vault.entry(name, uid: peer.uid)
-        try check(program, for: entry)
+        try check(programs, only: only, for: entry)
         return entry
       }
-      let new = entry.allowing(program)
+      let new = entry.allowing(programs, only: only)
       guard entry.isComplete, new.tightens(entry.limits) else { return nil }
       guard new != entry.limits else { return .done }
       return try logged(request, uid: peer.uid) {
@@ -631,8 +632,12 @@ package final class Service: @unchecked Sendable {
           try checkNew(limits)
           if limits.programs != nil { try vault.checkModern(uid: peer.uid) }
         }
-        if let approved = arriving[peer]?[name], limits?.stricter(approved).programs?.isEmpty == true {
+        let approved = arriving[peer]?[name]
+        if let approved, limits?.stricter(approved).programs?.isEmpty == true {
           throw Denied("You approved other programs for \(name)")
+        }
+        if EntryKind(rule: rule) == .code, (limits?.programs ?? approved?.programs) != nil {
+          throw Self.codeHasNoPrograms(name)
         }
         if let expires {
           try vault.checkModern(uid: peer.uid)
@@ -682,7 +687,13 @@ package final class Service: @unchecked Sendable {
       }
       return try logged(request, uid: peer.uid) {
         let value = try entry.open(with: vault.entryKeys([key], for: [entry], uid: peer.uid)[0])
-        exporting[peer]?.entries[name] = nil
+        // Thousands of values take minutes. If nobody reads on, it ends as early as without this, or a
+        // moment after the last value.
+        if var export = exporting[peer] {
+          export.entries[name] = nil
+          export.deadline = max(export.deadline, uptime() + Self.nextValueSeconds)
+          exporting[peer] = export
+        }
         return .values([value])
       }
     case .finishMove(let name):
@@ -784,8 +795,7 @@ package final class Service: @unchecked Sendable {
     // v0.7.0 and its files have no kinds.
     if try vault.isSealed(uid: uid) {
       details.kind = Kind(rule: rule)
-      details.limits = try newLimits(name, limits, uid: uid)
-      if details.kind == .code { (details.mode, details.minutes) = (.ask, nil) }
+      details.limits = details.kind == .code ? .strictest : try newLimits(name, limits, uid: uid)
     }
     try vault.write(
       StoredEntry(value, details: details, for: vault.keys(uid: uid).unlocking),
@@ -1131,9 +1141,9 @@ package final class Service: @unchecked Sendable {
     case .limit(_, let limits):
       try vault.checkModern(uid: uid)
       try check(limits, for: entries[0])
-    case .allowProgram(_, let program):
+    case .allowPrograms(_, let programs, let only):
       try vault.checkModern(uid: uid)
-      try check(program, for: entries[0])
+      try check(programs, only: only, for: entries[0])
     case .setDefault: break
     case .clearNotices:
       try vault.checkModern(uid: uid)
@@ -1446,7 +1456,8 @@ package final class Service: @unchecked Sendable {
     case .limit(_, let limits):
       let programs = waiting.entries[0].limits.programs
       try save(values[0], limits: Limits(mode: limits.mode, minutes: limits.minutes, programs: programs))
-    case .allowProgram(_, let program): try save(values[0], limits: waiting.entries[0].allowing(program))
+    case .allowPrograms(_, let programs, let only):
+      try save(values[0], limits: waiting.entries[0].allowing(programs, only: only))
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
     case .clearNotices: try vault.clear(waiting.notices, uid: uid)
     case .allow(let rule): try self.save(grant: rule, uid: uid)
@@ -1702,7 +1713,7 @@ extension ServiceRequest {
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _),
-      .limit(let name, _), .allowProgram(let name, _), .expire(let name, _):
+      .limit(let name, _), .allowPrograms(let name, _, _), .expire(let name, _):
       return [name]
     }
   }
@@ -1729,7 +1740,7 @@ extension ServiceRequest {
     case .read(_, .move), .list, .history, .grants, .check, .compare, .export, .exportValue, .reopen,
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
-      .propose, .forgetOld, .cancelDowngrade, .limit, .allowProgram, .setDefault, .defaultLimits, .ways,
+      .propose, .forgetOld, .cancelDowngrade, .limit, .allowPrograms, .setDefault, .defaultLimits, .ways,
       .expire, .notices, .clearNotices, .lock, .moveIn:
       return nil
     }
@@ -1739,7 +1750,7 @@ extension ServiceRequest {
     switch self {
     // After a move out, every program can use it. Agents and codes always ask, but the prompt
     // has to say if the limits are unknown.
-    case .limit, .allowProgram, .read(_, .move), .moveIn, .export, .code, .use: return true
+    case .limit, .allowPrograms, .read(_, .move), .moveIn, .export, .code, .use: return true
     default: return use?.followsMode == true
     }
   }
@@ -1757,7 +1768,7 @@ extension ServiceRequest {
       return false
     case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
       .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld,
-      .cancelDowngrade, .limit, .allowProgram, .setDefault, .expire, .clearNotices, .moveIn:
+      .cancelDowngrade, .limit, .allowPrograms, .setDefault, .expire, .clearNotices, .moveIn:
       return true
     }
   }
@@ -1778,7 +1789,7 @@ extension ServiceRequest {
   /// Addresses and folders can be long. Those prompts put the most important part first.
   var maximumPrompt: Int {
     switch self {
-    case .limit, .allow, .allowProgram, .broker, .use, .export: return 4096
+    case .limit, .allow, .allowPrograms, .broker, .use, .export: return 4096
     default: return 200
     }
   }
@@ -1800,7 +1811,7 @@ extension ServiceRequest {
   /// Needs no approval, although it writes to the history.
   var isQuiet: Bool {
     switch self {
-    case .limit, .allowProgram, .setDefault, .expire, .cancelDowngrade, .forgetOld: return true
+    case .limit, .allowPrograms, .setDefault, .expire, .cancelDowngrade, .forgetOld: return true
     default: return false
     }
   }
@@ -1829,7 +1840,10 @@ extension ServiceRequest {
     case .downgradePlan, .leftBehind: return "list"
     case .cancelDowngrade: return "cancel-downgrade"
     case .limit(_, let limits): return "mode/\(limits.mode.rawValue)"
-    case .allowProgram(_, let program): return "program/" + (program.map { programLabel($0.path) } ?? "any")
+    case .allowPrograms(_, let programs, let only):
+      guard let programs else { return "program/any" }
+      if only { return "programs/only-\(programs.count)" }
+      return programs.count == 1 ? "program/" + programLabel(programs[0].path) : "programs/\(programs.count)"
     case .setDefault(let limits): return "default/\(limits.mode.rawValue)"
     case .defaultLimits, .ways: return "list"
     case .expire: return "expires"
@@ -1891,8 +1905,9 @@ extension ServiceRequest {
         }
       }
       return text
-    case .allowProgram(_, let program):
-      return Self.prompt(list, allowing: program, isIncomplete ? nil : limits.first?.programs)
+    case .allowPrograms(_, let programs, let only):
+      return Self.prompt(
+        list, allowing: programs, only: only, isIncomplete ? nil : limits.first?.programs)
     case .setDefault(let new):
       return "change the default for new credentials from \(old) to \(new.text)"
     case .clearNotices:

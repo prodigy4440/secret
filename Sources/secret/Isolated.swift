@@ -711,7 +711,7 @@ final class Places {
       guard try isIsolated(name) else { break }
       try change(.describe(name: name, text: args[3]))
       return (true, args)
-    case ("edit", 4), ("edit", 6):
+    case ("edit", 4...) where args[2] == "--program" || [4, 6].contains(args.count):
       try edit(name, Array(args.dropFirst(2)))
       return (true, args)
     case ("vault", 2...):

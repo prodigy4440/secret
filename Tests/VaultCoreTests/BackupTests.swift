@@ -379,6 +379,7 @@ final class BackupTests: XCTestCase {
       ["programs": [["identity": "a"]]], ["programs": [["path": "/bin/a", "identity": 1]]],
       ["programs": [["path": "bin/a", "identity": "a"]]], ["programs": [["path": "/bin/a", "identity": ""]]],
       ["programs": [["path": "/bin/a\nb", "identity": "a"]]],
+      ["programs": [program], "kind": "code", "rule": "otp", "value": Self.stored],
       ["programs": [["path": "/bin/\u{202E}a", "identity": "a"]]],
       ["programs": [["path": "/" + String(repeating: "a", count: 1024), "identity": "a"]]],
       ["programs": [["path": "/bin/a", "identity": String(repeating: "a", count: 2049)]]],
@@ -433,6 +434,9 @@ final class BackupTests: XCTestCase {
 
   func testWhatThisVersionCannotKeepIsNotSaved() throws {
     // An empty list allows nothing. Without it, everything would be allowed.
+    let code = isolated(
+      "app/a", Limits(mode: .ask, programs: [Self.identity]), value: Self.stored, rule: "otp")
+    XCTAssertTrue(message { _ = try seal4([code]) }.contains("code"))
     for bad in [[], [Program(path: "a", identity: "a")]] {
       XCTAssertNotEqual(
         message { _ = try seal4([isolated("app/a", Limits(mode: .ask, programs: bad))]) }, "accepted")
@@ -466,7 +470,6 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(limits(isolated("app/a", limited)), limited)
         let strict = Limits(mode: .ask, programs: [Self.identity])
         XCTAssertEqual(limits(isolated("app/prod/a", limited)), strict)
-        XCTAssertEqual(limits(isolated("a/otp", limited, value: Self.stored, rule: "otp")), strict)
       }
     }
     let moved = Self.entries[0].inVault(normal: session)
@@ -489,7 +492,7 @@ final class BackupTests: XCTestCase {
     XCTAssertEqual(
       isolated("a", Limits(mode: .ask, programs: [Self.identity, Self.odd]), expires: "2027-03-01")
         .protection(),
-      #" (isolated, ask, only with "/bin/made-up", "/opt/a \"b\": \\é", expires 2027-03-01)"#)
+      #" (isolated, ask, only with "/bin/made-up", "/opt/a \"b\": \\\u{E9}", expires 2027-03-01)"#)
     // The login Keychain has no place for them.
     let copy = Program(path: "/usr/bin/made-up", identity: "another")
     let limits = Limits(mode: .ask, programs: [Self.identity, copy, Self.odd])

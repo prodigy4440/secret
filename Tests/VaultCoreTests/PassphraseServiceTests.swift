@@ -74,11 +74,12 @@ final class PassphraseServiceTests: ServiceTestCase {
   func testAPassphraseApprovesPrograms() throws {
     try usePassphrase()
     let make = Program(path: "/opt/bin/make", identity: "m"), tool = Program(path: "/opt/tool", identity: "t")
-    XCTAssertEqual(try send(.request(.allowProgram(name: "app/key", program: make))), .done)
+    XCTAssertEqual(try send(.request(.allowPrograms(name: "app/key", programs: [make], only: false))), .done)
     let run = ServiceRequest.read(names: ["app/key"], purpose: .run(program: "tool", identity: "t"))
     assertDenied(try send(.request(run)), "/opt/bin/make")
     XCTAssertEqual(
-      try send(typed(right, challenge(.allowProgram(name: "app/key", program: tool)))), .done)
+      try send(typed(right, challenge(.allowPrograms(name: "app/key", programs: [tool], only: false)))), .done
+    )
     XCTAssertEqual(try send(typed(right, challenge(run))), .values(["value-one"]))
   }
 
