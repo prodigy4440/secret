@@ -43,6 +43,7 @@ package final class Service: @unchecked Sendable {
     let terminal: Terminal?
     /// Names of entries that this approval also covers from now on, as the prompt says.
     let opening: Set<String>
+    let ended: Ended
     /// What the prompt said about each entry, or about the default.
     let limits: [Limits]
     let notices: [Notice]
@@ -77,6 +78,13 @@ package final class Service: @unchecked Sendable {
   let computer: any Computer
   /// How long the computer had slept when that was last checked.
   private var slept: Double
+  /// How often approvals were ended. An approval that was asked for before that opens nothing.
+  struct Ended: Equatable {
+    var sleeps = 0
+    var locks = 0
+  }
+  private var sleeps = 0
+  private var locks: [UserID: Int] = [:]
   /// Called when there is something that has to end when the user leaves. Then `checkPresence` has to be
   /// called every few seconds, until it returns false.
   package var watch: (() -> Void)?
@@ -192,6 +200,7 @@ package final class Service: @unchecked Sendable {
   private func endIfAway() {
     let now = computer.secondsAsleep()
     let hasSlept = now - slept > 1
+    if hasSlept { sleeps += 1 }
     slept = now
     guard !watched.isEmpty else { return }
     sessions.clean(now: uptime(), computer)
@@ -199,7 +208,15 @@ package final class Service: @unchecked Sendable {
     for uid in watched where hasSlept || computer.isPresent(uid) != true { endApprovals(uid: uid) }
   }
 
+  private func ended(_ uid: UserID) -> Ended { Ended(sleeps: sleeps, locks: locks[uid] ?? 0) }
+
+  /// Whether an approval may also cover later uses.
+  func canLast(_ waiting: Pending, uid: UserID) -> Bool {
+    !vault.sealing || waiting.ended == ended(uid)
+  }
+
   private func endApprovals(uid: UserID) {
+    locks[uid, default: 0] += 1
     sessions.end(uid: uid)
     leases.end(uid: uid)
   }
@@ -661,7 +678,7 @@ package final class Service: @unchecked Sendable {
         challenge, request: Wire.encode(ClientMessage.request(request)), uid: peer.uid),
       keys: keys, entries: entries, fingerprints: fingerprints, grant: grant, leased: leased,
       warned: warned, open: open, inSession: inSession, terminal: terminal,
-      opening: Set(opening.map(\.details.name)), limits: limits, notices: notices)
+      opening: Set(opening.map(\.details.name)), ended: ended(peer.uid), limits: limits, notices: notices)
     try record(waiting, "attempt", uid: peer.uid)
     pending[peer] = waiting
     guard waiting.needsNoApproval else { return .challenge(challenge) }
@@ -685,7 +702,7 @@ package final class Service: @unchecked Sendable {
 
   /// The user may have left, or the process may be another one, since the approval was asked for.
   private func openSessions(_ waiting: Pending, from peer: Peer) {
-    guard !waiting.opening.isEmpty, let terminal = waiting.terminal,
+    guard !waiting.opening.isEmpty, canLast(waiting, uid: peer.uid), let terminal = waiting.terminal,
       peer.process.flatMap({ computer.terminal(of: $0) }) == terminal,
       computer.isPresent(peer.uid) == true
     else { return }

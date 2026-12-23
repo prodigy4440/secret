@@ -240,6 +240,27 @@ final class SessionTests: ServiceTestCase {
     }
   }
 
+  func testLockingWhileAPromptIsShownOpensNothing() throws {
+    let ends: [() throws -> Void] = [
+      { XCTAssertEqual(try self.send(.request(.lock), from: self.elsewhere), .done) },
+      { self.computer.slept += 60 },
+      // Another request notices the sleep first.
+      {
+        self.computer.slept += 60; _ = try self.names()
+      },
+    ]
+    for end in ends {
+      now += 61
+      XCTAssertEqual(try use(from: first, between: end).reply, .values(["value-one"]))
+      XCTAssertTrue(try isAsked(first))
+    }
+    // Somebody else's lock changes nothing.
+    now += 61
+    let bob = Peer(uid: 502, connection: UUID())
+    try use(from: first) { XCTAssertEqual(try self.send(.request(.lock), from: bob), .done) }
+    XCTAssertFalse(try isAsked(first))
+  }
+
   func testOnlyUsesAreCovered() throws {
     try use(from: first)
     for request: ServiceRequest in [

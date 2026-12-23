@@ -179,7 +179,7 @@ extension Service {
       } else {
         try vault.record(
           "\(label)/\(waiting.leased ? "reused" : "approved")", [grant.name], "success", uid: uid)
-        if !waiting.leased {
+        if !waiting.leased, canLast(waiting, uid: uid) {
           leases.allow(
             name: grant.name, grant: grant.id, limits: try limits(grant, uid: uid),
             revision: entry.details.revision, connection: peer.connection, uid: uid,
