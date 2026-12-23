@@ -34,7 +34,7 @@ package enum PassphraseWindow {
     // Over SSH or without a desktop nobody could see the window.
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
       session[kCGSessionOnConsoleKey as String] as? Bool == true
-    else { throw Denied("A passphrase needs a logged-in desktop session") }
+    else { throw Denied(ServiceClient.noDesktop) }
     func ask() -> Result<Data, Error> {
       MainActor.assumeIsolated {
         let input = PassphraseInput(isNew: isNew, text: text, note: note)

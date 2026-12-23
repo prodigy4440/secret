@@ -162,8 +162,9 @@ package final class ServiceClient {
   var askPassphrase: (_ note: String?) throws -> Data = {
     try PassphraseWindow.ask("open your vault", note: $0, seconds: 180)
   }
-  /// When the user last closed that window. One command asks the service several things, and must not
-  /// open it again for each of them.
+  static let noDesktop = "A passphrase needs a logged-in desktop session"
+  /// When that window last did not help. One command asks the service several things, and must not open
+  /// it again for each of them.
   private var refused: TimeInterval?
   var clock: () -> TimeInterval = Service.clock
   /// Whether a window may open. Not for tab completion, which nobody would expect to ask.
@@ -210,6 +211,9 @@ package final class ServiceClient {
   }
 
   private func open(_ locks: [VaultLock]) throws -> ServiceMessage {
+    guard !locks.isEmpty else {
+      throw Failure("The vault is locked. Open it with secret list, and try again")
+    }
     let keys = locks.compactMap { try? openVault($0) }
     guard !keys.isEmpty else { throw Failure("This Mac's security chip could not open the vault") }
     return try exchange(.open(keys: keys))
@@ -219,14 +223,19 @@ package final class ServiceClient {
     guard asks else { throw Failure("The vault is locked") }
     if let refused, clock() < refused + 10 { throw Denied("Authentication failed") }
     var note: String?
+    var reply = try exchange(.askingForPassphrase)
     while true {
+      if case .failed = reply { refused = clock() }
+      guard reply == .wrongPassphrase || note == nil && reply == .done else { return reply }
       let typed: Data
       do { typed = try askPassphrase(note) } catch {
         refused = clock()
+        // Nobody closed a window that could not open.
+        if (error as? Denied)?.description != Self.noDesktop { _ = try? exchange(.notTyped) }
         throw error
       }
-      let reply = try exchange(.unlock(typed))
-      guard reply == .wrongPassphrase else { return reply }
+      reply = try exchange(.unlock(typed))
+      guard reply != .done else { return reply }
       note = "That was not the right passphrase."
     }
   }

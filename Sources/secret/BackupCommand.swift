@@ -24,6 +24,9 @@ extension Places {
         }
       } catch { note("Isolated credentials are not included in this backup. \(error)") }
     }
+    if Platform.sealing {
+      print("The passphrases of this file and of the vault should differ.")
+    }
     let passphrase = try hiddenValue("Backup passphrase: ")
     try Backup.check(passphrase: passphrase)
     guard try hiddenValue("Repeat passphrase: ") == passphrase else {
@@ -31,7 +34,8 @@ extension Places {
     }
     for name in names { try store.audit.begin("backup", name, native: false) }
     let risky = names.contains(where: production)
-    if isolated.isEmpty {
+    // With an encrypted vault, the service approves this too. The user may have only a passphrase.
+    if try isolated.isEmpty && (loginOnly || !Platform.sealing || client() == nil) {
       let scope = risky ? ", including production," : ""
       try store.confirm("Export all \(names.count) credentials\(scope) to \(target.path)")
     } else {
@@ -39,18 +43,31 @@ extension Places {
       _ = try request(.export(login: names.count, production: risky, path: target.path))
     }
     let released = try isolated.map { entry in
-      BackupEntry(
+      var saved = BackupEntry(
         name: entry.name, value: try export(entry.name), description: entry.description,
         rule: entry.rule, isolated: true, username: entry.username)
+      saved.limits = entry.limits
+      if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
+      saved.expires = entry.expires
+      return saved
     }
     let all = try (store.readAll(names) + released).sorted { $0.name < $1.name }
     forget()
     guard try loginOnly || entriesToBackUp(besides: names) == isolated else {
       throw Failure("Entries changed during the backup. Run it again.")
     }
-    let data = try Backup.seal(all, passphrase: passphrase)
+    let data =
+      try Platform.sealing
+      ? Backup.seal(all, passphrase: passphrase, cost: .measured())
+      : Backup.seal(all, passphrase: passphrase)
     try Backup.write(data, to: target) {
-      try Backup.open($0, passphrase: passphrase) == all
+      try Backup.open($0, passphrase: passphrase, newest: Self.newestBackup) == all
+    }
+    for entry in isolated where entry.mode != nil && entry.since == nil {
+      note(
+        "The settings of \(entry.name) are damaged. After a restore it asks every time and has no expiry date, "
+          + "and a limit to certain programs may be lost"
+      )
     }
     let included = isolated.isEmpty ? "" : " (\(isolated.count) isolated)"
     print("Backed up \(all.count) credentials\(included) to \(target.path)")
@@ -63,6 +80,9 @@ extension Places {
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
 
+  /// Releases keep the format of v0.7.0 until v0.8.0 is complete.
+  private static let newestBackup = Platform.sealing ? 4 : 3
+
   private func entriesToBackUp(besides login: [String]) throws -> [IsolatedEntry] {
     let found: [IsolatedEntry]
     do { found = try entries() } catch {
@@ -74,12 +94,22 @@ extension Places {
       throw Failure("Nothing was backed up. \(problem(entry))")
     }
     for entry in damaged { note("Not in this backup: \(problem(entry))") }
+    if let limited = found.first(where: { $0.programs?.isEmpty == true }) {
+      throw Failure(
+        "Nothing was backed up. \(limited.name) allows no program, because its settings do not fit together. "
+          + "Choose again, with secret edit \(limited.name) --program PATH")
+    }
     if let both = found.first(where: { login.contains($0.name) }) {
       throw Failure(
         "Nothing was backed up. \(both.name) is in both places after an unfinished move. "
           + "Finish it with secret move \(both.name) --to service, or --to keychain")
     }
-    return found
+    // The last use is not saved, so it may change during the backup.
+    return found.map {
+      var entry = $0
+      (entry.used, entry.use) = (nil, nil)
+      return entry
+    }
   }
 
   private func export(_ name: String) throws -> String {
@@ -93,21 +123,35 @@ extension Places {
     } catch { throw Backup.stopped(at: name, error) }
   }
 
-  /// Adds missing entries where they came from. With `toLogin`, isolated ones go to the login
-  /// Keychain instead, for a Mac that cannot use the service.
+  /// Adds missing entries. With the encrypted vault all of them go there, otherwise where they came
+  /// from. With `toLogin`, isolated ones go to the login Keychain instead, for a Mac that cannot use the
+  /// service.
   func restore(from path: String, apply: Bool, toLogin: Bool) throws {
     guard !store.native else { throw Failure("Native entries cannot be restored") }
     let isolated = try namesToKeep(applying: apply)
     guard let source = Backup.fullPath(path) else { throw Failure("Cannot read the backup file") }
     guard !hasHiddenText(source) else { throw Failure("Use a plain file path") }
     let data = try Backup.read(source)
-    let entries = try Backup.open(data, passphrase: hiddenValue("Backup passphrase: "))
-    let existing = Set(try store.names()).union(isolated)
+    var entries = try Backup.open(
+      data, passphrase: hiddenValue("Backup passphrase: "), newest: Self.newestBackup)
+    let login = Set(try store.names())
+    let existing = login.union(isolated)
+    let toVault = Platform.sealing && !toLogin && isInstalled
+    let normal = try toVault ? defaultLimits(applying: apply) : .strictest
+    let saved = entries
+    if toVault { entries = entries.map { $0.inVault(normal: normal) } }
     var new: [BackupEntry] = []
     var kept: [String] = []
     var skipped: [BackupEntry] = []
     var missingUsername = false
-    for entry in entries {
+    var unfit = 0
+    // The last line, because the ones above are easy to miss.
+    defer {
+      if unfit > 0 {
+        print("\(unfit) credential\(unfit == 1 ? "" : "s") left out. See the reason after \"skipped\" above")
+      }
+    }
+    for (entry, saved) in zip(entries, saved) {
       // The live entry's rule may differ from the one in the file, so do not show it as fact.
       if existing.contains(entry.name) {
         // Usernames are not secret. This one would otherwise stay lost without a word.
@@ -117,6 +161,7 @@ extension Places {
         } else {
           print("exists  \(entry.name)")
         }
+        if let text = difference(saved) { print(text) }
         kept.append(entry.name)
       } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
@@ -127,42 +172,75 @@ extension Places {
       } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
         skipped.append(entry)
+      } else if toLogin, entry.limits?.programs != nil {
+        // There, every program could ask for it.
+        print(
+          "skipped \(entry.name). It is limited to certain programs, which the login Keychain cannot do. "
+            + "Restore it without --keychain")
+        unfit += 1
+      } else if toVault, let reason = Self.vaultRefuses(entry) {
+        print("skipped \(entry.name). \(reason)")
+        unfit += 1
       } else {
         print("new     \(entry.name)\(entry.protection(toLogin: toLogin))")
         new.append(entry)
       }
     }
     explain(skipped, toLogin: toLogin)
+    if toLogin { explainLost(new) }
     if missingUsername {
       print(
         "To add a username again, run secret login edit NAME --username TEXT. A password in the login "
           + "Keychain needs secret move NAME/password --to service first.")
     }
     guard apply else { return print("Preview only. Add --apply to restore new entries.") }
-    for name in kept { try store.audit.begin("restore", name, native: false) }
+    // The service keeps its own history. Names in the encrypted vault are not written outside it.
+    for name in kept where !Platform.sealing || login.contains(name) {
+      try store.audit.begin("restore", name, native: false)
+    }
     store.audit.finish("skipped")
     guard !new.isEmpty else { return print("Nothing to restore.") }
     do {
+      let open = toVault ? new.filter { $0.limits?.mode == .open }.map(\.name) : []
+      if !open.isEmpty { try confirmOpen("get \(open.joined(separator: ", "))") }
       if store.biometrics {
         let place = toLogin && new.contains(where: \.isolated) ? " to the login Keychain" : ""
-        try store.confirm("Restore \(new.count) credentials\(place) from \(source)")
-      } else {
-        try acceptUnusable(new.filter { !$0.protection().isEmpty }, toLogin: toLogin)
+        let mode = open.isEmpty ? "" : ", \(open.count) of them open without any approval,"
+        try store.confirm("Restore \(new.count) credentials\(place)\(mode) from \(source)")
+      } else if !toVault || !takesPassphrase {
+        try acceptUnusable(
+          new.compactMap {
+            var entry = $0
+            // Nothing looser than the default can be approved now.
+            if toVault, let limits = entry.limits { entry.limits = limits.stricter(normal) }
+            return entry.protection().isEmpty || (toVault && entry.limits?.mode == .open) ? nil : entry
+          }, toLogin: toLogin)
       }
     } catch {
-      for entry in new { try store.audit.begin("restore", entry.name, native: false) }
+      for entry in new where !toVault { try store.audit.begin("restore", entry.name, native: false) }
       throw error
     }
     var restored = 0
+    var stricter: [BackupEntry] = []
+    defer { explainStricter(stricter, normal: normal) }
     for entry in new {
       do {
-        try store.audit.begin("restore", entry.name, native: false)
+        if !toVault { try store.audit.begin("restore", entry.name, native: false) }
         if entry.isolated && !toLogin {
           try addChecked(entry)
-        } else if try !store.create(entry) {
-          print("Skipped \(entry.name), which appeared during the restore")
-          store.audit.finish("skipped")
-          continue
+          // After a refusal, no more questions.
+          if let limits = entry.limits, !limits.tightens(normal),
+            !stricter.isEmpty || !loosen(entry.name, to: limits)
+          {
+            stricter.append(entry)
+          }
+        } else {
+          try freeName(entry.name)
+          guard try store.create(entry) else {
+            print("Skipped \(entry.name), which appeared during the restore")
+            store.audit.finish("skipped")
+            continue
+          }
         }
         restored += 1
         store.audit.finish("success")
@@ -208,13 +286,106 @@ extension Places {
       .add(
         name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
         username: entry.username,
-        // Nobody was asked about anything looser.
-        limits: .strictest))
+        // The service never makes it looser than the user's default without an approval.
+        limits: entry.limits ?? .strictest, expires: entry.expires))
+    try Platform.reached(.saved)
     do { try verify(entry.name, entry.value) } catch {
       throw Failure(
         "It was saved but could not be checked. \(error). "
           + "Remove it first with secret delete \(entry.name) --yes")
     }
+  }
+
+  /// The service asks, and names the old and the new mode.
+  private func loosen(_ name: String, to limits: Limits) -> Bool {
+    do {
+      try change(.limit(name: name, to: Limits(mode: limits.mode, minutes: limits.minutes)))
+    } catch {
+      note("\(name) was restored, but asks more often than before. \(error)")
+      return false
+    }
+    return true
+  }
+
+  private func explainStricter(_ entries: [BackupEntry], normal: Limits) {
+    for entry in entries {
+      guard let limits = entry.limits else { continue }
+      print(
+        "Not applied: \(entry.name) was \(limits.text). It is now \(limits.stricter(normal).text). "
+          + "To change it, run secret edit \(entry.name) \(limits.options)")
+    }
+  }
+
+  /// A restore may have stopped before everything was applied, or the user changed it since.
+  private func difference(_ saved: BackupEntry) -> String? {
+    guard saved.limits != nil, let wanted = saved.inVault(normal: .strictest).limits,
+      let live = try? entry(saved.name), let now = live.limits
+    else { return nil }
+    var commands = Self.programs(from: now.programs, to: wanted.programs)
+    // Changing the programs also repairs damaged settings.
+    if (wanted.mode, wanted.minutes) != (now.mode, now.minutes) || (live.since == nil && commands.isEmpty) {
+      commands.append(wanted.options)
+    }
+    if saved.expires != live.expires { commands.append("--expires \(saved.expires ?? "none")") }
+    guard !commands.isEmpty else { return nil }
+    let text = { (limits: Limits, date: String?) in
+      limits.fullText + (date.map { ", expires \($0)" } ?? ", no expiry date")
+    }
+    return "        In the file: \(text(wanted, saved.expires)). Now: \(text(now, live.expires)). "
+      + "To use the file's, run "
+      + commands.map { "secret edit \(saved.name) \($0)" }.joined(separator: ", then ")
+  }
+
+  /// Options of `secret edit`. A program that was updated since, or is another version on this Mac, has
+  /// another identity, but is the same one for the user.
+  private static func programs(from old: [Program]?, to new: [Program]?) -> [String] {
+    func has(_ list: [Program], _ program: Program) -> Bool {
+      list.contains { $0.identity == program.identity || $0.path == program.path }
+    }
+    guard let new else { return old == nil ? [] : ["--program any"] }
+    let tooMany = old.map { $0.contains { !has(new, $0) } } ?? false
+    let missing = tooMany ? new : new.filter { !has(old ?? [], $0) }
+    return (tooMany ? ["--program any"] : [])
+      + missing.map { "--program '" + $0.path.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+  }
+
+  private func defaultLimits(applying: Bool) throws -> Limits {
+    do {
+      guard case .limits(let limits) = try request(.defaultLimits) else {
+        throw Failure("Unexpected answer from the secret service")
+      }
+      return limits
+    } catch {
+      // The preview has already said that the service does not answer.
+      guard !applying else { throw error }
+      return .strictest
+    }
+  }
+
+  private var takesPassphrase: Bool {
+    guard case .ways(_, let passphrase)? = try? request(.ways) else { return false }
+    return passphrase
+  }
+
+  /// Why an entry of the login Keychain does not fit in the vault. Nil if it does.
+  private static func vaultRefuses(_ entry: BackupEntry) -> String? {
+    guard entry.name.utf8.count <= Service.maximumName else {
+      return "Its name is longer than \(Service.maximumName) characters. Add --keychain to restore it there"
+    }
+    guard (try? Service.check(description: entry.description)) != nil else {
+      return "Its description is too long or has several lines. Add --keychain to restore it there"
+    }
+    return nil
+  }
+
+  private func explainLost(_ entries: [BackupEntry]) {
+    let lost = entries.compactMap { entry -> String? in
+      let mode = entry.limits.flatMap { $0.mode == .ask ? nil : $0.text }
+      let parts = [mode, entry.expires.map { "expires \($0)" }].compactMap { $0 }
+      return parts.isEmpty ? nil : "\(entry.name) (\(parts.joined(separator: ", ")))"
+    }
+    guard !lost.isEmpty else { return }
+    print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
   }
 
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {

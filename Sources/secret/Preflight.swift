@@ -82,6 +82,7 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
       for key in report.skills.keys.sorted() {
         print("\(key) global skill:", report.skills[key] == true ? "found" : "missing")
       }
+      if Platform.sealing { places.recommendVault() }
     }
     return report.keychain ? 0 : 1
   case ("list", 0...1), ("search", 1):

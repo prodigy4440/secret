@@ -2,19 +2,33 @@ import Foundation
 import VaultCore
 import VaultMac
 
+extension IsolatedEntry {
+  /// Nil without the encrypted vault.
+  var limits: Limits? { mode.map { Limits(mode: $0, minutes: minutes, programs: programs) } }
+}
+
+extension Limits {
+  /// As `secret edit` takes them.
+  var options: String {
+    "--mode \(mode.rawValue)" + (minutes.map { " --minutes \($0)" } ?? "")
+  }
+}
+
 /// How isolated credentials are opened, and what is remembered about each one.
 extension Places {
   private static let sessionMinutes = 15
 
-  /// `edit NAME --mode …` and `edit NAME --expires …`.
+  /// `edit NAME --mode …`, `edit NAME --program …` and `edit NAME --expires …`.
   func edit(_ name: String, _ options: [String]) throws {
     guard try isIsolated(name) else {
-      throw Failure("\(name) is in the login Keychain. Only isolated credentials have modes and dates")
+      throw Failure(
+        "\(name) is in the login Keychain. Only isolated credentials have modes, programs and dates")
     }
     if options.first == "--expires", options.count == 2 {
       try change(.expire(name: name, date: options[1] == "none" ? "" : options[1]))
       return print(options[1] == "none" ? "\(name) has no expiry date" : "\(name) expires on \(options[1])")
     }
+    if options.first == "--program", options.count == 2 { return try allow(options[1], for: name) }
     guard options.first == "--mode" else { throw Failure(usage) }
     let limits = try Self.limits(Array(options.dropFirst()))
     if limits.mode == .open, try entry(name)?.mode != .open {
@@ -24,17 +38,40 @@ extension Places {
     print("\(name): \(limits.text)")
   }
 
+  private func allow(_ command: String, for name: String) throws {
+    let program = command == "any" ? nil : try ProgramCheck(command).program
+    try change(.allowProgram(name: name, program: program))
+    guard let program else { return print("\(name): every program") }
+    print("\(name): only secret run with \(Self.list(try entry(name)?.programs ?? [program]))")
+    if !program.survivesUpdates {
+      print("Nobody known has signed \(program.path), so allow it again after every update")
+    }
+    if program.runsOthers {
+      print("\(program.path) can run any other program or script, and all of them get this credential too")
+    }
+  }
+
+  private static func list(_ programs: [Program]) -> String { programs.map(\.path).joined(separator: ", ") }
+
   /// `vault default [MODE]`, for credentials that are added later.
   func vaultCommand(_ args: [String]) throws {
-    guard args.first == "default" else { throw Failure(usage) }
-    guard case .limits(let old) = try request(.defaultLimits) else {
-      throw Failure("Unexpected answer from the secret service")
+    if args == ["import"] || args == ["import", "--apply"] {
+      return try Move(places: self).importAll(apply: args.count == 2)
     }
+    guard args.first == "default" else { throw Failure(usage) }
+    let old = try defaultLimits()
     guard args.count > 1 else { return print(old.text) }
     let limits = try Self.limits(Array(args.dropFirst()))
     if limits.mode == .open, old.mode != .open { try confirmOpen("get every credential you add from now on") }
     try change(.setDefault(limits))
     print("New credentials: \(limits.text)")
+  }
+
+  func defaultLimits() throws -> Limits {
+    guard case .limits(let limits) = try request(.defaultLimits) else {
+      throw Failure("Unexpected answer from the secret service")
+    }
+    return limits
   }
 
   static func limits(_ args: [String]) throws -> Limits {
@@ -49,7 +86,7 @@ extension Places {
     return Limits(mode: mode, minutes: minutes)
   }
 
-  private func confirmOpen(_ action: String) throws {
+  func confirmOpen(_ action: String) throws {
     print("Any program that runs as you will be able to \(action), without asking you.")
     if !Platform.hasChip {
       print(
@@ -64,12 +101,19 @@ extension Places {
   // MARK: Showing
 
   func showDetails(_ entry: IsolatedEntry) {
-    guard let mode = entry.mode else { return }
+    guard let limits = entry.limits else { return }
     guard let since = entry.since else {
-      print("Mode ask, because its settings are damaged. Run secret edit \(entry.name) --mode ask")
+      print(
+        "Mode ask, because its settings are damaged. Its limits and programs are unknown. Choose again, with")
+      print("secret edit \(entry.name) " + Vault.repair(entry.kind))
       return
     }
-    print("Mode", Limits(mode: mode, minutes: entry.minutes).text)
+    print("Mode", limits.text)
+    if let programs = entry.programs {
+      print(
+        "Programs",
+        programs.isEmpty ? "none. Choose with secret edit \(entry.name) --program PATH" : Self.list(programs))
+    }
     if let expires = entry.expires {
       print("Expires", expires + (expires < Self.day(Date()) ? " (this date has passed)" : ""))
     }

@@ -106,8 +106,10 @@ func addEntry(_ requested: String?, store: Store, places: Places, login: Bool) t
   let description = try ask("Public description (optional): ")
   if isolating { return try places.add(name, hiddenValue(), description: description) }
   _ = try store.authorize(name, "add", creating: true)
+  let value = try hiddenValue()
+  try places.freeName(name)
   try store.save(
-    name, hiddenValue(), replace: false, description: description.isEmpty ? nil : description)
+    name, value, replace: false, description: description.isEmpty ? nil : description)
   print("Saved \(name)")
 }
 

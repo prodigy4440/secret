@@ -13,7 +13,8 @@ package enum ServiceRequest: Codable, Equatable {
     case output
     /// To the login Keychain. Afterwards `finishMove` may delete these entries.
     case move
-    case run(program: String)
+    /// `identity` is what the client found just before, for a credential that only some programs may use.
+    case run(program: String, identity: String? = nil)
   }
   /// Where a code goes. The setup key behind it never leaves the service.
   package enum CodePurpose: String, Codable { case show, copy, output }
@@ -21,7 +22,7 @@ package enum ServiceRequest: Codable, Equatable {
   case list(after: String)
   case add(
     name: String, value: String, description: String, rule: String, username: String? = nil,
-    limits: Limits? = nil)
+    limits: Limits? = nil, expires: String? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -37,6 +38,10 @@ package enum ServiceRequest: Codable, Equatable {
   case renameLogin(from: String, to: String, code: Bool)
   case deleteLogin(name: String, code: Bool)
   case protect(name: String, rule: String)
+  /// Before the client moves these from the login Keychain. It then adds each one, and may compare
+  /// each copy that an interrupted move left, once. None of them may open more freely than `limits`,
+  /// which has one for each name.
+  case moveIn(names: [String], limits: [Limits])
   /// Removes one entry that an approved move has just released on this connection.
   case finishMove(name: String)
   /// The next two let the client prove that an entry it has just added can be opened again.
@@ -71,7 +76,10 @@ package enum ServiceRequest: Codable, Equatable {
   case leftBehind
   /// How a credential is opened. Needs an approval if that allows more than before.
   case limit(name: String, to: Limits)
-  /// The same for credentials that are added later.
+  /// Lets one more program use a credential, or every program if it is nil. The first one is a limit, and
+  /// needs no approval.
+  case allowProgram(name: String, program: Program?)
+  /// The same as `limit`, for credentials that are added later.
   case setDefault(Limits)
   case defaultLimits
   /// Which ways to approve are set up.
@@ -166,6 +174,8 @@ package enum ClientMessage: Codable, Equatable {
   case status
   /// The answer to `locked`: what the chip made from each lock.
   case open(keys: [Data])
+  /// Whether the user can be asked for the passphrase now, and that they closed the window.
+  case askingForPassphrase, notTyped
   /// The answer to `locked` without a chip: the passphrase, as UTF-8.
   case unlock(Data)
   /// Only from an administrator, for what this user has proposed.
@@ -217,6 +227,8 @@ package struct IsolatedEntry: Codable, Equatable {
   /// The rest is only known in the encrypted vault.
   package var mode: Mode?
   package var minutes: Int?
+  /// Nil means every program.
+  package var programs: [Program]?
   /// The last day it works.
   package var expires: String?
   /// When it came into the vault, and when and how it was last used. Without `since`, all this is

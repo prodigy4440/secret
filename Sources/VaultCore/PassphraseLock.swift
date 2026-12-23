@@ -34,11 +34,17 @@ struct PassphraseLock: Equatable {
           "salt": salt.base64EncodedString(),
         ]))
     let derived = try Self.derive(passphrase, salt: salt, cost: cost)
-    try self.init(file: line + Record.seal(key.rawRepresentation, line: line, key: derived))
+    let content = try line + Record.seal(key.rawRepresentation, line: line, key: derived)
+    try self.init(file: content + Self.sum(content))
   }
 
+  /// Tells damage from a wrong passphrase, so that the other copy can be used. Protects nothing.
+  private static func sum(_ content: Data) -> Data { Data(SHA256.hash(data: content)) }
+
   init(file: Data) throws {
-    let (line, bytes, rest) = try Record.split(file)
+    let content = Data(file.dropLast(32))
+    guard file.count > 32, Self.sum(content) == Data(file.suffix(32)) else { throw Damaged() }
+    let (line, bytes, rest) = try Record.split(content)
     guard line.kind == .lock, let number = line.values["number"].flatMap(Int.init), number > 0,
       let memory = line.values["memory"].flatMap(Int.init),
       let passes = line.values["passes"].flatMap(Int.init),

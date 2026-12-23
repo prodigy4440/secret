@@ -269,7 +269,7 @@ extension ServiceRequest {
     switch self {
     case .read, .code, .delete, .rename, .describe, .rotate, .setUsername, .renameLogin, .deleteLogin,
       .protect, .finishMove, .reopen, .verify, .compare, .export, .exportValue, .allow, .broker, .use,
-      .limit, .expire:
+      .limit, .allowProgram, .expire, .moveIn:
       return true
     // A new entry under a name that is taken touches nothing. The content of a damaged one is not known.
     case .list, .add, .addDecoy, .deleteDamaged, .history, .grants, .revoke, .settle, .propose, .forgetOld,

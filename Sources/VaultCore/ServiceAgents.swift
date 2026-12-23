@@ -149,7 +149,10 @@ extension Service {
   func covers(_ grant: AccessRule, entry: Vault.Entry, request: ServiceRequest, from peer: Peer)
     -> Bool
   {
-    guard request.usesWeb, grant.action == nil, let limits = try? limits(grant, uid: peer.uid) else {
+    // Without its note, the prompt has to say each time that the limits are unknown.
+    guard request.usesWeb, grant.action == nil, entry.isComplete,
+      let limits = try? limits(grant, uid: peer.uid)
+    else {
       return false
     }
     return leases.isActive(
@@ -179,7 +182,7 @@ extension Service {
       } else {
         try vault.record(
           "\(label)/\(waiting.leased ? "reused" : "approved")", [grant.name], "success", uid: uid)
-        if !waiting.leased, canLast(waiting, uid: uid) {
+        if !waiting.leased, entry.isComplete, canLast(waiting, uid: uid) {
           leases.allow(
             name: grant.name, grant: grant.id, limits: try limits(grant, uid: uid),
             revision: entry.details.revision, connection: peer.connection, uid: uid,
@@ -202,7 +205,13 @@ extension Service {
 
   private func finished(_ waiting: Pending, _ audit: String, uid: UserID) {
     running[uid] = running[uid].flatMap { $0 > 1 ? $0 - 1 : nil }
-    try? record(waiting, audit, uid: uid)
+    do { try record(waiting, audit, uid: uid) } catch is Locked {
+      let action = waiting.request.action(waiting.grant)
+      for name in waiting.entries.map(\.details.name) {
+        let kind = waiting.open.contains(name) ? " open" : waiting.inSession.contains(name) ? " session" : ""
+        vault.recordAnyway(action + kind, [name], audit, uid: uid)
+      }
+    } catch {}
   }
 
   private func read(

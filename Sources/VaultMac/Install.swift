@@ -226,7 +226,7 @@ package enum Installer {
       try say("ready")
       var line = readLine()
       // A passphrase is set up here, because no other administrator's half can run at the same time.
-      while let code = line, code.hasPrefix("confirm ") {
+      if let code = line, code.hasPrefix("confirm ") {
         try confirm(String(code.dropFirst(8)), uid: uid)
         try say("confirmed")
         line = readLine()
@@ -368,7 +368,11 @@ package enum Installer {
 
   private static func confirm(_ code: String, uid: uid_t) throws {
     guard code.utf8.count == 64 else { throw Failure("Nothing was changed") }
-    let reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    var reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    if case .warning(let text, let rest) = reply {
+      FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+      reply = rest
+    }
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard reply == .done else { throw Failure("Unexpected answer from the service") }
   }

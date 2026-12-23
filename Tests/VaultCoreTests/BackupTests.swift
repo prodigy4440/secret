@@ -1,3 +1,9 @@
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
+import Argon2
 import Foundation
 import XCTest
 
@@ -223,4 +229,266 @@ final class BackupTests: XCTestCase {
     }
   }
 
+  // MARK: Version 4
+
+  private static let cost = SavedPassphrase.Cost(memory: 65_536, passes: 3)
+  private static let identity = Program(path: "/bin/made-up", identity: "made up")
+  private static let odd = Program(path: #"/opt/a "b": \é"#, identity: #"identifier "b" and anchor apple"#)
+
+  private func isolated(
+    _ name: String, _ limits: Limits? = .strictest, value: String = "v", rule: String = "touch",
+    expires: String? = nil
+  ) -> BackupEntry {
+    var entry = BackupEntry(name: name, value: value, description: "n", rule: rule, isolated: true)
+    (entry.limits, entry.expires) = (limits, expires)
+    return entry
+  }
+
+  private func seal4(_ entries: [BackupEntry]) throws -> Data {
+    try Backup.seal(entries, passphrase: Self.passphrase, cost: Self.cost)
+  }
+
+  func testVersion4KeepsHowEachOneIsOpened() throws {
+    var named = isolated("site/password", Limits(mode: .session, minutes: 5), expires: "2027-03-01")
+    named.username = "zoé"
+    let entries =
+      Self.entries + [
+        isolated("iso/open", Limits(mode: .open)), named,
+        isolated("iso/token", Limits(mode: .session, minutes: 480), rule: "https://a.example/me"),
+        isolated("site/otp", value: Self.stored, rule: "otp", expires: "2028-02-29"),
+        isolated("iso/limited", Limits(mode: .session, minutes: 15, programs: [Self.identity, Self.odd])),
+        isolated("iso/both", Limits(mode: .ask, programs: [Self.odd]), rule: "https://a.example/me"),
+      ]
+    let file = try seal4(entries)
+    let header = String(decoding: file.prefix { $0 != 10 }, as: UTF8.self)
+    XCTAssertNotNil(
+      header.wholeMatch(
+        of: #/{"format":"secret-backup","memory":65536,"passes":3,"salt":"[A-Za-z0-9+/]{22}==","version":4}/#),
+      header)
+    XCTAssertEqual(try Backup.open(file, passphrase: Self.passphrase), entries)
+    for text in ["2027-03-01", "session", "iso/open", "zoé", "/bin/made-up"] {
+      XCTAssertNil(file.range(of: Data(text.utf8)), text)
+    }
+    // Always version 4, also when an older one could hold everything.
+    XCTAssertEqual(try Backup.open(seal4(Self.entries), passphrase: Self.passphrase), Self.entries)
+    let expected = "Wrong passphrase or damaged backup"
+    XCTAssertEqual(message { _ = try Backup.open(file, passphrase: "another passphrase") }, expected)
+    // The first line is protected too.
+    let changed = Data(header.replacingOccurrences(of: #""passes":3"#, with: #""passes":4"#).utf8)
+    XCTAssertEqual(
+      message { _ = try Backup.open(changed + file[header.utf8.count...], passphrase: Self.passphrase) },
+      expected)
+  }
+
+  /// The key is what the documentation says, worked out in another way.
+  func testKeyOfVersion4() throws {
+    let salt = Data(repeating: 2, count: 16)
+    let key = try Backup.key("caf\u{E9} au lait 12", salt: salt, cost: Self.cost)
+    XCTAssertEqual(key, try Backup.key("cafe\u{301} au lait 12", salt: salt, cost: Self.cost))
+    var result = [UInt8](repeating: 0, count: 32)
+    let password = Array("caf\u{E9} au lait 12".utf8)
+    XCTAssertEqual(
+      argon2id_hash_raw(3, 65_536, 1, password, password.count, [UInt8](salt), 16, &result, 32), 0)
+    let expected = HKDF<SHA256>.deriveKey(
+      inputKeyMaterial: SymmetricKey(data: result), info: Data("local.secret.backup.v4".utf8),
+      outputByteCount: 32)
+    XCTAssertEqual(key, expected.withUnsafeBytes { Data($0) })
+    // Never the value that a vault stores for the same passphrase.
+    XCTAssertNotEqual(key, Data(result))
+  }
+
+  func testOlderVersionsRefuseWhatTheyCannotKeep() throws {
+    for entry in [
+      isolated("app/a"), isolated("app/a", nil, expires: "2027-03-01"),
+      isolated("app/a", Limits(mode: .ask, programs: [Self.identity])),
+    ] {
+      XCTAssertEqual(
+        message { _ = try Backup.seal([entry], passphrase: Self.passphrase) },
+        "app/a needs a newer version of secret")
+    }
+  }
+
+  func testReleasesDoNotReadVersion4Yet() throws {
+    let file = try seal4([isolated("app/a")])
+    XCTAssertEqual(
+      message { _ = try Backup.open(file, passphrase: Self.passphrase, newest: 3) },
+      "Not a supported secret backup")
+  }
+
+  func testCostsAreCheckedBeforeTheyAreUsed() throws {
+    let salt = Data(repeating: 1, count: 16).base64EncodedString()
+    func opened(_ change: [String: Any?]) throws -> String {
+      var header: [String: Any] = [
+        "format": "secret-backup", "version": 4, "memory": 65_536, "passes": 3, "salt": salt,
+      ]
+      for (key, value) in change { header[key] = value }
+      let file = try JSONSerialization.data(withJSONObject: header) + Data([10]) + Data(count: 64)
+      return message { _ = try Backup.open(file, passphrase: Self.passphrase) }
+    }
+    XCTAssertEqual(try opened([:]), "Wrong passphrase or damaged backup")
+    let none: Any? = nil
+    for change: [String: Any?] in [
+      ["memory": 65_535], ["memory": 524_289], ["memory": Int.max], ["memory": -1], ["memory": true],
+      ["memory": 65536.5], ["memory": "65536"], ["memory": none], ["passes": 2], ["passes": 17],
+      ["passes": 4_294_967_299], ["passes": none], ["rounds": 600_000], ["version": 5], ["version": 3],
+      ["salt": "AAAA"], ["lanes": 1],
+    ] {
+      XCTAssertEqual(try opened(change), "Not a supported secret backup", "\(change)")
+    }
+  }
+
+  func testContentOfVersion4() throws {
+    let good: [String: Any] = [
+      "name": "app/a", "value": "v", "description": "", "rule": "touch", "place": "service",
+      "kind": "password", "mode": "ask",
+    ]
+    func opened(_ change: [String: Any?]) throws -> String {
+      var row = good
+      for (key, value) in change { row[key] = value }
+      let file = try Backup.encrypt(
+        JSONSerialization.data(withJSONObject: ["entries": [row]]), passphrase: Self.passphrase,
+        cost: Self.cost)
+      return message { _ = try Backup.open(file, passphrase: Self.passphrase) }
+    }
+    let none: Any? = nil
+    let program = ["path": "/bin/a", "identity": "a"]
+    let login: [String: Any?] = ["place": "login", "mode": none]
+    for change: [String: Any?] in [
+      [:], ["mode": "session", "minutes": 15], ["mode": "open"], ["expires": "2027-03-01"], login,
+      ["username": "me"], ["programs": [program]], ["programs": Array(repeating: program, count: 20)],
+    ] {
+      XCTAssertEqual(try opened(change), "accepted", "\(change)")
+    }
+    // Known to a later version, or to none yet. Never left out without a word.
+    for change: [String: Any?] in [
+      ["programs": [program.merging(["hash": "b"]) { $1 }]], ["kind": "decoy"], ["kind": "ssh-key"],
+      ["mode": "never"], ["sites": ["a.example"]],
+    ] {
+      XCTAssertEqual(try opened(change), "app/a needs a newer version of secret", "\(change)")
+    }
+    for change: [String: Any?] in [
+      ["mode": none], ["mode": 1], ["mode": NSNull()], ["kind": none], ["kind": "code"], ["kind": 1],
+      ["minutes": 15], ["mode": "session"], ["mode": "session", "minutes": 4],
+      ["mode": "session", "minutes": 481], ["mode": "session", "minutes": "15"],
+      ["mode": "session", "minutes": true], ["expires": "2027-02-29"], ["expires": ""], ["expires": 1],
+      ["place": none], ["place": "other"], ["place": "login"], ["rule": ""], ["name": "../a"],
+      login.merging(["minutes": 15]) { $1 }, login.merging(["expires": "2027-03-01"]) { $1 },
+      login.merging(["username": "me"]) { $1 }, login.merging(["programs": [program]]) { $1 },
+      ["programs": []], ["programs": NSNull()], ["programs": program], ["programs": ["/bin/a"]],
+      ["programs": Array(repeating: program, count: 21)], ["programs": [["path": "/bin/a"]]],
+      ["programs": [["identity": "a"]]], ["programs": [["path": "/bin/a", "identity": 1]]],
+      ["programs": [["path": "bin/a", "identity": "a"]]], ["programs": [["path": "/bin/a", "identity": ""]]],
+      ["programs": [["path": "/bin/a\nb", "identity": "a"]]],
+      ["programs": [["path": "/bin/\u{202E}a", "identity": "a"]]],
+      ["programs": [["path": "/" + String(repeating: "a", count: 1024), "identity": "a"]]],
+      ["programs": [["path": "/bin/a", "identity": String(repeating: "a", count: 2049)]]],
+    ] {
+      let text = try opened(change)
+      XCTAssertFalse(text == "accepted" || text.contains("newer"), "\(change): \(text)")
+    }
+  }
+
+  /// Two readers of JSON can choose different ones.
+  func testRepeatedFieldsHideNothing() throws {
+    func opened(_ content: String) throws -> String {
+      let file = try Backup.encrypt(Data(content.utf8), passphrase: Self.passphrase, cost: Self.cost)
+      return message { _ = try Backup.open(file, passphrase: Self.passphrase) }
+    }
+    func row(_ more: String) -> String {
+      #"{"name":"app/a","value":"v","description":"","rule":"touch","place":"service""# + more + "}"
+    }
+    let good = row(#","kind":"password","mode":"ask""#)
+    let decoy = row(#","kind":"decoy","mode":"ask""#)
+    XCTAssertEqual(try opened(#"{"entries":[\#(good)]}"#), "accepted")
+    for content in [
+      #"{"entries":[\#(row(#","kind":"password","kind":"decoy","mode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"decoy","kind":"password","mode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"password","mode":"open","mode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"password","mode":"open","\u006dode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"password","mode":"ask","programs":[{"path":"/a","path":"/b","identity":"i"}]"#))]}"#,
+      #"{"entries":[\#(good)],"entries":[\#(decoy)]}"#, #"{"entries":[\#(decoy)],"entries":[\#(good)]}"#,
+      #"{"entries":[\#(good)],"entries":[]}"#,
+    ] {
+      XCTAssertNotEqual(try opened(content), "accepted", content)
+    }
+    // In other encodings, a part of a character can look like a quotation mark.
+    let hidden = row(#","kind":"password","kind":"decoy","mode":"open""#)
+      .replacingOccurrences(of: #""description":"""#, with: #""description":"\#u{2200}::::""#)
+    for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian] {
+      let content = try XCTUnwrap(#"{"entries":[\#(hidden)]}"#.data(using: encoding))
+      let file = try Backup.encrypt(content, passphrase: Self.passphrase, cost: Self.cost)
+      XCTAssertTrue(
+        message { _ = try Backup.open(file, passphrase: Self.passphrase) }.contains("Not a supported"))
+    }
+    // Text that only looks like a field is fine.
+    let text = good.replacingOccurrences(of: #""description":"""#, with: #""description":"\",\"kind\":\"x""#)
+    XCTAssertEqual(try opened(#"{"entries":[\#(text)]}"#), "accepted")
+  }
+
+  func testAnInvisibleFirstCharacterSurvivesInVersion4() throws {
+    let entry = isolated("app/a", value: "\u{FEFF}value")
+    let opened = try Backup.open(seal4([entry]), passphrase: Self.passphrase)
+    XCTAssertEqual(opened.map { Data($0.value.utf8) }, [Data(entry.value.utf8)])
+  }
+
+  func testWhatThisVersionCannotKeepIsNotSaved() throws {
+    // An empty list allows nothing. Without it, everything would be allowed.
+    for bad in [[], [Program(path: "a", identity: "a")]] {
+      XCTAssertNotEqual(
+        message { _ = try seal4([isolated("app/a", Limits(mode: .ask, programs: bad))]) }, "accepted")
+    }
+    // How it is opened must be known.
+    XCTAssertNotEqual(message { _ = try seal4([isolated("app/a", nil)]) }, "accepted")
+    // The login Keychain has no modes.
+    var login = Self.entries[0]
+    login.limits = .strictest
+    XCTAssertNotEqual(message { _ = try seal4([login]) }, "accepted")
+  }
+
+  func testNothingBecomesEasierToUseInTheVault() {
+    let session = Limits(mode: .session, minutes: 15), open = Limits(mode: .open)
+    for normal in [.strictest, session, open] {
+      func limits(_ entry: BackupEntry) -> Limits? { entry.inVault(normal: normal).limits }
+      // From older files, and from the login Keychain.
+      XCTAssertEqual(limits(Self.entries[0]), normal)
+      XCTAssertEqual(limits(Self.entries[1]), .strictest, "production")
+      XCTAssertEqual(limits(Self.entries[2]), .strictest, "protected")
+      XCTAssertEqual(limits(Self.entries[3]), .strictest, "broker only")
+      XCTAssertEqual(limits(isolated("app/a", nil)), .strictest, "isolated")
+      // As it was, whatever the default is now.
+      for saved in [.strictest, session, open] {
+        XCTAssertEqual(limits(isolated("app/a", saved)), saved)
+        XCTAssertEqual(limits(isolated("app/prod/a", saved)), .strictest)
+        XCTAssertEqual(limits(isolated("a/otp", saved, value: Self.stored, rule: "otp")), .strictest)
+        // The programs always stay.
+        var limited = saved
+        limited.programs = [Self.identity]
+        XCTAssertEqual(limits(isolated("app/a", limited)), limited)
+        let strict = Limits(mode: .ask, programs: [Self.identity])
+        XCTAssertEqual(limits(isolated("app/prod/a", limited)), strict)
+        XCTAssertEqual(limits(isolated("a/otp", limited, value: Self.stored, rule: "otp")), strict)
+      }
+    }
+    let moved = Self.entries[0].inVault(normal: session)
+    XCTAssertEqual(moved.rule, "touch")
+    XCTAssertTrue(moved.isolated)
+    XCTAssertEqual(moved.value, Self.entries[0].value)
+    XCTAssertEqual(Self.entries[3].inVault(normal: session).rule, Self.entries[3].rule)
+  }
+
+  func testThePreviewSaysHowEachOneOpens() {
+    XCTAssertEqual(isolated("a", nil).protection(), " (isolated)")
+    XCTAssertEqual(isolated("a").protection(), " (isolated, ask)")
+    XCTAssertEqual(
+      isolated("a", Limits(mode: .open), expires: "2027-03-01").protection(),
+      " (isolated, open, without any approval, expires 2027-03-01)")
+    XCTAssertEqual(
+      isolated("a", Limits(mode: .session, minutes: 5), rule: "https://a.example/me").protection(),
+      " (isolated, broker only, session, 5 minutes)")
+    XCTAssertEqual(isolated("a", Limits(mode: .open)).protection(toLogin: true), " (Touch ID)")
+    XCTAssertEqual(
+      isolated("a", Limits(mode: .ask, programs: [Self.identity, Self.odd]), expires: "2027-03-01")
+        .protection(),
+      #" (isolated, ask, only with "/bin/made-up", "/opt/a \"b\": \\é", expires 2027-03-01)"#)
+  }
 }

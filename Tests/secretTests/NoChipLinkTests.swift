@@ -74,6 +74,45 @@ final class NoChipLinkTests: XCTestCase {
     XCTAssertEqual(windows, 2)
   }
 
+  func testNoWindowDuringAWait() throws {
+    let client = client()
+    var windows = 0
+    client.askPassphrase = { _ in
+      windows += 1
+      return Data("a wrong passphrase".utf8)
+    }
+    for _ in 0..<3 { XCTAssertTrue(isRefused((try? client.send(list)) ?? .done)) }
+    XCTAssertEqual(windows, 3, "in one command, until there is a wait")
+    let other = self.client()
+    other.askPassphrase = client.askPassphrase
+    XCTAssertTrue(isRefused(try other.send(list)))
+    XCTAssertEqual(windows, 3)
+  }
+
+  /// A program could start one command after the other.
+  func testClosingItIsCountedForEveryCommand() throws {
+    var windows = 0
+    for _ in 0..<5 {
+      let client = client()
+      client.askPassphrase = { _ in
+        windows += 1
+        throw Denied("Authentication failed")
+      }
+      _ = try? client.send(list)
+    }
+    XCTAssertEqual(windows, 3)
+  }
+
+  func testWithoutADesktopNothingWasRefused() throws {
+    for _ in 0..<5 {
+      let client = client()
+      client.askPassphrase = { _ in throw Denied(ServiceClient.noDesktop) }
+      XCTAssertThrowsError(try client.send(list)) {
+        XCTAssertEqual(($0 as? Denied)?.description, ServiceClient.noDesktop)
+      }
+    }
+  }
+
   func testTabCompletionNeverOpensAWindow() throws {
     let client = client()
     client.asks = false

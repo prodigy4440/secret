@@ -9,11 +9,15 @@ package struct BackupEntry: Equatable {
   package let name: String
   package let value: String
   package let description: String
-  package let rule: String
+  package private(set) var rule: String
   /// Whether it belongs in the isolated service.
   package var isolated = false
   /// Only for an isolated password.
   package var username: String?
+  /// How the vault opens it. Nil in the login Keychain and in files before version 4.
+  package var limits: Limits?
+  /// The last day it works.
+  package var expires: String?
 
   package var isCode: Bool { EntryKind(rule: rule) == .code }
 
@@ -42,6 +46,17 @@ package struct BackupEntry: Equatable {
         throw Failure("Only an isolated password can have a username")
       }
     }
+    if limits != nil || expires != nil {
+      guard isolated else {
+        throw Failure("Only an isolated credential has a mode, programs or an expiry date")
+      }
+      try limits?.check()
+      try limits?.programs?.forEach { try $0.check() }
+      if let expires {
+        guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01") }
+        try Service.check(date: expires)
+      }
+    }
     switch EntryKind(rule: rule) {
     case .password: return
     case .code:
@@ -59,15 +74,33 @@ package struct BackupEntry: Equatable {
     }
   }
 
+  /// As a restore puts it in the vault. What always asked still does, and only the rest gets the user's
+  /// default.
+  package func inVault(normal: Limits) -> BackupEntry {
+    var entry = self
+    if production(name) || isCode {
+      entry.limits = Limits(mode: .ask, programs: limits?.programs)
+    } else if limits == nil {
+      entry.limits = isolated || !rule.isEmpty ? .strictest : normal
+    }
+    entry.isolated = true
+    if rule.isEmpty { entry.rule = "touch" }
+    return entry
+  }
+
   /// `toLogin` when an isolated entry goes to the login Keychain instead.
   package func protection(toLogin: Bool = false) -> String {
     // Codes never go there.
     if isolated && (!toLogin || isCode) {
+      var parts = ["isolated"]
       switch EntryKind(rule: rule) {
-      case .password: return username == nil ? " (isolated)" : " (isolated, with a username)"
-      case .brokerOnly: return " (isolated, broker only)"
-      case .code: return " (isolated, code)"
+      case .password: if username != nil { parts.append("with a username") }
+      case .brokerOnly: parts.append("broker only")
+      case .code: parts.append("code")
       }
+      if let limits { parts.append(limits.fullText) }
+      if let expires { parts.append("expires \(expires)") }
+      return " (\(parts.joined(separator: ", ")))"
     }
     if EntryKind(rule: rule) != .password { return " (broker only)" }
     if username != nil { return " (Touch ID, without its username)" }
@@ -81,17 +114,30 @@ package enum Backup {
   static let rounds = 600_000...10_000_000
   /// `place` is new in version 2, which is used only if there are isolated entries. Older versions
   /// of secret refuse it instead of putting those entries in the login Keychain. Version 3 adds
-  /// codes and usernames, and is used only if there are any, for the same reason.
+  /// codes and usernames, and is used only if there are any, for the same reason. Version 4 adds the
+  /// fields from `kind` on, and is always used by the versions that write it. See docs/vault-format.md.
   private struct Row: Codable {
     enum Place: String, Codable { case login, service }
+    static let fields: Set = [
+      "description", "expires", "kind", "minutes", "mode", "name", "place", "programs", "rule", "username",
+      "value",
+    ]
     let name: String
     let value: String
     let description: String
     let rule: String
     let place: Place?
     let username: String?
+    var kind: Kind?
+    var mode: Mode?
+    var minutes: Int?
+    var programs: [Program]?
+    var expires: String?
   }
   package static let unsupported = Failure("Not a supported secret backup")
+  private static func newer(_ name: String) -> Failure {
+    Failure("\(name) needs a newer version of secret")
+  }
 
   package static func check(passphrase: String) throws {
     guard passphrase.count >= 12, normalized(passphrase).count <= 1024 else {
@@ -110,10 +156,36 @@ package enum Backup {
     return try Derivation.key(password, salt: salt, rounds: rounds)
   }
 
+  static func key(_ passphrase: String, salt: Data, cost: SavedPassphrase.Cost) throws -> Data {
+    var password = normalized(passphrase)
+    defer { Derivation.clear(&password) }
+    return try cost.key(password, salt: salt, label: "local.secret.backup.v4")
+  }
+
+  /// Version 4.
+  package static func seal(_ entries: [BackupEntry], passphrase: String, cost: SavedPassphrase.Cost) throws
+    -> Data
+  {
+    try check(entries)
+    let rows = try entries.map { entry in
+      guard !entry.isolated || entry.limits != nil else {
+        throw Failure("It is not known how \(entry.name) is opened")
+      }
+      return Row(
+        name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
+        place: entry.isolated ? .service : .login, username: entry.username, kind: Kind(rule: entry.rule),
+        mode: entry.limits?.mode, minutes: entry.limits?.minutes, programs: entry.limits?.programs,
+        expires: entry.expires)
+    }
+    return try encrypt(JSONEncoder().encode(["entries": rows]), passphrase: passphrase, cost: cost)
+  }
+
+  /// Versions 1 to 3.
   package static func seal(_ entries: [BackupEntry], passphrase: String, rounds: Int = 600_000) throws
     -> Data
   {
     try check(entries)
+    if let entry = entries.first(where: { $0.limits != nil || $0.expires != nil }) { throw newer(entry.name) }
     let version = entries.contains(where: needsVersion3) ? 3 : entries.contains(where: \.isolated) ? 2 : 1
     let rows = entries.map {
       Row(
@@ -132,16 +204,27 @@ package enum Backup {
     -> Data
   {
     guard Self.rounds.contains(rounds) else { throw unsupported }
+    return try encrypt(content, ["version": version, "rounds": rounds]) {
+      try key(passphrase, salt: $0, rounds: rounds)
+    }
+  }
+
+  static func encrypt(_ content: Data, passphrase: String, cost: SavedPassphrase.Cost) throws -> Data {
+    try encrypt(content, ["version": 4, "memory": cost.memory, "passes": cost.passes]) {
+      try key(passphrase, salt: $0, cost: cost)
+    }
+  }
+
+  private static func encrypt(_ content: Data, _ settings: [String: Any], key: (Data) throws -> Data) throws
+    -> Data
+  {
     // The system's secure random numbers.
     let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
-    let settings: [String: Any] = [
-      "format": "secret-backup", "version": version, "rounds": rounds,
-      "salt": salt.base64EncodedString(),
-    ]
+    let settings = settings.merging(["format": "secret-backup", "salt": salt.base64EncodedString()]) { $1 }
     let header =
       try JSONSerialization.data(
         withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes]) + Data([10])
-    let key = SymmetricKey(data: try key(passphrase, salt: salt, rounds: rounds))
+    let key = SymmetricKey(data: try key(salt))
     guard let sealed = try AES.GCM.seal(content, using: key, authenticating: header).combined else {
       throw Failure("Cannot encrypt the backup")
     }
@@ -149,20 +232,99 @@ package enum Backup {
     return header + sealed
   }
 
-  package static func open(_ file: Data, passphrase: String) throws -> [BackupEntry] {
+  /// Refuses versions after `newest`.
+  package static func open(_ file: Data, passphrase: String, newest: Int = 4) throws -> [BackupEntry] {
     let file = Data(file)
     guard file.count <= maximumSize, let end = file.prefix(1024).firstIndex(of: 10),
       let json = try? JSONSerialization.jsonObject(with: file[..<end]) as? [String: Any],
-      Set(json.keys) == ["format", "version", "rounds", "salt"],
       json["format"] as? String == "secret-backup",
-      let version = whole(json["version"]), (1...3).contains(version),
-      let rounds = whole(json["rounds"]), Self.rounds.contains(rounds),
+      let version = whole(json["version"]), (1...newest).contains(version),
+      Set(json.keys)
+        == Set(["format", "version", "salt"] + (version == 4 ? ["memory", "passes"] : ["rounds"])),
       let salt = (json["salt"] as? String).flatMap({ Data(base64Encoded: $0) }), salt.count == 16
     else { throw unsupported }
-    let key = SymmetricKey(data: try key(passphrase, salt: salt, rounds: rounds))
+    let key: SymmetricKey
+    if version == 4 {
+      // Checked before any memory is used.
+      guard let memory = whole(json["memory"]), let passes = whole(json["passes"]) else { throw unsupported }
+      let cost = SavedPassphrase.Cost(memory: memory, passes: passes)
+      guard (try? cost.check()) != nil else { throw unsupported }
+      key = SymmetricKey(data: try self.key(passphrase, salt: salt, cost: cost))
+    } else {
+      guard let rounds = whole(json["rounds"]), Self.rounds.contains(rounds) else { throw unsupported }
+      key = SymmetricKey(data: try self.key(passphrase, salt: salt, rounds: rounds))
+    }
     guard let box = try? AES.GCM.SealedBox(combined: file[(end + 1)...]),
       let content = try? AES.GCM.open(box, using: key, authenticating: file[...end])
     else { throw Failure("Wrong passphrase or damaged backup") }
+    let entries = try version == 4 ? decode(content) : decode(content, version: version)
+    try check(entries)
+    return entries
+  }
+
+  private static func decode(_ content: Data) throws -> [BackupEntry] {
+    // The readers of JSON also accept UTF-16 and UTF-32, which always have zero bytes. UTF-8 never does here.
+    guard !content.contains(0), let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
+      Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: Any]],
+      // JSONDecoder below could choose another one of two equal fields.
+      fields(in: content) == fields(of: json)
+    else { throw unsupported }
+    for row in rows {
+      guard let name = row["name"] as? String, (try? validate(name)) != nil else { throw unsupported }
+      let mode = row["mode"] as? String, kind = row["kind"] as? String
+      let programs = row["programs"] as? [[String: Any]] ?? []
+      // Decoys are known, but cannot be kept yet.
+      guard Set(row.keys).isSubset(of: Row.fields),
+        programs.allSatisfy({ Set($0.keys).isSubset(of: ["identity", "path"]) }),
+        mode.map({ Mode(rawValue: $0) != nil }) ?? true,
+        kind.map({ Kind(rawValue: $0) != nil && $0 != Kind.decoy.rawValue }) ?? true
+      else { throw newer(name) }
+      guard !row.values.contains(where: { $0 is NSNull }) else { throw unsupported }
+    }
+    guard let found = try? JSONDecoder().decode([String: [Row]].self, from: content)["entries"] else {
+      throw unsupported
+    }
+    return try found.map { row in
+      guard let place = row.place, row.kind == Kind(rule: row.rule),
+        (place == .service) == (row.mode != nil),
+        row.mode != nil || (row.minutes == nil && row.programs == nil)
+      else { throw unsupported }
+      var entry = BackupEntry(
+        name: row.name, value: row.value, description: row.description, rule: row.rule,
+        isolated: place == .service, username: row.username)
+      entry.limits = row.mode.map { Limits(mode: $0, minutes: row.minutes, programs: row.programs) }
+      entry.expires = row.expires
+      return entry
+    }
+  }
+
+  /// In valid JSON, every colon outside text follows the name of a field.
+  private static func fields(in content: Data) -> Int {
+    var count = 0
+    var isText = false, isEscaped = false
+    for byte in content {
+      if isEscaped {
+        isEscaped = false
+      } else if isText, byte == UInt8(ascii: "\\") {
+        isEscaped = true
+      } else if byte == UInt8(ascii: "\"") {
+        isText.toggle()
+      } else if !isText, byte == UInt8(ascii: ":") {
+        count += 1
+      }
+    }
+    return count
+  }
+
+  /// Repeated ones count once here.
+  private static func fields(of json: Any) -> Int {
+    if let object = json as? [String: Any] {
+      return object.values.reduce(object.count) { $0 + fields(of: $1) }
+    }
+    return (json as? [Any])?.reduce(0) { $0 + fields(of: $1) } ?? 0
+  }
+
+  private static func decode(_ content: Data, version: Int) throws -> [BackupEntry] {
     guard let json = try? JSONSerialization.jsonObject(with: content) as? [String: Any],
       Set(json.keys) == ["entries"], let rows = json["entries"] as? [[String: String]],
       rows.allSatisfy({
@@ -178,7 +340,6 @@ package enum Backup {
         isolated: $0.place == .service, username: $0.username)
     }
     guard version == 3 || !entries.contains(where: needsVersion3) else { throw unsupported }
-    try check(entries)
     return entries
   }
 

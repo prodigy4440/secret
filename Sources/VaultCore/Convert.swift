@@ -63,7 +63,9 @@ extension PlainVault {
     else { throw Failure("The new vault is not complete") }
     for item in all.items {
       guard let old = entries[item.details.name], old.id == item.id, item.details == old.entry.details,
-        try vault.credential(id: item.id).stored == old.entry.stored, item.limits == .strictest,
+        try vault.credential(id: item.id).stored == old.entry.stored,
+        // Programs that were saved with the value still count.
+        item.limits == Limits(mode: .ask, programs: item.details.programs),
         item.note != nil
       else { throw Failure("The new vault is not complete") }
     }
@@ -86,9 +88,10 @@ extension PlainVault {
 }
 
 extension Files {
-  /// Deletes a folder with everything in it.
+  /// Deletes a folder with everything in it, always in the same order. A vault without a chip that is only
+  /// partly deleted then never has a key without its lock, which would look like somebody's vault.
   func removeAll(_ folder: URL) throws {
-    for name in try list(folder) {
+    for name in try list(folder).sorted() {
       let item = folder.appendingPathComponent(name)
       if (try? checkFolder(item)) != nil { try removeAll(item) } else { try delete(item) }
     }

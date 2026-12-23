@@ -67,6 +67,8 @@ struct Completion {
       if args.last == "--to" { return ["keychain", "service"] }
       if args.contains("--to") { return [] }
       return try safeNames().filter { !args.contains($0) } + (args.isEmpty ? [] : ["--to"])
+    case ("vault", 0) where Platform.sealing: return ["default", "import"]
+    case ("vault", 1) where Platform.sealing && args == ["import"]: return ["--apply"]
     case ("validate", 0): return try profiles()
     case ("doctor", 0), ("version", 0): return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):

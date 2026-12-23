@@ -2,8 +2,8 @@
 
 How `secret` stores credentials from v0.8.0 on, for reviewers and for versions on other systems. The
 reasons are in the [design](superpowers/specs/2026-12-23-vault-design.md).
-[vault-vectors.json](vault-vectors.json) holds a small vault with made-up keys and values that every
-version must be able to read.
+[vault-vectors.json](vault-vectors.json) holds a small vault and a [backup](#backup-files) with made-up keys
+and values that every version must be able to read.
 
 ## Files
 
@@ -87,10 +87,13 @@ by the service, and `handle` in the key file is empty. The fields of its line ar
 | `public` | `U`, in Base64 |
 | `salt` | 16 random bytes for Argon2id, in Base64 |
 
-Its box holds the private key as 32 bytes. The box's key is HKDF-SHA256 of the result of Argon2id, without a
-salt, with the info `local.secret.passphrase.lock.v1`. A new passphrase encrypts the same private key again
-and writes `lock` and then `lock.copy`. If the two differ, the one with the higher `number` counts, and it
-replaces the other after it was opened. Each has its own random `id`.
+After the box follows the SHA-256 of everything before it, 32 bytes. It protects nothing, but tells damage
+from a wrong passphrase. The box holds the private key as 32 bytes. The box's key is HKDF-SHA256 of the result
+of Argon2id, without a salt, with the info `local.secret.passphrase.lock.v1`. A new passphrase encrypts the
+same private key again and writes `lock` and then `lock.copy`. Of those that are not damaged and whose
+`public` is also in the key file, the one with the higher `number` counts, and it replaces the other after it
+was opened. So the older passphrase opens the vault only if the newest file is damaged and the other one still
+has the older lock. Each has its own random `id`.
 
 ## Contents
 
@@ -124,6 +127,31 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 other is a `broker`. A `decoy` can have any rule but `otp`, because changing its rule must work as for any
 other credential.
 
+A credential with `programs` can be used only by `secret run` with one of them, by `broker` and by
+agent access. Each program has:
+
+| Field | Meaning |
+|---|---|
+| `path` | Where it was when it was allowed, for people to read. At most 1,024 bytes |
+| `identity` | What the system checks, at most 2,048 bytes. Two programs are the same if this text is the same |
+
+On a Mac, `identity` is a code requirement in one of these forms:
+
+- `identifier "NAME" and anchor apple`, for a program from Apple.
+- `identifier "NAME" and anchor apple generic and certificate leaf[subject.OU] = "TEAM" and certificate
+  leaf[field.1.2.840.113635.100.6.1.13] exists`, on one line, for a program with a Developer ID.
+- `cdhash H"HASH"` for any other signed program, once for each processor type in the file, in its order
+  and joined with ` or `. After an update, it has to be allowed again.
+
+Every part of the file has to meet it. The requirement that a program brings along is never used, because
+anybody can write one. Scripts, unsigned programs, and Apple's stand-ins that only start another program,
+such as `/usr/bin/git`, have no identity.
+
+The client finds the identity before it asks for the value, and compares it again just before the start.
+The service compares it with both lists. This prevents mistakes and simple misuse. Another program of the
+same user can still replace the file in the last moment, change what the program does through its settings,
+or read what it was given.
+
 ### `note`
 
 | Field | Meaning |
@@ -135,9 +163,14 @@ other credential.
 | `used`, `use` | When and how it was last used |
 | `uses` | Only if it was used without an approval since the user last cleared the notices. An object: `count`, the times `first` and `last`, and `use` and `program` of the last one. `program` is missing if there was none. It is what the caller said, so it can be false |
 
-**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
-smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
-none, no program is allowed. If the note is missing, damaged or too new, the credential asks every time.
+**The stricter of the credential and its note applies**: `ask` before `session` before `open`, the smaller
+number of minutes, and only the programs whose `identity` is in both lists. If the lists share none, no
+program is allowed. If the note is missing, damaged or too new, the credential asks every time. Every
+prompt for using it then says that its limits and programs are unknown, also for codes, agents, backups, a
+move out, and a change of its mode or programs. An approval never lasts for such a credential. If the
+credential itself has `programs`, that list still counts: once the value is opened, any other use is
+refused, and the value is not released. Only a change of its mode or programs that the user approves
+writes a new note.
 A name with a `prod` or `production` part and a `code` always ask, whatever the files say.
 
 ### `settings`
@@ -149,7 +182,7 @@ checks it. `mode` and `minutes` are the default for new credentials.
 `passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`
 and `check`. `check` is HKDF-SHA256 of the result of Argon2id (version 19, one lane, 32 bytes), without a
 salt, with the info `local.secret.passphrase.check.v1`. The passphrase is UTF-8 in the form NFC. A reader
-refuses less than 65,536 KiB or 3 passes, and more than 1,048,576 KiB or 16 passes.
+refuses less than 65,536 KiB or 3 passes, and more than 524,288 KiB or 16 passes.
 
 ### `tries`
 
@@ -256,3 +289,82 @@ deleted instead. A note that was set aside is `note-ID`.
 - If the index key in one copy of the key file opens no settings, note or record, the other copy is tried.
 - If two credentials have the same name, neither is used.
 - A file that cannot be read for now, such as when too many files are open, is not damaged.
+
+## Backup files
+
+`secret backup` writes one file, which does not depend on the vault or its keys. It is a readable line, a
+newline (byte 10), and a [box](#a-file). The box also covers the line with its newline. A file has at most
+67,108,864 bytes, and its line fewer than 1,024.
+
+The line is a JSON object with exactly these fields:
+
+| Field | Meaning |
+|---|---|
+| `format` | `secret-backup` |
+| `version` | 1 to 4 |
+| `salt` | 16 random bytes in Base64 |
+| `memory`, `passes` | Only in version 4: the cost of Argon2id. `memory` is in KiB |
+| `rounds` | Only in versions 1 to 3: the rounds of PBKDF2, 600,000 to 10,000,000 |
+
+The passphrase is UTF-8 in the form NFC. The key of the box has 32 bytes:
+
+```
+version 4       HKDF-SHA256(input: Argon2id(passphrase, salt), no salt, info: local.secret.backup.v4)
+versions 1-3    PBKDF2-HMAC-SHA256(passphrase, salt, rounds)
+```
+
+Argon2id has version 19, one lane and a result of 32 bytes. A reader refuses less than 65,536 KiB or
+3 passes, and more than 524,288 KiB or 16 passes, **before it uses any memory**.
+
+The content is a JSON object in UTF-8 with one field, `entries`, a list of objects. No name appears twice.
+
+| Field | Since | Meaning |
+|---|---|---|
+| `name`, `value`, `description`, `rule` | 1 | As in the vault. All are always there |
+| `place` | 2 | `service` or `login`, for the login Keychain. Required |
+| `username` | 3 | Only for a password with the place `service` |
+| `kind` | 4 | As in the vault. Required, and must agree with `rule` |
+| `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
+| `minutes` | 4 | 5 to 480. Only with `session`, and required there |
+| `programs` | 4 | 1 to 20 [programs](#credential) with `path` and `identity`, only with the place `service`. If it is missing, every program |
+| `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
+
+- In version 4, optional fields without a value are left out. A file with a repeated field is refused.
+- **Decoys cannot be used yet.** A version that does not have them refuses a file with the kind `decoy`, and
+  names the credential. It does the same for a field, kind or mode that it does not know. Nothing of such a
+  file is restored. It also refuses to back up such a credential.
+- A credential whose two lists of programs share none cannot be backed up, because an empty list is not
+  allowed in the file. The user has to choose again first.
+- If the settings of a credential are damaged, the prompt for the backup says that limits are unknown. The
+  file has the mode `ask` and the programs that were saved with the value, if there are any.
+- Agent access, history and last use are not in a backup.
+- Until v0.8.0 is complete, releases write versions 1 to 3 as v0.7.0 does, and refuse version 4.
+
+### Restoring
+
+With the encrypted vault, everything goes there. These decide how each credential is opened:
+
+1. A production name and a code always ask, whatever the file says.
+2. Otherwise, the `mode` and `minutes` in the file.
+3. Without a mode, it asks every time if its place was `service` or it has a `rule`. Only the rest gets the
+   user's default.
+
+The `programs` in the file always stay, also with a production name. They are saved together with the
+credential, in both places, so it never exists without them, even if the restore stops halfway. Without
+`programs`, every program can use it.
+
+The preview shows the result for each one, with its programs. If any would be `open`, the user must also type `open`. If the
+file allows more than the user's default, the credential is first saved with the stricter of both. The
+service then asks for each one, with its old and new mode. After the first refusal, the others stay as they
+are, and each is named with the command that changes it. The expiry date is saved together with the
+credential.
+
+A credential that exists is never changed. If its mode, programs or expiry date differ from the file, for example
+after a restore that was interrupted, both are shown with the command to use the file's.
+
+A program is the same one here if its `identity` or its `path` is the same, because an update can
+change the identity.
+
+A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
+dates are left out and listed. A credential with `programs` is skipped there, because every program could
+ask for it.

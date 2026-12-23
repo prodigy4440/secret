@@ -14,15 +14,50 @@ final class VectorTests: XCTestCase {
   private struct Vectors: Decodable {
     let user: UserID, credential: String, value: String, privateKey: Data, indexKey: Data
     let files: [String: Data]
+    let backup: Data, backupPassphrase: String
     /// The same private key, as a computer without a security chip keeps it.
     let passphrase: String, lockFile: Data
   }
 
-  func testThePublishedVaultCanBeRead() throws {
+  private func published() throws -> Vectors {
     let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
-    let vectors = try JSONDecoder().decode(
+    return try JSONDecoder().decode(
       Vectors.self, from: Data(contentsOf: source.appendingPathComponent("docs/vault-vectors.json")))
+  }
+
+  static let backup: [BackupEntry] = {
+    var session = BackupEntry(
+      name: "app/dev/key", value: "made-up välue", description: "note ✓", rule: "touch", isolated: true,
+      username: "zoé")
+    session.limits = Limits(
+      mode: .session, minutes: 60,
+      programs: [
+        Program(path: "/opt/made-up", identity: "made-up identity"),
+        Program(path: #"/opt/made up "é""#, identity: #"identifier "made-up" and anchor apple"#),
+      ])
+    session.expires = "2027-03-01"
+    var open = BackupEntry(
+      name: "app/token", value: "made_up", description: "", rule: "https://example.invalid", isolated: true)
+    open.limits = Limits(mode: .open)
+    var code = BackupEntry(
+      name: "app/dev/otp",
+      value:
+        "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
+      description: "", rule: "otp", isolated: true)
+    code.limits = .strictest
+    return [
+      session, open, code, BackupEntry(name: "plain", value: "made up", description: "", rule: ""),
+    ]
+  }()
+
+  func testThePublishedBackupCanBeRead() throws {
+    let vectors = try published()
+    XCTAssertEqual(try Backup.open(vectors.backup, passphrase: vectors.backupPassphrase), Self.backup)
+  }
+
+  func testThePublishedVaultCanBeRead() throws {
+    let vectors = try published()
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? Disk.remove(root) }
     let folder = root.appendingPathComponent("vault")

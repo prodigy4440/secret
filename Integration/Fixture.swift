@@ -59,6 +59,7 @@ package struct Store {
   }
   package func confirm(_ reason: String, seconds: TimeInterval = 60, cancellation: Cancellation? = nil) throws
   {
+    guard biometrics else { throw Denied("Biometric authentication unavailable") }
     FileHandle.standardError.write(Data("Prompt: \(reason)\n".utf8))
     if let cancellation, seconds == 30 {
       let closed = DispatchSemaphore(value: 0)
@@ -198,7 +199,9 @@ package struct Store {
         entry["rule"] = String(decoding: rule, as: UTF8.self)
       }
       if let text = changes[kSecAttrComment as String] as? String { entry["description"] = text }
-      entries[changes[kSecAttrAccount as String] as? String ?? name] = entry
+      let new = changes[kSecAttrAccount as String] as? String ?? name
+      guard entries[new] == nil else { throw Failure("The specified item already exists in the keychain.") }
+      entries[new] = entry
       return try put(entries)
     }
     if name == "fixture/locked", changes.count == 1,

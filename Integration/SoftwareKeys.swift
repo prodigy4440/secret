@@ -15,7 +15,10 @@ package enum Platform {
   package static var hasChip: Bool {
     setting["FIXTURE_NO_CHIP"] == nil && access("/private/tmp/\(marker)-no-chip", F_OK) != 0
   }
-  package static var hasTouchID: Bool { hasChip && access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0 }
+  package static var hasTouchID: Bool {
+    hasChip && setting["FIXTURE_NO_TOUCH"] == nil
+      && access("/private/tmp/\(marker)-no-touch-id", F_OK) != 0
+  }
 
   private static let setting = ProcessInfo.processInfo.environment
   private static var hosts: [ServiceHost] = []
@@ -79,7 +82,12 @@ package enum Platform {
     let vault = try Vault(root: URL(fileURLWithPath: path), sealing: sealing)
     let service = Service(vault: vault)
     if !vault.isEnrolled(uid: getuid()) {
-      if hasChip { try vault.enroll(EnclaveKeys.create(), uid: getuid()) } else { try create(in: service) }
+      if hasChip {
+        try vault.enroll(EnclaveKeys.create(touchID: hasTouchID || typed == nil), uid: getuid())
+        if !hasTouchID, let typed { try setPassphrase(typed, service) }
+      } else {
+        try create(in: service)
+      }
     }
     let new = ServiceHost(service: service, listener: .anonymous(), requirement: nil)
     new.start()
@@ -102,6 +110,24 @@ package enum Platform {
     else { throw Failure("The pretend vault was not created") }
   }
 
+  /// What `service enroll --passphrase` does in two halves.
+  private static func setPassphrase(_ passphrase: Data, _ service: Service) throws {
+    let user = Peer(uid: getuid(), connection: UUID())
+    func send(_ message: ClientMessage, from peer: Peer) throws -> ServiceMessage {
+      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: peer))
+    }
+    let change = ClientMessage.request(.propose(.passphrase(passphrase)))
+    var reply = try send(change, from: user)
+    if case .locked(let locks) = reply {
+      let keys = try locks.map { try EnclaveKeys.unlock($0.lock, handle: $0.unlockingHandle, for: .index) }
+      _ = try send(.open(keys: keys), from: user)
+      reply = try send(change, from: user)
+    }
+    guard case .proposed(let code) = reply,
+      try send(.confirm(uid: getuid(), code: code), from: Peer(uid: 0, connection: UUID())) == .done
+    else { throw Failure("The pretend passphrase was not set: \(reply)") }
+  }
+
   /// Shows what the user would see.
   fileprivate static func prompt(_ text: String, _ cancellation: Cancellation?) throws {
     FileHandle.standardError.write(Data("Service prompt: \(text)\n".utf8))
@@ -112,7 +138,10 @@ package enum Platform {
       FileHandle.standardError.write(Data("Prompt closed\n".utf8))
       throw Denied("Authentication failed")
     }
-    if setting["FIXTURE_SERVICE_DENY"] != nil { throw Denied("Authentication failed") }
+    // "1", or a part of the prompts to refuse.
+    if let part = setting["FIXTURE_SERVICE_DENY"], part == "1" || text.contains(part) {
+      throw Denied("Authentication failed")
+    }
     if setting["FIXTURE_SERVICE_DIES"] != nil { hosts.forEach { $0.stop() } }
   }
 

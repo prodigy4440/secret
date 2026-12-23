@@ -79,6 +79,7 @@ final class ModesTests: ServiceTestCase {
       // These always need an approval.
       for request: ServiceRequest in [
         .read(names: ["app/key"], purpose: .move), .compare(name: "app/key", value: "value-one"),
+        .moveIn(names: ["app/key"], limits: [.strictest]),
         .delete(name: "app/key"), .rename(name: "app/key", to: "b"), .rotate(name: "app/key", value: "two"),
         .describe(name: "app/key", text: "x"), .setUsername(name: "app/key", username: "x"),
         .protect(name: "app/key", rule: "https://a.example/me"),
@@ -217,15 +218,28 @@ final class ModesTests: ServiceTestCase {
     try Data("{".utf8).save(to: note("app/key"))
     vault = try openVault()
     service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
-    XCTAssertEqual(
-      try isAsked(read("app/key")), "SETTINGS DAMAGED: show app/key in the terminal")
+    // Every time, and never as openly as before.
+    for _ in 0..<2 {
+      XCTAssertEqual(
+        try isAsked(read("app/key")), "LIMITS AND PROGRAMS UNKNOWN: show app/key in the terminal")
+      XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+    }
     XCTAssertNil(try listed("app/key").since)
     // Nothing that needs no approval may write a new one.
     assertFailed(try send(.request(.expire(name: "app/key", date: "2027-03-01"))), "--mode")
-    XCTAssertTrue(try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("SETTINGS DAMAGED"))
+    XCTAssertTrue(
+      try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("LIMITS AND PROGRAMS UNKNOWN: "))
     XCTAssertEqual(try approve(.limit(name: "app/key", to: .strictest)), .done)
     XCTAssertEqual(try listed("app/key").mode, .ask)
     XCTAssertNotNil(try listed("app/key").since)
+    XCTAssertEqual(try isAsked(read("app/key")), "show app/key in the terminal")
+  }
+
+  func testABrokerOnlyEntryWithoutItsNoteAsksAndSaysWhy() throws {
+    try add("github/token", "tok_123456", rule: "https://a.example/me")
+    try set("github/token", open)
+    try Disk.remove(note("github/token"))
+    XCTAssertTrue(try isAsked(.broker(name: "github/token")).hasPrefix("LIMITS AND PROGRAMS UNKNOWN: GET "))
   }
 
   func testAgentsAreAskedForAnOpenCredential() throws {
@@ -250,11 +264,39 @@ final class ModesTests: ServiceTestCase {
     XCTAssertTrue(try history().contains("broker open app/key"))
   }
 
-  func testProgramsCannotBeLimitedYet() throws {
-    try add("app/key")
-    let limits = Limits(mode: .ask, programs: [])
-    assertFailed(try send(.request(.limit(name: "app/key", to: limits))), "Unsupported")
-    assertFailed(try send(.request(.setDefault(limits))), "Unsupported")
+  /// What a restore relies on.
+  func testAddingIsNeverLooserThanTheDefault() throws {
+    let all = [.strictest, session, Limits(mode: .session, minutes: 60), open]
+    for (index, normal) in all.enumerated() {
+      XCTAssertEqual(try send(.request(.setDefault(.strictest))), .done)
+      if normal != .strictest {
+        let change = ServiceRequest.setDefault(normal)
+        XCTAssertEqual(try send(.proof(proof(challenge(change), change))), .done)
+      }
+      for (number, limits) in all.enumerated() {
+        let name = "app/\(index)-\(number)"
+        XCTAssertEqual(
+          try send(
+            .request(.add(name: name, value: "v", description: "", rule: "touch", limits: limits))), .done)
+        XCTAssertEqual(try listed(name).mode, limits.stricter(normal).mode)
+        XCTAssertEqual(try listed(name).minutes, limits.stricter(normal).minutes)
+      }
+    }
+  }
+
+  func testAnExpiryDateIsAddedInOneStep() throws {
+    func adding(_ name: String, _ date: String?) -> ServiceRequest {
+      .add(name: name, value: "v", description: "", rule: "touch", limits: .strictest, expires: date)
+    }
+    XCTAssertEqual(try send(.request(adding("app/a", "2027-03-01"))), .done)
+    XCTAssertEqual(try listed("app/a").expires, "2027-03-01")
+    for date in ["", "2027-02-29", "none"] {
+      assertFailed(try send(.request(adding("app/b", date))), "Use a date")
+    }
+    assertFailed(try send(.request(.expire(name: "app/b", date: ""))), "Unknown")
+    // Messages without a date stay as they were.
+    let text = String(decoding: try Wire.encode(ClientMessage.request(adding("app/b", nil))), as: UTF8.self)
+    XCTAssertFalse(text.contains("expires"))
   }
 
   // MARK: History
@@ -415,7 +457,8 @@ final class ModesTests: ServiceTestCase {
       let folder = try XCTUnwrap(vault.sealed(alice.uid)).folder
       try Disk.remove(folder.appendingPathComponent("notes/" + id))
       guard case .warning(let text, .done) = try approve(change) else { return XCTFail("\(change)") }
-      XCTAssertTrue(text.contains("settings of app/key were damaged"), text)
+      // After a rename, only the new name helps.
+      XCTAssertTrue(text.contains("settings of \(try names()[0]) were damaged"), text)
       for name in try names() { try approve(.delete(name: name)) }
     }
   }
@@ -562,6 +605,7 @@ final class NoModesTests: ServiceTestCase {
     for request: ServiceRequest in [
       .limit(name: "app/key", to: Limits(mode: .open)), .setDefault(Limits(mode: .open)),
       .expire(name: "app/key", date: "2027-03-01"), .clearNotices,
+      .add(name: "b", value: "v", description: "", rule: "touch", expires: "2027-03-01"),
     ] { assertFailed(try send(.request(request)), "encrypted vault") }
     XCTAssertEqual(try send(.request(.notices)), .notices([]))
     XCTAssertEqual(try send(.request(.defaultLimits)), .limits(.strictest))

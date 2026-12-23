@@ -150,6 +150,9 @@ final class Places {
       guard !Unfinished.contains(name) else {
         throw Failure("\(name) has an unfinished move, which needs the service. \(error)")
       }
+      guard !changing || !Unfinished.isMarked else {
+        throw Failure("Nothing can change after an unfinished move without the service. \(error)")
+      }
       return false
     }
     try checkDamage(name)
@@ -469,13 +472,77 @@ final class Places {
     print("Saved \(name) as an isolated credential")
   }
 
-  /// Agents were allowed to use it under the weaker protection.
-  func removeAccess(_ name: String) throws {
-    let access = AccessFile()
-    for rule in try access.rules() where rule.name == name {
-      try FileManager.default.removeItem(at: access.file(rule.id))
-      print("Removed agent access \(rule.id) (\(rule.agent.rawValue)) to \(name)")
+  /// Agents were allowed to use it under the weaker protection. With `helping`, first says how to allow
+  /// it again, so that an interruption cannot lose that.
+  func removeAccess(_ name: String, helping: Bool = false) throws {
+    try remove(AccessFile().rules().filter { $0.name == name }, helping: helping)
+  }
+
+  private func remove(_ rules: [AccessRule], helping: Bool = false) throws {
+    for rule in rules {
+      if helping, let command = rule.command {
+        let folder = rule.workspace.path
+        print(
+          "To allow \(rule.agent.rawValue) again, run this in \(hasHiddenText(folder) ? "its folder" : folder):"
+        )
+        print("  " + command)
+      }
+      try FileManager.default.removeItem(at: AccessFile().file(rule.id))
+      print("Removed agent access \(rule.id) (\(rule.agent.rawValue)) to \(rule.name)")
     }
+  }
+
+  /// For a login entry that is deleted. Its access would work again with the next one of this name.
+  func endAccess(to name: String) throws {
+    guard !store.native else { return }
+    let damaged = try end([name])
+    warn(damaged)
+  }
+
+  /// Before several entries are created, so that a grant that cannot be read stops all of them or none.
+  func checkGrants(for names: [String]) throws {
+    guard !store.native else { return }
+    let access = AccessFile()
+    let damaged = try access.readable().damaged
+    for name in names {
+      if let file = damaged.first(where: { access.couldAllow(name, $0) }) {
+        throw Failure(
+          "This grant cannot be read, but could allow access to \(name) later. Update secret, or remove the "
+            + "file: \(file.path)")
+      }
+    }
+  }
+
+  /// Just before a login entry gets a free name, by creating it or by renaming `old`. An older version or
+  /// Keychain Access may have left access to that name.
+  func freeName(_ name: String, renaming old: String? = nil) throws {
+    // A taken name is refused later, and then nothing may end.
+    guard !store.native, try !store.names().contains(name) else { return }
+    try checkGrants(for: [name])
+    let damaged = try end([name] + (old.map { [$0] } ?? []))
+    if old != nil { warn(damaged) }
+  }
+
+  private func end(_ names: [String]) throws -> [URL] {
+    // A sandbox can forbid this file. Then only an approval that is open right now could still count.
+    try? AccessFile().dropOpenApprovals()
+    let (rules, damaged) = try AccessFile().readable()
+    try remove(rules.filter { names.contains($0.name) })
+    return damaged
+  }
+
+  private func warn(_ damaged: [URL]) {
+    guard !damaged.isEmpty else { return }
+    note(
+      "Damaged grants cannot be used, but were not removed: "
+        + damaged.map(\.path).joined(separator: ", "))
+  }
+
+  /// Without the service, unfinished moves are only known by a mark.
+  func forgetFinishedMoves() {
+    guard Unfinished.isMarked, let login = try? store.names(), let all = try? load() else { return }
+    let isolated = all.entries.map(\.name) + all.damaged.compactMap(\.name)
+    if Set(login).isDisjoint(with: isolated) { Unfinished.remove(nil) }
   }
 
   /// For `restore`, which must not create a name that is already isolated.
@@ -503,7 +570,9 @@ final class Places {
   private var changing = false
 
   private func lockChanges(_ args: [String]) throws {
-    let preview = ["import", "restore"].contains(args[0]) && !args.dropFirst(2).contains("--apply")
+    let preview =
+      ["import", "restore"].contains(args[0]) && !args.dropFirst(2).contains("--apply")
+      || args == ["vault", "import"]
     let showsCode = args[0] == "otp" && args.dropFirst().first != "add"
     let showsLogin =
       args[0] == "login" && !["add", "delete", "edit", "rename"].contains(args.dropFirst().first)
@@ -538,12 +607,13 @@ final class Places {
       switch args[4] {
       case "login":
         _ = try store.authorize(args[1], "delete")
-        try removeAccess(args[1])
+        try endAccess(to: args[1])
         try store.delete(args[1])
       case "service": try endingAccess(to: [args[1]]) { try change(.delete(name: args[1])) }
       default: throw Failure(usage)
       }
       Unfinished.remove(args[1])
+      forgetFinishedMoves()
       return (nil, false)
     }
     if case .none = service {
@@ -824,28 +894,21 @@ enum ChangeLock {
 
 /// Remembers moves that may have left two copies, for when the service cannot be asked.
 enum Unfinished {
-  private static func file(_ name: String) -> URL {
-    Audit.directory.appendingPathComponent("moving/" + Vault.id(name))
+  /// With the encrypted vault, no file in the user's folder may tell a name, not even as a hash. So this
+  /// only says that there may be such a move.
+  static var isMarked: Bool { contains(nil) }
+  private static func file(_ name: String?) -> URL {
+    Audit.directory.appendingPathComponent("moving/" + (name.map(Vault.id) ?? "unfinished"))
   }
-  static func contains(_ name: String) -> Bool {
+  static func contains(_ name: String?) -> Bool {
     FileManager.default.fileExists(atPath: file(name).path)
   }
-  static func add(_ name: String) throws {
+  static func add(_ name: String?) throws {
     let file = file(name)
     try FileManager.default.createDirectory(
       at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
     try Data().write(to: file)
   }
-  static func remove(_ name: String) { try? FileManager.default.removeItem(at: file(name)) }
-}
-
-/// The program's name as the service will show it. Unusual characters become "+" and their code.
-func programLabel(_ command: String) -> String {
-  let name = command.split(separator: "/").last.map(String.init) ?? "+"
-  let shown = name.unicodeScalars.map { scalar in
-    let plain = scalar.isASCII && String(scalar).wholeMatch(of: #/[A-Za-z0-9._+-]/#) != nil
-    return plain ? String(scalar) : "+" + String(format: "%02X", scalar.value)
-  }.joined()
-  return String(shown.prefix(64))
+  static func remove(_ name: String?) { try? FileManager.default.removeItem(at: file(name)) }
 }
