@@ -23,7 +23,7 @@ renamed="$name-renamed"
 key=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
 password="made-up-password-$RANDOM"
 failed=0
-state=nothing # then updating, unchanged, updated and decided
+state=nothing # then updating, unchanged, updated, returning and decided
 allowed=
 watcher=
 old_version=
@@ -69,9 +69,13 @@ finish() {
     echo "Wait a minute, then run:"
     echo "  secret service status"
     echo "To update again: '$saved/new' service update"
+  elif [[ $state = returning ]]; then
+    # Older versions finish by themselves once the password was accepted.
+    echo "Going back was interrupted, but may still be finishing. Wait a minute, then run:"
+    echo "  secret service status"
   fi
   if [[ $state = decided || $state = unchanged ]] && [[ ! $entries ]]; then rm -rf "$saved"
-  elif [[ -x $saved/old && $old_version ]] && [[ $state = updating || $(running) != "$old_version" ]]; then
+  elif [[ -x $saved/old && $old_version ]] && [[ $state = updating || $state = returning || $(running) != "$old_version" ]]; then
     echo "To go back to $old_version, first remove any made-up entries above, then run:"
     echo "  '$saved/old' service update"
     before_going_back
@@ -379,7 +383,7 @@ else
   done
 fi
 if [[ $answer = back ]]; then
-  state=updating
+  state=returning
   echo "Type yes and your password."
   if "$saved/old" service update; then
     state=decided
