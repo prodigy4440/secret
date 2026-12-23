@@ -32,12 +32,16 @@ let package = Package(
   platforms: [.macOS(.v13)],
   dependencies: dependencies,
   targets: [
+    // The authors' own code, unchanged. See its README.md.
+    .target(
+      name: "Argon2", exclude: ["LICENSE", "README.md", "SHA256SUMS"], sources: ["src"],
+      cSettings: [.define("ARGON2_NO_THREADS"), .headerSearchPath("src")]),
     // Rules, messages and encryption. No macOS-only frameworks, so other systems can share it.
-    .target(name: "VaultCore", dependencies: crypto),
+    .target(name: "VaultCore", dependencies: ["Argon2"] + crypto),
     // Stands in for a user's keys. Only tests use it.
     .target(
       name: "VaultTesting", dependencies: ["VaultCore"] + crypto, path: "Tests/VaultTesting"),
     .testTarget(
-      name: "VaultCoreTests", dependencies: ["VaultCore", "VaultTesting"] + crypto + macTests),
+      name: "VaultCoreTests", dependencies: ["Argon2", "VaultCore", "VaultTesting"] + crypto + macTests),
   ] + system
 )

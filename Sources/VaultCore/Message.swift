@@ -89,6 +89,10 @@ package enum ServiceRequest: Codable, Equatable {
 package enum Proposal: Codable, Equatable {
   /// A new Touch ID key.
   case signing(key: Data, handle: Data)
+  /// A new passphrase, as UTF-8.
+  case passphrase(Data)
+  /// One way to approve always stays.
+  case removeSigning, removePassphrase
   /// Files that v0.7.0 can use, made from the vault.
   case downgrade
 }
@@ -258,15 +262,22 @@ package struct Challenge: Codable, Equatable {
   let nonce: Data
   /// Seconds on this Mac's continuous clock.
   package let expires: TimeInterval
+  /// Empty if the user has no Touch ID key.
   package let signingHandle: Data
+  /// Whether a passphrase can approve this too.
+  package let takesPassphrase: Bool
+  /// What went wrong with the last try.
+  package private(set) var note: String?
   package let unlockingHandle: Data
   /// One public key for each entry to unlock.
   package let locks: [Data]
 
   package init(
-    id: UUID, text: String, nonce: Data, expires: TimeInterval, signingHandle: Data, unlockingHandle: Data,
-    locks: [Data]
+    id: UUID, text: String, nonce: Data, expires: TimeInterval, signingHandle: Data,
+    takesPassphrase: Bool = false,
+    unlockingHandle: Data, locks: [Data]
   ) {
+    self.takesPassphrase = takesPassphrase
     self.id = id
     self.text = text
     self.nonce = nonce
@@ -275,17 +286,32 @@ package struct Challenge: Codable, Equatable {
     self.unlockingHandle = unlockingHandle
     self.locks = locks
   }
+
+  func asked(again note: String) -> Challenge {
+    var copy = self
+    copy.note = note
+    return copy
+  }
 }
 
+/// Either a signature or a passphrase.
 package struct Proof: Codable, Equatable {
   package let id: UUID
-  let signature: Data
+  var signature: Data?
+  /// As UTF-8.
+  var passphrase: Data?
   /// The key for each entry, in the order of `locks`.
   package let keys: [Data]
 
   package init(id: UUID, signature: Data, keys: [Data]) {
     self.id = id
     self.signature = signature
+    self.keys = keys
+  }
+
+  package init(id: UUID, passphrase: Data, keys: [Data]) {
+    self.id = id
+    self.passphrase = passphrase
     self.keys = keys
   }
 }

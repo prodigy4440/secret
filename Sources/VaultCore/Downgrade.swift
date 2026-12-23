@@ -218,12 +218,19 @@ extension Vault {
     return (try useful.map { try vault.credential(id: $0.id).stored }, (decoys + damaged).sorted())
   }
 
+  func checkTouchID(_ uid: UserID) throws {
+    guard try !keys(uid: uid).signing.isEmpty else {
+      throw Failure("v0.7.0 needs Touch ID. Set it up first with secret service enroll")
+    }
+  }
+
   func prepareDowngrade(uid: UserID) throws {
     guard let vault = try open(uid) else { throw Failure("This version uses the files of v0.7.0") }
     guard !isArriving(vault) else { throw Failure("The update of the service is not finished") }
     guard !plain.isPrepared(uid: uid) else { throw Failure("This is already prepared") }
     try checkNoticed(vault, uid)
     try checkOldFiles(vault, uid)
+    try checkTouchID(uid)
     try plain.prepare(
       sorted(vault).entries, keys: keys(uid: uid), unresolved: vault.unresolved().attempts,
       history: history(uid: uid).suffixOfLines(plain.historyLimit), uid: uid)

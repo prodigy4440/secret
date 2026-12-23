@@ -449,7 +449,7 @@ class ServiceTests: ServiceTestCase {
     {
       let good = try proof(c, self.read("a"))
       let bad = try proof(other, request ?? self.read("a"), uid: uid)
-      return Proof(id: c.id, signature: bad.signature, keys: good.keys)
+      return Proof(id: c.id, signature: bad.signature!, keys: good.keys)
     }
     try refused("text") { try swap($0, changed($0, text: "something harmless")) }
     try refused("number") { try swap($0, changed($0, nonce: Data(count: 32))) }
@@ -460,7 +460,7 @@ class ServiceTests: ServiceTestCase {
     try refused("user") { try swap($0, $0, uid: 502) }
     try refused("id") {
       let good = try proof($0, request)
-      return Proof(id: UUID(), signature: good.signature, keys: good.keys)
+      return Proof(id: UUID(), signature: good.signature!, keys: good.keys)
     }
     try refused("someone else's key") {
       try self.bobKeys.proof(
@@ -469,11 +469,11 @@ class ServiceTests: ServiceTestCase {
     try refused("locks") { try swap($0, changed($0, locks: [])) }
     try refused("empty signature") { Proof(id: $0.id, signature: Data(), keys: []) }
     try refused("missing entry key") {
-      Proof(id: $0.id, signature: try proof($0, request).signature, keys: [])
+      Proof(id: $0.id, signature: try proof($0, request).signature!, keys: [])
     }
     try refused("extra entry key") {
       let good = try proof($0, request)
-      return Proof(id: $0.id, signature: good.signature, keys: good.keys + good.keys)
+      return Proof(id: $0.id, signature: good.signature!, keys: good.keys + good.keys)
     }
     XCTAssertEqual(try approve(request), .values(["value-one"]))
   }
@@ -527,7 +527,7 @@ class ServiceTests: ServiceTestCase {
       try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
     }
     let good = try proof(asked, read("a"))
-    assertFailed(try send(.proof(Proof(id: asked.id, signature: good.signature, keys: [wrong]))))
+    assertFailed(try send(.proof(Proof(id: asked.id, signature: good.signature!, keys: [wrong]))))
   }
 
   func testRepeatedRefusalsPauseOnlyThatUser() throws {

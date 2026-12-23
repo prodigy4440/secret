@@ -439,13 +439,48 @@ package struct Vault: Sendable {
     guard let vault = try open(uid) else {
       return try plain.replaceSigning(key, handle: handle, uid: uid)
     }
-    // Damaged settings lose nothing else, so they are made again.
-    var settings = Settings(signing: key, signingHandle: handle)
+    try change(vault) { ($0.signing, $0.signingHandle) = (key, handle) }
+  }
+
+  /// Damaged settings lose nothing else, so they are made again.
+  private func change(_ vault: SealedVault, _ change: (inout Settings) throws -> Void) throws {
+    var settings = Settings(signing: nil, signingHandle: nil)
     settings.moved = StoredEntry.Details.now()
     if let old = try vault.settingsOrNil() { settings = old }
-    (settings.signing, settings.signingHandle) = (key, handle)
+    try change(&settings)
     try vault.save(settings)
   }
+
+  func passphrase(uid: UserID) throws -> SavedPassphrase? { try open(uid)?.settings().passphrase }
+
+  func replacePassphrase(_ new: SavedPassphrase, uid: UserID) throws {
+    guard let vault = try open(uid) else { throw Failure("Only an encrypted vault can use a passphrase") }
+    try change(vault) { $0.passphrase = new }
+    // The old count belongs to the old passphrase.
+    try vault.save(wrongTries: 0)
+  }
+
+  /// Nothing could be approved any more without one of them.
+  func checkCanRemove(_ way: Proposal, uid: UserID) throws {
+    let settings = try open(uid)?.settings()
+    guard let settings, settings.passphrase != nil else { throw Failure("There is no passphrase") }
+    guard settings.signing != nil else {
+      throw Failure(
+        way == .removeSigning
+          ? "Touch ID is not set up" : "The passphrase is the only way to approve. Set up Touch ID first")
+    }
+  }
+
+  func remove(_ way: Proposal, uid: UserID) throws {
+    try checkCanRemove(way, uid: uid)
+    guard let vault = try open(uid) else { return }
+    try change(vault) {
+      if way == .removeSigning { ($0.signing, $0.signingHandle) = (nil, nil) } else { $0.passphrase = nil }
+    }
+  }
+
+  func wrongTries(uid: UserID) throws -> Int { try open(uid)?.wrongTries() ?? 0 }
+  func save(wrongTries: Int, uid: UserID) throws { try open(uid)?.save(wrongTries: wrongTries) }
 
   /// How many keys and entries can be read, for all users. An update compares it.
   func readable() throws -> Int {
@@ -474,7 +509,8 @@ package struct Vault: Sendable {
     let settings = try vault.settings()
     guard let lock = try vault.locks().first else { throw Damaged() }
     return UserKeys(
-      signing: settings.signing, signingHandle: settings.signingHandle, unlocking: lock.unlocking,
+      signing: settings.signing ?? Data(), signingHandle: settings.signingHandle ?? Data(),
+      unlocking: lock.unlocking,
       unlockingHandle: lock.handle)
   }
 

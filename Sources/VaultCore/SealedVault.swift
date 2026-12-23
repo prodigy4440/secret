@@ -74,6 +74,7 @@ package final class SealedVault {
   private var notes: URL { folder.appendingPathComponent("notes") }
   private var keyFiles: [URL] { ["key", "key.copy"].map { folder.appendingPathComponent($0) } }
   private var settingsFile: URL { folder.appendingPathComponent("settings") }
+  private var triesFile: URL { folder.appendingPathComponent("tries") }
 
   // MARK: Key
 
@@ -256,6 +257,27 @@ package final class SealedVault {
     return settings
   }
 
+  /// How often a wrong passphrase was tried since the last right one.
+  func wrongTries() throws -> Int {
+    guard files.exists(triesFile) else { return 0 }
+    do {
+      let data = try Record.open(read(triesFile), .tries, id: Self.settingsID, key: opened())
+      let tries = try Record.decode(Tries.self, from: data, fields: Tries.fields)
+      guard tries.wrong >= 0 else { throw Damaged() }
+      return tries.wrong
+    } catch is Damaged {
+      // Losing the count must not give more tries.
+      return 1000
+    }
+  }
+
+  func save(wrongTries: Int) throws {
+    try write(
+      Record.seal(
+        Record.encode(Tries(wrong: wrongTries)), .tries, id: Self.settingsID, key: opened()),
+      to: triesFile, replacing: true)
+  }
+
   package func save(_ settings: Settings) throws {
     try settings.limits.check()
     try write(
@@ -294,7 +316,7 @@ package final class SealedVault {
           if kind == .unresolved { _ = try attempt(id, data, key) }
           others[id] = (state, kind)
           continue
-        case .key, .settings, .note, .history, .last: throw Damaged()
+        case .key, .settings, .tries, .note, .history, .last: throw Damaged()
         }
         let found = try load(id, data: data, key: key)
         let item = Item(id: id, details: found.details, limits: found.limits, note: found.note)

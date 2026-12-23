@@ -25,7 +25,8 @@ package enum Approval {
 
   package static func isSigned(_ proof: Proof, statement: Data, by key: Data) -> Bool {
     guard let key = try? P256.Signing.PublicKey(x963Representation: key),
-      let signature = try? P256.Signing.ECDSASignature(rawRepresentation: proof.signature)
+      proof.passphrase == nil, let signature = proof.signature,
+      let signature = try? P256.Signing.ECDSASignature(rawRepresentation: signature)
     else { return false }
     return key.isValidSignature(signature, for: statement)
   }

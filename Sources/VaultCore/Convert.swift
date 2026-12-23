@@ -12,7 +12,9 @@ extension PlainVault {
     vault.isPreparing = true
     try vault.create(
       unlocking: keys.unlocking, handle: keys.unlockingHandle,
-      settings: Settings(signing: keys.signing, signingHandle: keys.signingHandle))
+      settings: Settings(
+        signing: keys.signing.isEmpty ? nil : keys.signing,
+        signingHandle: keys.signing.isEmpty ? nil : keys.signingHandle))
 
     var entries: [String: (id: String, entry: Entry)] = [:]
     var damaged: [String] = []
