@@ -485,7 +485,8 @@ else
   : > "$saved/passphrase"
   if "$program" service enroll --passphrase; then ok "passphrase set"; else bad "passphrase set"; fi
   if has_passphrase; then
-    echo "Now a use. On the Touch ID prompt, choose Use Passphrase…, and type it in the window."
+    echo "Now a use. Do NOT touch the sensor. The prompt must have a button Use Passphrase…"
+    echo "Choose it, and type the passphrase in the window. If there is no such button, choose Cancel."
     opened asked "opened after an approval"
     confirm "Did you approve with the passphrase, in a window that named $name?" "approved with the passphrase"
     another_program

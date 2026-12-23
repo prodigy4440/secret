@@ -71,13 +71,15 @@ package enum EnclaveKeys {
   private static func asksForPassphrase(_ challenge: Challenge, _ context: LAContext) throws -> Bool {
     // After a wrong passphrase, the user is still typing.
     guard !challenge.signingHandle.isEmpty, challenge.note == nil, Platform.hasTouchID else { return true }
-    guard let fingerprint else { throw Failure("This Mac has no Secure Enclave") }
     context.localizedFallbackTitle = "Use Passphrase…"
     let done = DispatchSemaphore(value: 0)
     final class Result: @unchecked Sendable { var error: Error? }
     let result = Result()
-    // The signature below then needs no second fingerprint.
-    context.evaluateAccessControl(fingerprint, operation: .useKeySign, localizedReason: challenge.text) {
+    // Not evaluateAccessControl, because macOS then leaves out the button. This alone approves nothing:
+    // the key still signs only after a fingerprint, for which it accepts this one.
+    context.evaluatePolicy(
+      .deviceOwnerAuthenticationWithBiometrics, localizedReason: challenge.text
+    ) {
       result.error = $1
       done.signal()
     }
