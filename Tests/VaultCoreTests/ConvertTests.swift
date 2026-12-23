@@ -187,6 +187,24 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try value("a"), "one")
   }
 
+  func testADamagedGrantOrHistoryDoesNotStopTheRest() throws {
+    try put("a", "one")
+    let old = try Vault(root: root)
+    let rule = try Samples().grant(name: "a")
+    let bad = try Samples().grant(name: "a")
+    for rule in [rule, bad] { try old.save(rule, uid: alice.uid) }
+    try Data("{".utf8).save(to: file("grants/\(bad.id.uuidString).json"))
+    try old.record("show", ["a"], "success", uid: alice.uid)
+    Disk.setMode(file("history.log"), 0o644)
+    let vault = try start()
+    XCTAssertEqual(try value("a"), "one")
+    XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [rule])
+    XCTAssertEqual(try vault.grants(uid: alice.uid).damaged, [])
+    XCTAssertEqual(
+      Set(try Disk.list(file("vault/damaged"))), ["grant-" + bad.id.uuidString, "history.log"])
+    XCTAssertEqual(try damaged(), [])
+  }
+
   func testADamagedRecordIsNamedAndItsApprovalCoversOneFile() throws {
     try put("a", "one")
     try put("b", "two")

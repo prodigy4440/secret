@@ -412,7 +412,11 @@ def cleaning_up_grants():
     shutil.rmtree(real / "gone")
     assert "Revoked 1 grant" in run("access", "revoke", "--workspace", str(work / "link" / "gone"))
     if not INSTALLED:
-        damaged = vault / "users" / str(os.getuid()) / "grants" / "00000000-0000-0000-0000-000000000000.json"
+        user = vault / "users" / str(os.getuid())
+        if os.environ.get("FIXTURE_PLAIN"):
+            damaged = user / "grants" / "00000000-0000-0000-0000-000000000000.json"
+        else:
+            damaged = user / "vault" / "records" / ("0" * 32)
         damaged.write_text("{")
         damaged.chmod(0o600)
         out = run("access", "revoke", "--agent", "codex")

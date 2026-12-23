@@ -95,8 +95,14 @@ grep -q 'rotate fixture/missing failed$' history
 grep -q 'rotate fixture/locked success$' history
 if grep -Eq 'fixture-value|private-argument|replacement|example.invalid|--env|demo' history; then exit 1; fi
 python3 "$backup_test"
+# Releases keep the files of v0.7.0 until v0.8.0 is complete, so both kinds are tested.
+mkdir plain
+(cd plain && export FIXTURE_PLAIN=1 && python3 "$isolated_test" && python3 "$agents_test") > plain/output 2>&1 &
+plain=$!
 python3 "$isolated_test"
 python3 "$agents_test"
+wait "$plain" || { cat plain/output; exit 1; }
+tail -1 plain/output
 python3 "$completion_test"
 python3 "$mcp_test"
 python3 "$action_test"

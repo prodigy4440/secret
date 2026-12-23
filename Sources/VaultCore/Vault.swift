@@ -103,6 +103,8 @@ package struct Vault: Sendable {
   /// The user's vault, if it is encrypted and open.
   func open(_ uid: UserID) throws -> SealedVault? {
     guard let vault = try sealed(uid) else { return nil }
+    // The vault checks its own folders.
+    try plain.files.checkFolder(plain.user(uid))
     guard vault.isUnlocked else { throw Locked() }
     return vault
   }
@@ -303,7 +305,8 @@ package struct Vault: Sendable {
       // files that are left, and its update must not accept those.
       // v0.7.0 will find exactly this.
       if plain.isPrepared(uid: uid) { return count + (try plain.readable(uid: uid)) }
-      let own = try vault.readable()
+      // One user's broken folder must not hide what the others have.
+      let own = (try? vault.readable()) ?? 0
       return count + own + (isArriving(vault) || own == 0 ? 0 : 1)
     }
   }

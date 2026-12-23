@@ -170,6 +170,21 @@ A part has less than 1,048,576 bytes, unless a single entry is larger. The newes
 This cannot show that somebody with access to the service's files replaced the whole history with an older
 copy, or removed all of it.
 
+## Around the vault
+
+`users/UID/` belongs to one user of the Mac. Beside `vault/` it can hold:
+
+| Name | Meaning |
+|---|---|
+| `vault.new` | Made from the files of v0.7.0. Those stay the real ones until the user's own chip has opened it and the update is finished. Then it is renamed to `vault` |
+| `vault.old` | Replaced after v0.7.0 had taken over again. Kept only to say which credentials it alone has. Older ones get a number, as in `vault.old.2` |
+| `downgrade.json` | The files beside it were made for v0.7.0. `digest` tells whether it has used them. Until then, nothing in `vault` can be changed |
+| `entries/.tmp-downgrade` | v0.7.0 deletes it when it starts, so its absence shows that it did |
+
+`vault/damaged/` has the damaged files of v0.7.0, unchanged: `entry-ID`, `grant-ID` and `history.log`. A
+record that cannot be read, when all agent access is removed, also moves there as `entry-ID`, because it
+could be a credential.
+
 ## Rules for readers
 
 - **A field, type or value that is not known, or a higher `minimum`, means that a newer version is

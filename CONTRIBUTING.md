@@ -58,7 +58,10 @@ Some files to start with:
 | `VaultCore/Access.swift`, `Action.swift` | What an agent may do |
 | `VaultCore/Message.swift`, `VaultMac/Link.swift` | Messages between the command and the service |
 | `VaultMac/Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
-| `VaultCore/Service.swift`, `ServiceAgents.swift`, `Vault.swift` | The service: approvals, agent access and storage |
+| `VaultCore/Service.swift`, `ServiceAgents.swift` | The service: approvals and agent access |
+| `VaultCore/Vault.swift` | What the service stores, in either of the two forms below |
+| `VaultCore/PlainVault.swift` | The files of v0.7.0, which releases still use |
+| `VaultCore/Convert.swift`, `Downgrade.swift` | From those files to the encrypted vault, and back. Only in test builds for now |
 | `VaultCore/SealedVault.swift`, `Record.swift`, `Contents.swift`, `SealedHistory.swift` | The encrypted vault of v0.8.0 |
 | `VaultCore/Files.swift`, `VaultMac/DiskFiles.swift` | How the service reads and writes its files |
 | `VaultMac/Install.swift`, `secret/ServiceCommand.swift` | Install, update and remove the service |

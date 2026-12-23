@@ -290,6 +290,9 @@ package struct PlainVault {
 
   // MARK: Files
 
+  func grantFile(_ id: String, uid: UserID) -> URL {
+    grantFolder(uid).appendingPathComponent(id + ".json")
+  }
   private func grantFolder(_ uid: UserID) -> URL { user(uid).appendingPathComponent("grants") }
   private func unresolvedFolder(_ uid: UserID) -> URL {
     user(uid).appendingPathComponent("unresolved")

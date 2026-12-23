@@ -349,7 +349,7 @@ class ServiceTests: ServiceTestCase {
     try add("a")
     let entries = entryFile("a").deletingLastPathComponent()
     let user = entries.deletingLastPathComponent()
-    for folder in [entries, user] {
+    for folder in [entries, user] + (sealing ? [user.deletingLastPathComponent()] : []) {
       Disk.setMode(folder, 0o755)
       assertFailed(try send(.request(read("a"))), "Unsafe")
       Disk.setMode(folder, 0o700)

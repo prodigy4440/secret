@@ -33,7 +33,18 @@ extension PlainVault {
     for attempt in attempts {
       try vault.remember(attempt, created: (modified(attempt, uid: uid) ?? 0) * 1000)
     }
-    let lines = try historyLines(uid: uid)
+    for id in grants.damaged {
+      try vault.keepDamaged("grant-" + id, files.salvage(grantFile(id, uid: uid), limit: Wire.limit))
+    }
+    let lines: [String]
+    do { lines = try historyLines(uid: uid) } catch is Damaged {
+      lines = []
+      for name in ["history.log", "history.log.old"] {
+        let file = user(uid).appendingPathComponent(name)
+        guard files.exists(file) else { continue }
+        try vault.keepDamaged(name, files.salvage(file, limit: historyLimit))
+      }
+    }
     try vault.record(lines)
     try files.sync(folder)
 

@@ -455,6 +455,11 @@ package enum Installer {
     }
   }
 
+  private static func isConverting() -> Bool {
+    let users = (try? FileManager.default.contentsOfDirectory(atPath: data + "/users")) ?? []
+    return users.contains { exists(data + "/users/" + $0 + "/" + Vault.arrivingName) }
+  }
+
   private static func removeArriving() throws {
     let users = data + "/users"
     guard exists(users) else { return }
@@ -618,9 +623,11 @@ package enum Installer {
   }
 
   private static func retry(_ message: String, _ work: () throws -> Bool) throws {
-    let deadline = Date().addingTimeInterval(20)
+    let start = Date()
     while try !work() {
-      guard Date() < deadline else { throw Failure(message) }
+      // A slow Mac needs time to convert thousands of credentials before the service can answer.
+      let limit: TimeInterval = isConverting() ? 300 : 20
+      guard Date().timeIntervalSince(start) < limit else { throw Failure(message) }
       Thread.sleep(forTimeInterval: 0.3)
     }
   }

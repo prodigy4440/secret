@@ -118,10 +118,10 @@ extension Places {
           print("exists  \(entry.name)")
         }
         kept.append(entry.name)
-      } else if (try? isDamaged(entry.name)) == true {
+      } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
           "damaged \(entry.name). To restore it, first run "
-            + "secret delete damaged:\(Vault.id(entry.name)) --yes")
+            + "secret delete damaged:\(id) --yes")
         kept.append(entry.name)
       } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
