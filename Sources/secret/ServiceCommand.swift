@@ -102,7 +102,7 @@ enum ServiceCommand {
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      if !hasChip { try createVault() } else if !hasTouchID { try addPassphrase() }
+      if !hasChip { try createVault(during: admin) } else if !hasTouchID { try addPassphrase(during: admin) }
       print(Platform.sealing ? "Approve this to finish." : "Approve Touch ID to finish.")
       try approve()
     } catch {
@@ -286,7 +286,7 @@ enum ServiceCommand {
     return ways[number - 1].way
   }
 
-  private static func addPassphrase(besides touchID: Bool = false) throws {
+  private static func addPassphrase(besides touchID: Bool = false, during install: Command? = nil) throws {
     if touchID {
       print(
         """
@@ -297,11 +297,12 @@ enum ServiceCommand {
     print("Type the new passphrase in the window that opens, never in a terminal.")
     if !Platform.hasChip { print("If you forget it, only a backup helps.") }
     try confirm(
-      .passphrase(PassphraseWindow.new(hasChip: Platform.hasChip)), "The passphrase was not changed")
+      .passphrase(PassphraseWindow.new(hasChip: Platform.hasChip)), "The passphrase was not changed",
+      during: install)
   }
 
   /// Without a chip, the passphrase does not only approve. It also locks the vault.
-  private static func createVault() throws {
+  private static func createVault(during install: Command? = nil) throws {
     print(
       """
 
@@ -313,16 +314,22 @@ enum ServiceCommand {
       Type the passphrase in the window that opens, never in a terminal.
       """)
     let passphrase = try PassphraseWindow.new(hasChip: false)
-    try confirm(.create(passphrase), "The vault was not created")
+    try confirm(.create(passphrase), "The vault was not created", during: install)
     try expectDone(ServiceClient.installed().send(.unlock(passphrase)))
   }
 
   /// Only the service can open the vault, and only an administrator can confirm the change. So the
   /// user proposes it, and the administrator's half repeats the code that the service gave.
-  private static func confirm(_ change: Proposal, _ message: String) throws {
+  /// While installing, the half that is already running does that.
+  private static func confirm(_ change: Proposal, _ message: String, during install: Command? = nil) throws {
     let reply = try ServiceClient.installed().send(.request(.propose(change)))
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    if let install {
+      try? install.input.write(contentsOf: Data("confirm \(code)\n".utf8))
+      guard install.line() == "confirmed" else { throw Failure(message) }
+      return
+    }
     let admin = try administrator("confirm")
     try? admin.input.write(contentsOf: Data((code + "\n").utf8))
     guard admin.wait() == 0 else { throw Failure(message) }
