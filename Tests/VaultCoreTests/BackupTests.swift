@@ -308,7 +308,7 @@ final class BackupTests: XCTestCase {
     }
   }
 
-  func testReleasesDoNotReadVersion4Yet() throws {
+  func testAReaderOfVersion3RefusesVersion4() throws {
     let file = try seal4([isolated("app/a")])
     XCTAssertEqual(
       message { _ = try Backup.open(file, passphrase: Self.passphrase, newest: 3) },
