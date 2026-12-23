@@ -993,7 +993,7 @@ def modes_and_notices():
     run("edit", "app/a", "--mode", "open", steps=[("Type open", "open\n")])
     assert "open credentials" not in run("list")
     # Nobody has to approve now, and the user is told afterwards.
-    denied = {"FIXTURE_DENY": "1"}
+    denied = {"FIXTURE_SERVICE_DENY": "1"}
     assert "2 uses of open credentials. See secret notices" in (
         run("get", "app/a", **denied) and run("run", "--env", "V=app/a", "--", "/bin/sh", "-c", ":", **denied))
     out = run("notices")

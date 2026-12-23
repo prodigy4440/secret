@@ -384,6 +384,20 @@ refuse "the one that it deleted" isolated exists moving/later
 check "the older entry is unchanged" test "$(value)" = "$kept"
 if service "$link" '' enroll; then ok "a new Touch ID key for the vault"; else bad "a new Touch ID key for the vault"; fi
 check "it opens the older entry" test "$(value)" = "$kept"
+echo "Checking modes and notices"
+check "a new credential" isolated generate moving/open
+if (echo open | isolated edit moving/open --mode open) > "$work/output" 2>&1; then ok "opened to every program"; else bad "opened to every program"; fi
+touch "$plan-cancel"
+check "used without an approval" isolated run --env V=moving/open -- /bin/sh -c 'test ${#V} = 32'
+refuse "others still ask" isolated run --env V=moving/kept -- /bin/sh -c true
+refuse "clearing notices asks" isolated notices --clear
+rm "$plan-cancel"
+if isolated notices > "$work/output" 2>&1 && says "moving/open: 1 use without approval"; then ok "the user is told"; else bad "the user is told"; fi
+check "notices can be cleared" isolated notices --clear
+if isolated history > "$work/output" 2>&1 && says "run/sh open moving/open success"; then ok "the history says so"; else bad "the history says so"; fi
+if isolated info moving/open > "$work/output" 2>&1 && says "Mode open"; then ok "info shows the mode"; else bad "info shows the mode"; fi
+check "delete" isolated delete moving/open --yes
+
 check "the old files can be deleted" "$link" vault forget-old
 refuse "they are gone" sudo test -e "$mine/entries"
 check "the older entry is unchanged" test "$(value)" = "$kept"
