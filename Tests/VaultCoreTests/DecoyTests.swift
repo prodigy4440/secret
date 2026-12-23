@@ -10,6 +10,8 @@ final class DecoyTests: ServiceTestCase {
   private let sentence = "This is a decoy. A program is looking for credentials. "
   private let open = Limits(mode: .open)
   private let session = Limits(mode: .session, minutes: 15)
+  private let make = Program(path: "/opt/bin/make", identity: "identifier \"make\" and anchor apple")
+  private let tool = Program(path: "/opt/bin/tool", identity: "cdhash H\"11\"")
   private let computer = PretendComputer()
   private let files = FailingFiles(Disk.system)
 
@@ -176,7 +178,7 @@ final class DecoyTests: ServiceTestCase {
         return [
           entry.description, entry.rule, "\(entry.kind)", "\(entry.mode!)", "\(entry.minutes ?? 0)",
           entry.expires ?? "", entry.use ?? "", entry.username ?? "", "\(entry.used == nil)",
-          "\(entry.since == nil)",
+          "\(entry.since == nil)", "\(entry.programs ?? [])",
         ]
       }
       XCTAssertEqual(parts[0], parts[1], line: line)
@@ -219,6 +221,28 @@ final class DecoyTests: ServiceTestCase {
       try twin { .limit(name: $0, to: Limits(mode: .session, minutes: 1)) }
       try looksAlike()
     }
+    // The first program is a limit, and others need an approval. Whoever may not use it is told the same.
+    for program in [make, tool, make] {
+      try twin { .allowProgram(name: $0, program: program) }
+      for identity in [make.identity, tool.identity, "other", nil] {
+        try twin { .read(names: [$0], purpose: .run(program: "make", identity: identity)) }
+        try twin({ .read(names: [$0], purpose: .run(program: "make", identity: identity)) }, approving: false)
+      }
+      for purpose in [ServiceRequest.Purpose.show, .copy, .output, .move] {
+        try twin { .read(names: [$0], purpose: purpose) }
+      }
+      try twin { .limit(name: $0, to: self.open) }
+      try twin { .limit(name: $0, to: .strictest) }
+      try twin { .rotate(name: $0, value: "three") }
+      try twin { .broker(name: $0) }
+      try twin { .compare(name: $0, value: "three") }
+      try twin { .moveIn(names: [$0], limits: [self.open]) }
+      try looksAlike()
+    }
+    try twin { .allowProgram(name: $0, program: Program(path: "x", identity: "")) }
+    try twin { .allowProgram(name: $0, program: nil) }
+    try twin { .allowProgram(name: $0, program: nil) }
+    try looksAlike()
     // A real one can be made broker-only, so a decoy can too.
     try twin { .protect(name: $0, rule: "https://a.example/me") }
     try twin { .read(names: [$0], purpose: .show) }
@@ -247,7 +271,12 @@ final class DecoyTests: ServiceTestCase {
       { .rotate(name: $0, value: "") },
       { .setUsername(name: $0, username: "me") }, { .protect(name: $0, rule: "x") }, { .broker(name: $0) },
       { .finishMove(name: $0) }, { .reopen(name: $0) }, { .exportValue(name: $0, key: Data()) },
-      { .verify(name: $0, value: "x", key: Data()) },
+      { .verify(name: $0, value: "x", key: Data()) }, { .moveIn(names: [$0], limits: [.strictest]) },
+      // These come last, because the first one stays.
+      { .allowProgram(name: $0, program: self.make) }, { .allowProgram(name: $0, program: nil) },
+      { .allowProgram(name: $0, program: Program(path: "x", identity: "")) },
+      { .read(names: [$0], purpose: .run(program: "make", identity: self.make.identity)) },
+      { .read(names: [$0], purpose: .run(program: "make")) }, { .read(names: [$0], purpose: .show) },
     ]
     for (index, request) in requests.enumerated() {
       // Before and after there is anything about alerts, with every number of changes that still work.
@@ -400,6 +429,9 @@ final class DecoyTests: ServiceTestCase {
       (.describe(name: "app/a", text: "x"), "describe"), (.rotate(name: "app/a", value: "x"), "rotate"),
       (.setUsername(name: "app/a", username: "x"), "username"),
       (.protect(name: "app/a", rule: "touch"), "protect"),
+      (.moveIn(names: ["app/a", "app/new"], limits: [open, open]), "move-in"),
+      (.allowProgram(name: "app/a", program: nil), "program"),
+      (.allowProgram(name: "app/a", program: make), "program"),
       (.limit(name: "app/a", to: .strictest), "mode"), (.expire(name: "app/a", date: ""), "expires"),
       (.allow(rule), "allow"), (.finishMove(name: "app/a"), "moved"), (.reopen(name: "app/a"), "verify"),
       (.verify(name: "app/a", value: "x", key: Data()), "verify"),
@@ -459,12 +491,96 @@ final class DecoyTests: ServiceTestCase {
     let peer = other()
     XCTAssertEqual(try allow(.export(login: 0, production: false, path: "/tmp/x"), from: peer).reply, .done)
     guard case .lock(let lock, _) = try send(.request(.reopen(name: "app/a")), from: peer),
-      case .values = try send(.request(.exportValue(name: "app/a", key: keys.open(lock))), from: peer)
+      case .decoy = try send(.request(.exportValue(name: "app/a", key: keys.open(lock))), from: peer)
     else { return XCTFail("Not exported") }
     XCTAssertEqual(try alerts(), [])
     try allow(.read(names: ["app/a"], purpose: .move), from: peer)
     XCTAssertEqual(try send(.request(.finishMove(name: "app/a")), from: peer), .done)
     XCTAssertEqual(try alerts().map(\.count), [1], "Also after it is gone")
+  }
+
+  /// Everything that a restore needs, but only after the approval.
+  func testABackupKeepsDecoys() throws {
+    try add("app/real", "value-real")
+    XCTAssertEqual(try restore("app/a", "value-a"), .done)
+    XCTAssertEqual(try restore("app/b", "value-b", rule: "https://a.example/me"), .done)
+    let peer = other()
+    func value(_ name: String) throws -> ServiceMessage {
+      let reply = try send(.request(.reopen(name: name)), from: peer)
+      guard case .lock(let lock, _) = reply else { return reply }
+      return try send(.request(.exportValue(name: name, key: keys.open(lock))), from: peer)
+    }
+    let refused = try ["app/real", "app/a"].map { try value($0) }
+    assertDenied(refused[0], "approval")
+    XCTAssertEqual(refused[0], refused[1])
+    XCTAssertEqual(try allow(.export(login: 0, production: false, path: "/tmp/x"), from: peer).reply, .done)
+    XCTAssertEqual(try value("app/real"), .values(["value-real"]))
+    XCTAssertEqual(try value("app/a"), .decoy("value-a"))
+    XCTAssertEqual(try value("app/b"), .decoy("value-b"))
+  }
+  private func restore(
+    _ name: String, _ value: String, rule: String = "touch", limits: Limits? = nil, expires: String? = nil,
+    username: String? = nil, from peer: Peer? = nil, isDecoy: Bool? = true
+  ) throws -> ServiceMessage {
+    try send(
+      .request(
+        .add(
+          name: name, value: value, description: "note", rule: rule, username: username, limits: limits,
+          expires: expires, isDecoy: isDecoy)), from: peer ?? other())
+  }
+
+  func testARestoredDecoyIsStillOne() throws {
+    let limits = Limits(mode: .open, programs: [make])
+    try allow(.setDefault(open))
+    for (name, isDecoy) in [("app/one", nil), ("app/two", true)] as [(String, Bool?)] {
+      let peer = other()
+      XCTAssertEqual(
+        try restore(
+          name, "made up", limits: limits, expires: "2030-01-01", username: "me", from: peer, isDecoy: isDecoy
+        ),
+        .done)
+      // The client checks what it saved. This is no search.
+      guard case .lock(let lock, _) = try send(.request(.reopen(name: name)), from: peer) else {
+        return XCTFail("Not checked")
+      }
+      XCTAssertEqual(
+        try send(.request(.verify(name: name, value: "made up", key: keys.open(lock))), from: peer), .done)
+    }
+    XCTAssertEqual(try alerts(), [])
+    let both = try ["app/one", "app/two"].map(listed)
+    for entry in both {
+      XCTAssertEqual(Limits(mode: try XCTUnwrap(entry.mode), programs: entry.programs), limits)
+      XCTAssertEqual([entry.expires, entry.username, entry.description], ["2030-01-01", "me", "note"])
+    }
+    XCTAssertEqual(try allow(.decoys).reply, .names(["app/two"]))
+    XCTAssertEqual(
+      try allow(.read(names: ["app/two"], purpose: .run(program: "make", identity: make.identity))).reply,
+      .values(["made up"]))
+    XCTAssertEqual(try alerts().map(\.name), ["app/two"])
+    // Nothing makes a code a decoy, and nothing gets lost where there are no decoys.
+    assertFailed(
+      try restore(
+        "app/code",
+        "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
+        rule: "otp"), "cannot be a decoy")
+    let plain = try Vault(root: root.appendingPathComponent("plain"))
+    try plain.enroll(keys.record, uid: alice.uid)
+    service = Service(vault: plain, uptime: { self.now }, computer: computer)
+    assertFailed(try restore("app/three", "x"), "encrypted vault")
+  }
+
+  func testAMoveIntoTheVaultReportsACopyThatIsADecoy() throws {
+    try decoy("app/a")
+    let move = ServiceRequest.moveIn(names: ["app/a", "app/new"], limits: [.strictest, .strictest])
+    let peer = other()
+    let challenge = try challenge(move, from: peer)
+    XCTAssertTrue(challenge.text.hasPrefix("1 of these 2 is a decoy, the other is real. "), challenge.text)
+    XCTAssertEqual(try send(.proof(proof(challenge, move)), from: peer), .done)
+    guard case .lock(let lock, _) = try send(.request(.reopen(name: "app/a")), from: peer) else {
+      return XCTFail("Not compared")
+    }
+    _ = try send(.request(.verify(name: "app/a", value: "x", key: keys.open(lock))), from: peer)
+    XCTAssertEqual(try alerts().map(\.count), [1], "One command is one request")
   }
 
   func testAlertsStayUntilTheUserClearsThem() throws {
@@ -572,7 +688,7 @@ final class DecoyTests: ServiceTestCase {
     try clear()
     XCTAssertEqual(
       try prompt(.export(login: 0, production: false, path: "/tmp/x")),
-      "Export all 4 credentials (4 isolated) to /tmp/x. 2 of them are decoys, which a restore makes ordinary")
+      "Export all 4 credentials (4 isolated) to /tmp/x. 2 of them are decoys")
   }
 
   /// Otherwise a program could hide a real one behind a decoy with such a name.

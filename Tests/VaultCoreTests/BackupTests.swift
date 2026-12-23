@@ -356,18 +356,21 @@ final class BackupTests: XCTestCase {
     for change: [String: Any?] in [
       [:], ["mode": "session", "minutes": 15], ["mode": "open"], ["expires": "2027-03-01"], login,
       ["username": "me"], ["programs": [program]], ["programs": Array(repeating: program, count: 20)],
+      ["kind": "decoy"], ["kind": "decoy", "mode": "open", "username": "me", "programs": [program]],
+      ["kind": "decoy", "rule": "https://a.example/me", "value": "token"],
     ] {
       XCTAssertEqual(try opened(change), "accepted", "\(change)")
     }
     // Known to a later version, or to none yet. Never left out without a word.
     for change: [String: Any?] in [
-      ["programs": [program.merging(["hash": "b"]) { $1 }]], ["kind": "decoy"], ["kind": "ssh-key"],
+      ["programs": [program.merging(["hash": "b"]) { $1 }]], ["kind": "ssh-key"],
       ["mode": "never"], ["sites": ["a.example"]],
     ] {
       XCTAssertEqual(try opened(change), "app/a needs a newer version of secret", "\(change)")
     }
     for change: [String: Any?] in [
       ["mode": none], ["mode": 1], ["mode": NSNull()], ["kind": none], ["kind": "code"], ["kind": 1],
+      ["kind": "decoy", "rule": "otp"], login.merging(["kind": "decoy"]) { $1 },
       ["minutes": 15], ["mode": "session"], ["mode": "session", "minutes": 4],
       ["mode": "session", "minutes": 481], ["mode": "session", "minutes": "15"],
       ["mode": "session", "minutes": true], ["expires": "2027-02-29"], ["expires": ""], ["expires": 1],
@@ -423,6 +426,32 @@ final class BackupTests: XCTestCase {
     // Text that only looks like a field is fine.
     let text = good.replacingOccurrences(of: #""description":"""#, with: #""description":"\",\"kind\":\"x""#)
     XCTAssertEqual(try opened(#"{"entries":[\#(text)]}"#), "accepted")
+  }
+
+  func testDecoysStayDecoys() throws {
+    var decoy = isolated("app/a", Limits(mode: .open))
+    decoy.isDecoy = true
+    var broker = isolated("app/b", rule: "https://a.example/me")
+    broker.isDecoy = true
+    let all = [decoy, broker, isolated("app/c")]
+    let file = try seal4(all)
+    let opened = try Backup.open(file, passphrase: Self.passphrase)
+    XCTAssertEqual(opened, all)
+    XCTAssertEqual(opened.map(\.isDecoy), [true, true, false])
+    XCTAssertTrue(decoy.inVault(normal: .strictest).isDecoy)
+    XCTAssertEqual(decoy.protection(), " (isolated, decoy, open, without any approval)")
+    XCTAssertEqual(broker.protection(), " (isolated, decoy, broker only, ask)")
+    // An older version cannot restore it as a real one, and no older format can hold it.
+    XCTAssertEqual(
+      message { _ = try Backup.open(file, passphrase: Self.passphrase, newest: 3) },
+      "Not a supported secret backup")
+    decoy.limits = nil
+    XCTAssertEqual(
+      message { _ = try Backup.seal([decoy], passphrase: Self.passphrase) },
+      "app/a needs a newer version of secret")
+    decoy.limits = .strictest
+    decoy.isolated = false
+    XCTAssertNotEqual(message { try decoy.check() }, "accepted")
   }
 
   func testAnInvisibleFirstCharacterSurvivesInVersion4() throws {

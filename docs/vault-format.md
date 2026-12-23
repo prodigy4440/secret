@@ -323,16 +323,17 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
 | `name`, `value`, `description`, `rule` | 1 | As in the vault. All are always there |
 | `place` | 2 | `service` or `login`, for the login Keychain. Required |
 | `username` | 3 | Only for a password with the place `service` |
-| `kind` | 4 | As in the vault. Required, and must agree with `rule` |
+| `kind` | 4 | As in the vault. Required, and must agree with `rule` in the same way. `decoy` only with the place `service` |
 | `mode` | 4 | `ask`, `session` or `open`. Required with the place `service`, and not allowed with `login` |
 | `minutes` | 4 | 5 to 480. Only with `session`, and required there |
 | `programs` | 4 | 1 to 20 [programs](#credential) with `path` and `identity`, only with the place `service`. If it is missing, every program |
 | `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
 
 - In version 4, optional fields without a value are left out. A file with a repeated field is refused.
-- **Decoys cannot be used yet.** A version that does not have them refuses a file with the kind `decoy`, and
-  names the credential. It does the same for a field, kind or mode that it does not know. Nothing of such a
-  file is restored. It also refuses to back up such a credential.
+- **Decoys stay decoys.** The kind is only in the encrypted content, and the service says it only after the
+  approval of a backup.
+- A file with a field, kind or mode that the version does not know is refused, with the name of the credential.
+  Nothing of it is restored, so an older version never restores a decoy as a real credential.
 - A credential whose two lists of programs share none cannot be backed up, because an empty list is not
   allowed in the file. The user has to choose again first.
 - If the settings of a credential are damaged, the prompt for the backup says that limits are unknown. The
@@ -367,4 +368,7 @@ change the identity.
 
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
 dates are left out and listed. A credential with `programs` is skipped there, because every program could
-ask for it.
+ask for it. So is a decoy, because it would look like a real credential.
+
+A decoy comes back as a decoy, with the value in the file. The preview says which ones are decoys, after the
+passphrase of the file was typed.

@@ -22,7 +22,9 @@ package enum ServiceRequest: Codable, Equatable {
   case list(after: String)
   case add(
     name: String, value: String, description: String, rule: String, username: String? = nil,
-    limits: Limits? = nil, expires: String? = nil)
+    limits: Limits? = nil, expires: String? = nil,
+    /// Only for one that comes back from a backup. Nil for every other one, so that nothing older changes.
+    isDecoy: Bool? = nil)
   case read(names: [String], purpose: Purpose)
   /// The current code of one authenticator entry. The time is the service's own.
   case code(name: String, purpose: CodePurpose)
@@ -203,6 +205,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   /// The request was carried out, but the user should know this.
   case warning(String, ServiceMessage)
   case values([String])
+  /// The same for `exportValue`, if it is a decoy. Only after the approval of a backup.
+  case decoy(String)
   /// `seconds` says how much longer the code is current.
   case code(digits: String, seconds: Int)
   case history(Data, more: Bool)

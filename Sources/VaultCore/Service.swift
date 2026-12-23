@@ -633,7 +633,8 @@ package final class Service: @unchecked Sendable {
         try vault.expire(name, date: date, uid: peer.uid)
         return .done
       }
-    case .add(let name, let value, let description, let rule, let username, let limits, let expires):
+    case .add(
+      let name, let value, let description, let rule, let username, let limits, let expires, let isDecoy):
       do {
         if let limits {
           try checkNew(limits)
@@ -647,6 +648,10 @@ package final class Service: @unchecked Sendable {
           guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01, or none") }
           try Self.check(date: expires)
         }
+        if isDecoy == true {
+          try vault.checkModern(uid: peer.uid)
+          guard EntryKind(rule: rule) != .code else { throw Failure("A code cannot be a decoy") }
+        }
         try check(name, value: value, description: description, rule: rule, username: username)
         try checkSpace(for: name, uid: peer.uid)
       } catch {
@@ -658,7 +663,7 @@ package final class Service: @unchecked Sendable {
       return try logged(request, uid: peer.uid) {
         try add(
           name, value: value, description: description, rule: rule, username: username, limits: limits,
-          expires: expires, uid: peer.uid)
+          expires: expires, kind: isDecoy == true ? .decoy : nil, uid: peer.uid)
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
@@ -703,7 +708,7 @@ package final class Service: @unchecked Sendable {
       return try logged(request, uid: peer.uid) {
         let value = try entry.open(with: vault.entryKeys([key], for: [entry], uid: peer.uid)[0])
         exporting[peer]?.entries[name] = nil
-        return .values([value])
+        return entry.details.kind == .decoy ? .decoy(value) : .values([value])
       }
     case .finishMove(let name):
       let entries = moving[peer].flatMap { uptime() < $0.deadline ? $0.entries : nil }
@@ -1745,7 +1750,7 @@ extension ServiceRequest {
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
     case .deleteLogin(let name, let code): return Login(name: name).parts(code: code)
     case .deleteDamaged(let id): return ["damaged/\(id)"]
-    case .add(let name, _, _, _, _, _, _), .setUsername(let name, _), .delete(let name),
+    case .add(let name, _, _, _, _, _, _, _), .setUsername(let name, _), .delete(let name),
       .describe(let name, _),
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),

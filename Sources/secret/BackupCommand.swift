@@ -43,12 +43,14 @@ extension Places {
       _ = try request(.export(login: names.count, production: risky, path: target.path))
     }
     let released = try isolated.map { entry in
+      let (value, isDecoy) = try export(entry.name)
       var saved = BackupEntry(
-        name: entry.name, value: try export(entry.name), description: entry.description,
+        name: entry.name, value: value, description: entry.description,
         rule: entry.rule, isolated: true, username: entry.username)
       saved.limits = entry.limits
       if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
       saved.expires = entry.expires
+      saved.isDecoy = isDecoy
       return saved
     }
     let all = try (store.readAll(names) + released).sorted { $0.name < $1.name }
@@ -76,6 +78,10 @@ extension Places {
       print(
         "It includes \(codes) authenticator setup key\(codes == 1 ? "" : "s"). Anyone with the file and its "
           + "passphrase can make your sign-in codes.")
+    }
+    let decoys = released.filter(\.isDecoy).count
+    if decoys > 0 {
+      print("It includes \(decoys) decoy\(decoys == 1 ? "" : "s"), which a restore keeps as decoys.")
     }
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
@@ -112,14 +118,17 @@ extension Places {
     }
   }
 
-  private func export(_ name: String) throws -> String {
+  /// Only the service knows which ones are decoys, and says it after the approval.
+  private func export(_ name: String) throws -> (value: String, isDecoy: Bool) {
     do {
-      guard case .lock(let lock, let handle) = try request(.reopen(name: name)),
-        case .values(let values) = try request(
-          .exportValue(name: name, key: EnclaveKeys.unlock(lock, handle: handle))),
-        values.count == 1
-      else { throw Failure("Unexpected answer from the secret service") }
-      return values[0]
+      if case .lock(let lock, let handle) = try request(.reopen(name: name)) {
+        switch try request(.exportValue(name: name, key: EnclaveKeys.unlock(lock, handle: handle))) {
+        case .values(let values) where values.count == 1: return (values[0], false)
+        case .decoy(let value): return (value, true)
+        default: break
+        }
+      }
+      throw Failure("Unexpected answer from the secret service")
     } catch { throw Backup.stopped(at: name, error) }
   }
 
@@ -159,7 +168,7 @@ extension Places {
           print("exists  \(entry.name) (username in the file: \"\(username)\")")
           missingUsername = true
         } else {
-          print("exists  \(entry.name)")
+          print("exists  \(entry.name)\(entry.isDecoy ? " (a decoy in the file)" : "")")
         }
         if let text = difference(saved) { print(text) }
         kept.append(entry.name)
@@ -172,6 +181,11 @@ extension Places {
       } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
         skipped.append(entry)
+      } else if toLogin, entry.isDecoy {
+        print(
+          "skipped \(entry.name). It is a decoy, and would look like a real credential in the login Keychain. "
+            + "Restore it without --keychain")
+        unfit += 1
       } else if toLogin, entry.limits?.programs != nil {
         // There, every program could ask for it.
         print(
@@ -277,6 +291,7 @@ extension Places {
       if skipped.contains(where: { $0.isCode || $0.username != nil }) {
         text += " Codes and usernames cannot be kept there."
       }
+      if skipped.contains(where: \.isDecoy) { text += " Decoys are left out there." }
     }
     print(text)
   }
@@ -287,7 +302,8 @@ extension Places {
         name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
         username: entry.username,
         // The service never makes it looser than the user's default without an approval.
-        limits: entry.limits ?? .strictest, expires: entry.expires))
+        limits: entry.limits ?? .strictest, expires: entry.expires,
+        isDecoy: entry.isDecoy ? true : nil))
     try Platform.reached(.saved)
     do { try verify(entry.name, entry.value) } catch {
       throw Failure(

@@ -226,9 +226,7 @@ extension Service {
     if request.isExport {
       // A backup always has all of them, so this is no sign of a search.
       if !names.isEmpty {
-        text +=
-          ". \(names.count) of them \(names.count == 1 ? "is a decoy" : "are decoys"), "
-          + "which a restore makes ordinary"
+        text += ". \(names.count) of them \(names.count == 1 ? "is a decoy" : "are decoys")"
       }
     } else if !names.isEmpty {
       let all = max(1, request.names(existing: true).count)

@@ -18,6 +18,8 @@ package struct BackupEntry: Equatable {
   package var limits: Limits?
   /// The last day it works.
   package var expires: String?
+  /// Whether its value is made up, to notice programs that look for credentials.
+  package var isDecoy = false
 
   package var isCode: Bool { EntryKind(rule: rule) == .code }
 
@@ -45,6 +47,9 @@ package struct BackupEntry: Equatable {
       guard isolated, !username.isEmpty, EntryKind(rule: rule) == .password else {
         throw Failure("Only an isolated password can have a username")
       }
+    }
+    if isDecoy {
+      guard isolated, !isCode else { throw Failure("Only an isolated password or token can be a decoy") }
     }
     if limits != nil || expires != nil {
       guard isolated else {
@@ -92,7 +97,7 @@ package struct BackupEntry: Equatable {
   package func protection(toLogin: Bool = false) -> String {
     // Codes never go there.
     if isolated && (!toLogin || isCode) {
-      var parts = ["isolated"]
+      var parts = ["isolated"] + (isDecoy ? ["decoy"] : [])
       switch EntryKind(rule: rule) {
       case .password: if username != nil { parts.append("with a username") }
       case .brokerOnly: parts.append("broker only")
@@ -173,7 +178,8 @@ package enum Backup {
       }
       return Row(
         name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
-        place: entry.isolated ? .service : .login, username: entry.username, kind: Kind(rule: entry.rule),
+        place: entry.isolated ? .service : .login, username: entry.username,
+        kind: entry.isDecoy ? .decoy : Kind(rule: entry.rule),
         mode: entry.limits?.mode, minutes: entry.limits?.minutes, programs: entry.limits?.programs,
         expires: entry.expires)
     }
@@ -185,7 +191,9 @@ package enum Backup {
     -> Data
   {
     try check(entries)
-    if let entry = entries.first(where: { $0.limits != nil || $0.expires != nil }) { throw newer(entry.name) }
+    if let entry = entries.first(where: { $0.limits != nil || $0.expires != nil || $0.isDecoy }) {
+      throw newer(entry.name)
+    }
     let version = entries.contains(where: needsVersion3) ? 3 : entries.contains(where: \.isolated) ? 2 : 1
     let rows = entries.map {
       Row(
@@ -273,11 +281,10 @@ package enum Backup {
       guard let name = row["name"] as? String, (try? validate(name)) != nil else { throw unsupported }
       let mode = row["mode"] as? String, kind = row["kind"] as? String
       let programs = row["programs"] as? [[String: Any]] ?? []
-      // Decoys are known, but cannot be kept yet.
       guard Set(row.keys).isSubset(of: Row.fields),
         programs.allSatisfy({ Set($0.keys).isSubset(of: ["identity", "path"]) }),
         mode.map({ Mode(rawValue: $0) != nil }) ?? true,
-        kind.map({ Kind(rawValue: $0) != nil && $0 != Kind.decoy.rawValue }) ?? true
+        kind.map({ Kind(rawValue: $0) != nil }) ?? true
       else { throw newer(name) }
       guard !row.values.contains(where: { $0 is NSNull }) else { throw unsupported }
     }
@@ -285,7 +292,8 @@ package enum Backup {
       throw unsupported
     }
     return try found.map { row in
-      guard let place = row.place, row.kind == Kind(rule: row.rule),
+      // `check` refuses a decoy with the wrong rule or place.
+      guard let place = row.place, row.kind == Kind(rule: row.rule) || row.kind == .decoy,
         (place == .service) == (row.mode != nil),
         row.mode != nil || (row.minutes == nil && row.programs == nil)
       else { throw unsupported }
@@ -294,6 +302,7 @@ package enum Backup {
         isolated: place == .service, username: row.username)
       entry.limits = row.mode.map { Limits(mode: $0, minutes: row.minutes, programs: row.programs) }
       entry.expires = row.expires
+      entry.isDecoy = row.kind == .decoy
       return entry
     }
   }

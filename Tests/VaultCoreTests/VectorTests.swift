@@ -46,8 +46,18 @@ final class VectorTests: XCTestCase {
         "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
       description: "", rule: "otp", isolated: true)
     code.limits = .strictest
+    var decoy = BackupEntry(
+      name: "app/root-key", value: "made-up-decoy", description: "", rule: "touch", isolated: true)
+    decoy.limits = Limits(mode: .open)
+    decoy.isDecoy = true
+    var broker = BackupEntry(
+      name: "app/root-token", value: "made-up-token", description: "", rule: "https://example.invalid",
+      isolated: true)
+    broker.limits = .strictest
+    broker.isDecoy = true
     return [
-      session, open, code, BackupEntry(name: "plain", value: "made up", description: "", rule: ""),
+      session, open, code, decoy, broker,
+      BackupEntry(name: "plain", value: "made up", description: "", rule: ""),
     ]
   }()
 

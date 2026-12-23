@@ -2083,6 +2083,64 @@ def decoys_and_alerts():
     assert "ALERT" not in out.stderr
 
 
+def backups_keep_decoys():
+    if PLAIN:
+        return
+    denied = {"FIXTURE_SERVICE_DENY": "1"}
+    reset()
+    file = work / "decoys.backup"
+    file.unlink(missing_ok=True)
+    run("set", "app/real", steps=[(HIDDEN, "value-real\n")])
+    run("decoy", "add", "app/trap", "--mode", "open")
+    run("decoy", "add", "app/broker")
+    run("protect", "app/broker", URL)
+    run("edit", "app/trap", "--program", "/bin/sh")
+    run("decoy", "clear", ok=False, **denied)
+    run("decoy", "clear")
+
+    def trap():
+        out = run("run", "--env", "V=app/trap", "--", "/bin/sh", "-c", 'echo "<$V>"')
+        return out.split("<", 1)[1].split(">")[0]
+    value = trap()
+    run("decoy", "clear")
+
+    def shown(out):
+        """Without the prompt, which only the user sees."""
+        return "".join(line for line in out.splitlines(True) if not line.startswith("Service prompt: "))
+    out = run("backup", str(file), steps=twice, ok=False, **denied)
+    assert "2 of them are decoys" in out and "decoys" not in shown(out).split("ALERT")[0], out
+    assert "ALERT: a backup was requested, last" in out and not file.exists(), out
+    run("decoy", "clear")
+    out = run("backup", str(file), steps=twice)
+    assert "Backed up 3" in out and "It includes 2 decoys" in out and "ALERT" not in out, out
+    assert b"decoy" not in file.read_bytes() and version(file.name) == 4
+
+    restore = ["restore", str(file)]
+    assert "decoy" not in run(*restore, steps=[("Backup passphrase: ", "another passphrase\n")], ok=False)
+    out = run(*restore, steps=first)
+    assert out.count("(a decoy in the file)") == 2 and "exists  app/real\n" in out, out
+    reset()
+    out = run(*restore, steps=first)
+    assert "new     app/trap (isolated, decoy, open" in out and "new     app/real (isolated, ask)" in out, out
+    assert "new     app/broker (isolated, decoy, broker only, ask)" in out, out
+    out = run(*restore, "--apply", steps=first + [("Type open", "open\n")])
+    # Nobody asked for one. The user has just chosen its mode.
+    assert "Restored 3 of 3" in out and "ALERT" not in out, out
+    out = run("decoy", "list")
+    assert out.split("decoys\n")[1].split() == ["app/broker", "app/trap"], out
+    assert trap() == value and "Programs /bin/sh\n" in run("info", "app/trap")
+    assert "can be used only by" in run("get", "app/trap", ok=False)
+
+    # They would look real there.
+    reset()
+    out = run(*restore, "--apply", "--keychain", steps=first)
+    for name in ("app/trap", "app/broker"):
+        assert f"skipped {name}. It is a decoy" in out, out
+    assert set(login()) == {"app/real"} and "2 credentials left out" in out, out
+    out = run(*restore, "--apply", steps=first, service=None)
+    assert "Decoys are left out there" in out and set(login()) == {"app/real"}, out
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
@@ -2094,7 +2152,7 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
               backing_up_logins, backups_keep_modes, backups_keep_programs, interrupted_restores,
-              modes_and_notices, allowed_programs, decoys_and_alerts):
+              modes_and_notices, allowed_programs, decoys_and_alerts, backups_keep_decoys):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:
