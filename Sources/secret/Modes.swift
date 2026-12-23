@@ -93,7 +93,7 @@ extension Places {
     return limits
   }
 
-  private static func limits(_ args: [String]) throws -> Limits {
+  static func limits(_ args: [String]) throws -> Limits {
     guard let mode = args.first.flatMap(Mode.init) else { throw Failure(usage) }
     var minutes = mode == .session ? sessionMinutes : nil
     if args.count > 1 {
@@ -187,6 +187,7 @@ extension Places {
   /// After any command that spoke to the service. Showing this clears nothing, because another program
   /// could start `secret` only to use it up.
   func mentionNotices() {
+    defer { mentionAlerts() }
     guard hasAsked, isatty(STDERR_FILENO) == 1, let all = try? allNotices(), !all.isEmpty else { return }
     let count = all.reduce(0) { $0 + $1.count }
     note("\(Self.uses(count)) of open credentials. See secret notices")

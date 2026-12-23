@@ -366,6 +366,9 @@ check "its value can be read" test "${#new}" -gt 60
 check "and deleted" isolated delete moving/previous --yes
 if ! service "$work/previous" yes update && says "is running again"; then ok "v0.7.0 refused without preparation"; else bad "v0.7.0 refused without preparation"; fi
 check "the new credential is still there" isolated exists moving/new
+check "a decoy" isolated decoy add moving/decoy
+if ! service "$link" no downgrade && says "  moving/decoy"; then ok "decoys are named"; else bad "decoys are named"; fi
+check "delete the decoy" isolated delete moving/decoy --yes
 if ! service "$link" no downgrade; then ok "downgrade needs confirmation"; else bad "downgrade needs confirmation"; fi
 if service "$link" yes downgrade && says "Your credentials are ready for v0.7.0"; then ok "downgrade prepared"; else bad "downgrade prepared"; fi
 refuse "nothing changes now" isolated generate moving/lost

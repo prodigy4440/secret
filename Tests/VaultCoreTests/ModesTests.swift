@@ -264,18 +264,6 @@ final class ModesTests: ServiceTestCase {
     XCTAssertTrue(try history().contains("broker open app/key"))
   }
 
-  /// A backup must not leave out what only a later version can keep.
-  func testABackupRefusesDecoys() throws {
-    let export = ServiceRequest.export(login: 0, production: false, path: "/x")
-    try add("app/key")
-    _ = try isAsked(export)
-    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
-    var details = try sealed.credential("app/key").details
-    (details.name, details.kind) = ("app/made-up", .decoy)
-    try sealed.add("made up", details: details, for: vault.keys(uid: alice.uid).unlocking)
-    assertFailed(try send(.request(export)), "app/made-up needs a newer version of secret")
-  }
-
   /// What a restore relies on.
   func testAddingIsNeverLooserThanTheDefault() throws {
     let all = [.strictest, session, Limits(mode: .session, minutes: 60), open]
@@ -314,6 +302,7 @@ final class ModesTests: ServiceTestCase {
   // MARK: History
 
   func testRequestsWithoutAnApprovalCannotPushOutTheHistory() throws {
+    try skipAlerts()
     try add("app/key")
     try add("app/other")
     try set("app/key", open)

@@ -13,7 +13,7 @@ package struct NeedsNewerVersion: Error { package init() {} }
 /// See docs/vault-format.md.
 package enum Record {
   package enum Kind: String, CaseIterable {
-    case key, lock, settings, tries, credential, grant, unresolved, note, history
+    case key, lock, settings, tries, alerts, credential, grant, unresolved, note, history
     /// The end of the history.
     case last
   }

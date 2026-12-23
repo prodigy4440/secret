@@ -136,7 +136,7 @@ extension StoredEntry {
     let details = try Record.decode(Details.self, from: entry.details, fields: Details.fields)
     let kind = Kind(rule: details.rule)
     guard details.uid == uid, (try? validate(details.name)) != nil,
-      details.kind == nil || details.kind == kind || (details.kind == .decoy && kind == .password),
+      details.kind == nil || details.kind == kind || (details.kind == .decoy && kind != .code),
       (try? details.limits.check()) != nil
     else { throw Damaged() }
     return (entry, details)

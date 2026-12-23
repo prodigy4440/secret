@@ -156,8 +156,12 @@ struct CLI {
 
   static func run(_ args: [String]) async throws {
     // Runs without a store, because parts of it run as root or as the service account.
-    if args.first == "service" { return try ServiceCommand.run(Array(args.dropFirst())) }
+    if args.first == "service" {
+      defer { Places(Store()).mentionAlerts() }
+      return try ServiceCommand.run(Array(args.dropFirst()))
+    }
     if args == ["vault", "forget-old"] {
+      defer { Places(Store()).mentionAlerts() }
       let client = try ServiceClient.installed()
       if case .failed(let text, _) = try client.send(.request(.forgetOld)) { throw Failure(text) }
       return print("The files from v0.7.0 were deleted.")
@@ -176,6 +180,7 @@ struct CLI {
 
   static func execute(_ args: [String], store: Store) async throws {
     let places = Places(store)
+    defer { places.mentionAlerts() }
     if let status = try preflight(args, store: store, places: places) {
       places.mentionNotices()
       exit(status)

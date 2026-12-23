@@ -671,6 +671,25 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try send(.request(.leftBehind)), .names(["c", "e"]))
   }
 
+  func testDecoysAreNotNamedAfterReturning() throws {
+    try put("a", "one")
+    try put("b", "two")
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    for name in ["trap", "lost"] {
+      XCTAssertEqual(try send(.request(.addDecoy(name: name))), .done)
+    }
+    // Its kind is known again after the return.
+    try setAside(try record(of: "lost", vault).lastPathComponent, files)
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    try startOld().delete(id: Vault.id("b"), uid: alice.uid)
+    files.unreadable = []
+    try start(files: files)
+    XCTAssertEqual(try names(), ["a"])
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["b"]))
+  }
+
   func testRenamingALoginNeverOpensIt() throws {
     try put("site/password", "word")
     let vault = try start()
@@ -782,7 +801,8 @@ final class ConvertTests: XCTestCase {
     // Its older copy is the only good one.
     assertFailed(try send(.request(.downgradePlan)), "version of b.")
     XCTAssertEqual(try send(.request(.forgetOld)), .done)
-    XCTAssertEqual(try plan().left, ["b", Vault.id("c"), "trap"].sorted())
+    // The decoy needs an approval to be named, so it is not here.
+    XCTAssertEqual(try plan().left, ["b", Vault.id("c")].sorted())
     XCTAssertEqual(try confirm(.downgrade), .done)
     XCTAssertEqual(try startOld().all(uid: alice.uid).entries.map(\.name), ["a"])
   }

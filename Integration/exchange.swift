@@ -78,7 +78,10 @@ if mode == "write" {
       row.limits = .strictest
       return row
     }
-    try Backup.seal(kept, passphrase: passphrase, cost: .measured()).write(to: newest)
+    var decoy = BackupEntry(
+      name: "made/decoy", value: "made up", description: "", rule: "touch", isolated: true)
+    (decoy.limits, decoy.isDecoy) = (.strictest, true)
+    try Backup.seal(kept + [decoy], passphrase: passphrase, cost: .measured()).write(to: newest)
   #endif
   exit(0)
 }

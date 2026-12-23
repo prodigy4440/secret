@@ -94,6 +94,7 @@ final class MemoryFiles: Files, @unchecked Sendable {
     try reached(.written)
     try lock.withLock {
       guard replacing || items[path(file)] == nil else { throw Failure("That name already exists") }
+      if let old = items[path(file)], old.data == nil { throw Failure("Cannot write a service file") }
       items[path(file)] = items[path(temporary)]
       items[path(temporary)] = nil
     }

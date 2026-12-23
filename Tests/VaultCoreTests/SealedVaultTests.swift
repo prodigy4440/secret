@@ -302,7 +302,8 @@ final class SealedVaultTests: XCTestCase {
     XCTAssertEqual(try vault.credential("a").details.kind, .broker)
     XCTAssertEqual(try value(vault.credential("a")), "one")
 
-    var decoy = details("a", rule: "https://a.example/")
+    // A broker-only one is possible, because `protect` must work like for any other.
+    var decoy = details("a", rule: "otp")
     decoy.kind = .decoy
     let foreign = StoredEntry.Details(
       uid: 777, name: "a", description: "", rule: "", created: 1, modified: 1, revision: UUID())
