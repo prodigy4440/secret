@@ -98,6 +98,32 @@ try:
     assert refused(alone), "no terminal"
     print("one terminal, and a restart")
 
+    # Programs elsewhere that pretend to be in the approved terminal, while its session is open.
+    status, tty = first.run("tty")
+    tty = tty.strip()
+    assert status == 0 and tty.startswith("/dev/tty"), tty
+    # Each part ends with a restart, because three refusals within a minute pause every prompt.
+    for name, attack in (
+        ("its device as input", lambda command: alone(f"({command}) <{tty}")),
+        ("its environment", lambda command: alone(f"export TTY={tty} SSH_TTY={tty} TERM=xterm; {command}")),
+        ("another terminal with its device", lambda command: second.run(f"({command}) <{tty}")),
+        ("a process that left it", lambda command: first.run(
+            "/usr/bin/python3 -c 'import os, subprocess, sys; "
+            "sys.exit(subprocess.run(sys.argv[1], shell=True, start_new_session=True).returncode)' "
+            f'"{command.replace("$", chr(92) + "$")}"')),
+    ):
+        restart()
+        approve(first)
+        cancel.touch()
+        try:
+            status, out = attack(USE)
+        finally:
+            cancel.unlink()
+        assert status != 0 and "Authentication failed" in out, f"{name}: {out}"
+        assert attack(USE)[0] == 0, f"control: {name} works with an approval"
+        assert not refused(first.run), f"control after {name}: the session is still open"
+    print("false terminal sessions")
+
     restart()
     approve(first)
     secret("lock")

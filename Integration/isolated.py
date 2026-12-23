@@ -25,7 +25,7 @@ os.chdir(work)
 store = work / "store.json"
 vault = work / "service"
 URL = "https://service.example/me"
-# Releases keep the files of v0.7.0 for now, and everything that belongs to them.
+# The test build can also keep the files of v0.7.0, and everything that belongs to them.
 SEALED = not os.environ.get("FIXTURE_PLAIN")
 MOVING = "Service prompt: move " if SEALED else "\nPrompt: Move to the isolated service: "
 
