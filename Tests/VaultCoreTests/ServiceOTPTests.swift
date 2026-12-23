@@ -1,8 +1,9 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
+#if canImport(VaultMac)
+  @testable import VaultMac
+#endif
 
 final class ServiceOTPTests: ServiceTestCase {
   private let stored =
@@ -148,7 +149,7 @@ final class ServiceOTPTests: ServiceTestCase {
     XCTAssertTrue(text.contains(" otp-copy site/otp success"), text)
     XCTAssertFalse(text.contains("081804"), text)
     for file in try files() {
-      let data = try Data(contentsOf: file)
+      let data = try Data(disk: file)
       XCTAssertNil(data.range(of: Data("GEZDGNBV".utf8)), file.path)
       XCTAssertNil(data.range(of: Data("081804".utf8)), file.path)
     }

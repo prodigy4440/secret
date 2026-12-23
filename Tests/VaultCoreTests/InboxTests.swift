@@ -1,8 +1,6 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
 
 final class InboxTests: XCTestCase {
   /// Feeds lines on demand, like a client that is still connected.

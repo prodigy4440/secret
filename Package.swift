@@ -11,8 +11,10 @@ import PackageDescription
     // Keychain, Touch ID, the security chip and the isolated service.
     .target(name: "VaultMac", dependencies: ["Prompt", "VaultCore"]),
     .executableTarget(name: "secret", dependencies: ["Prompt", "VaultCore", "VaultMac"]),
-    .testTarget(name: "secretTests", dependencies: ["secret", "VaultCore", "VaultMac"]),
+    .testTarget(
+      name: "secretTests", dependencies: ["secret", "VaultCore", "VaultMac", "VaultTesting"]),
   ]
+  let macTests: [Target.Dependency] = ["VaultMac"]
 #else
   let dependencies: [Package.Dependency] = [
     // 5.4.0
@@ -22,6 +24,7 @@ import PackageDescription
   ]
   let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
   let system: [Target] = []
+  let macTests: [Target.Dependency] = []
 #endif
 
 let package = Package(
@@ -31,6 +34,10 @@ let package = Package(
   targets: [
     // Rules, messages and encryption. No macOS-only frameworks, so other systems can share it.
     .target(name: "VaultCore", dependencies: crypto),
-    .testTarget(name: "VaultCoreTests", dependencies: ["VaultCore"]),
+    // Stands in for a user's keys. Only tests use it.
+    .target(
+      name: "VaultTesting", dependencies: ["VaultCore"] + crypto, path: "Tests/VaultTesting"),
+    .testTarget(
+      name: "VaultCoreTests", dependencies: ["VaultCore", "VaultTesting"] + crypto + macTests),
   ] + system
 )

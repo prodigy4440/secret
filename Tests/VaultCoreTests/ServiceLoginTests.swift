@@ -1,8 +1,9 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
+#if canImport(VaultMac)
+  @testable import VaultMac
+#endif
 
 final class ServiceLoginTests: ServiceTestCase {
   private let stored =
@@ -75,7 +76,7 @@ final class ServiceLoginTests: ServiceTestCase {
     try addLogin("c", code: false)
     try approve(.setUsername(name: "c/password", username: ""))
     for name in ["a", "b/password", "c/password"] {
-      let json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile(name))) as! JSON
+      let json = try JSONSerialization.jsonObject(with: Data(disk: entryFile(name))) as! JSON
       let details =
         try JSONSerialization.jsonObject(with: Data(base64Encoded: json["details"] as! String)!) as! JSON
       XCTAssertEqual(
@@ -85,11 +86,11 @@ final class ServiceLoginTests: ServiceTestCase {
 
   func testChangedUsernameOnDiskIsNoticed() throws {
     try addLogin("site", code: false)
-    var json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile("site/password"))) as! JSON
+    var json = try JSONSerialization.jsonObject(with: Data(disk: entryFile("site/password"))) as! JSON
     let details = String(decoding: Data(base64Encoded: json["details"] as! String)!, as: UTF8.self)
     XCTAssertTrue(details.contains("me@example.com"))
     json["details"] = Data(details.replacingOccurrences(of: "me@", with: "no@").utf8).base64EncodedString()
-    try JSONSerialization.data(withJSONObject: json).write(to: entryFile("site/password"))
+    try JSONSerialization.data(withJSONObject: json).save(to: entryFile("site/password"))
     assertFailed(try approve(read("site/password")), "damaged")
   }
 

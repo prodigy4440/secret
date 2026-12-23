@@ -1,8 +1,6 @@
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
 
 final class FieldsTests: XCTestCase {
   func json(_ text: String) throws -> Any {

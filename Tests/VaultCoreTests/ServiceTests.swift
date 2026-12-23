@@ -1,31 +1,20 @@
-import CryptoKit
-import LocalAuthentication
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
+#if canImport(LocalAuthentication)
+  import LocalAuthentication
+#endif
 import XCTest
 
 @testable import VaultCore
-@testable import VaultMac
-@testable import secret
+import VaultTesting
+#if canImport(VaultMac)
+  @testable import VaultMac
+#endif
 
-/// Stands in for the user's Secure Enclave. Exists only in tests.
-struct SoftwareKeys {
-  let signing = P256.Signing.PrivateKey()
-  let unlocking = P256.KeyAgreement.PrivateKey()
-  var record: UserKeys {
-    UserKeys(
-      signing: signing.publicKey.x963Representation, signingHandle: Data("signing".utf8),
-      unlocking: unlocking.publicKey.x963Representation, unlockingHandle: Data("unlocking".utf8))
-  }
-  func proof(_ challenge: Challenge, request: Data, uid: uid_t) throws -> Proof {
-    let statement = try Approval.statement(challenge, request: request, uid: uid)
-    return Proof(
-      id: challenge.id, signature: try signing.signature(for: statement).rawRepresentation,
-      keys: try challenge.locks.map { lock in
-        try Lock.key(unlocking.publicKey, lock: lock) {
-          try unlocking.sharedSecretFromKeyAgreement(with: $0)
-        }
-      })
-  }
-}
+typealias JSON = [String: Any]
 
 /// A service with two users and helpers to talk to it.
 class ServiceTestCase: XCTestCase {
@@ -44,7 +33,7 @@ class ServiceTestCase: XCTestCase {
     try vault.enroll(bobKeys.record, uid: bob.uid)
     service = Service(vault: vault, uptime: { self.now })
   }
-  override func tearDown() { try? FileManager.default.removeItem(at: root) }
+  override func tearDown() { try? Disk.remove(root) }
 
   // MARK: Helpers
 
@@ -57,7 +46,7 @@ class ServiceTestCase: XCTestCase {
     guard case .challenge(let challenge) = reply else { throw Failure("No challenge: \(reply)") }
     return challenge
   }
-  func proof(_ challenge: Challenge, _ request: ServiceRequest, uid: uid_t? = nil) throws -> Proof {
+  func proof(_ challenge: Challenge, _ request: ServiceRequest, uid: UserID? = nil) throws -> Proof {
     try keys.proof(
       challenge, request: Wire.encode(ClientMessage.request(request)), uid: uid ?? alice.uid)
   }
@@ -91,8 +80,9 @@ class ServiceTestCase: XCTestCase {
     return entries.map(\.name)
   }
   func files() throws -> [URL] {
-    let all = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
-    return all.compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath }
+    let all = Disk.files(under: root)
+    XCTAssertFalse(all.isEmpty)
+    return all
   }
   func entryFile(_ name: String) -> URL { vault.file(name, uid: alice.uid) }
 
@@ -147,13 +137,12 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertEqual(entries.map(\.rule), ["touch", "https://a.example/me"])
     XCTAssertEqual(entries.map(\.description), ["note", "note"])
     for file in try files() {
-      let data = try Data(contentsOf: file)
+      let data = try Data(disk: file)
       for value in ["välue-one", "tok_123456"] {
         XCTAssertNil(data.range(of: Data(value.utf8)), file.lastPathComponent)
         XCTAssertNil(data.range(of: Data(Data(value.utf8).base64EncodedString().utf8)))
       }
-      let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions]
-      XCTAssertEqual(mode as? Int, 0o600, file.path)
+      XCTAssertEqual(try Disk.mode(file), 0o600, file.path)
     }
   }
 
@@ -174,8 +163,8 @@ final class ServiceTests: ServiceTestCase {
   func testTamperedFilesAreRefusedAndOthersStillWork() throws {
     try add("a", "value-a")
     try add("b", "value-b")
-    let original = try Data(contentsOf: entryFile("a"))
-    let other = try Data(contentsOf: entryFile("b"))
+    let original = try Data(disk: entryFile("a"))
+    let other = try Data(disk: entryFile("b"))
     func check(_ what: String, _ change: () throws -> Void) throws {
       try change()
       let reply = try send(.request(read("a")))
@@ -187,49 +176,51 @@ final class ServiceTests: ServiceTestCase {
       }
       XCTAssertEqual(try approve(read("b")), .values(["value-b"]), what)
       now += 100  // Failed attempts must not pause the next check.
-      try? FileManager.default.removeItem(at: entryFile("a"))
-      try original.write(to: entryFile("a"))
-      chmod(entryFile("a").path, 0o600)
+      try? Disk.remove(entryFile("a"))
+      try original.save(to: entryFile("a"))
+      Disk.setMode(entryFile("a"), 0o600)
       XCTAssertEqual(try approve(read("a")), .values(["value-a"]), what)
     }
     func replace(_ old: String, _ new: String) throws { try changeDetails("a", old, new) }
-    try check("another entry's file") { try other.write(to: entryFile("a")) }
+    try check("another entry's file") { try other.save(to: entryFile("a")) }
     try check("changed rule") { try replace("\"touch\"", "\"https://a.example/\"") }
     try check("changed description") { try replace("\"note\"", "\"nota\"") }
     try check("changed owner") { try replace("501", "502") }
-    try check("cut short") { try original.dropLast(9).write(to: entryFile("a")) }
-    try check("readable by others") { chmod(entryFile("a").path, 0o644) }
-    try check("symbolic link") {
-      let moved = root.appendingPathComponent("moved")
-      try? FileManager.default.removeItem(at: moved)
-      try FileManager.default.moveItem(at: entryFile("a"), to: moved)
-      try FileManager.default.createSymbolicLink(at: entryFile("a"), withDestinationURL: moved)
-    }
-    try check("hard link") {
-      let second = root.appendingPathComponent("second")
-      try? FileManager.default.removeItem(at: second)
-      try FileManager.default.linkItem(at: entryFile("a"), to: second)
-    }
+    try check("cut short") { try original.dropLast(9).save(to: entryFile("a")) }
+    try check("readable by others") { Disk.setMode(entryFile("a"), 0o644) }
+    #if canImport(VaultMac)
+      try check("symbolic link") {
+        let moved = root.appendingPathComponent("moved")
+        try? Disk.remove(moved)
+        try FileManager.default.moveItem(at: entryFile("a"), to: moved)
+        try FileManager.default.createSymbolicLink(at: entryFile("a"), withDestinationURL: moved)
+      }
+      try check("hard link") {
+        let second = root.appendingPathComponent("second")
+        try? Disk.remove(second)
+        try FileManager.default.linkItem(at: entryFile("a"), to: second)
+      }
+    #endif
   }
 
   /// Edits an entry's readable details on disk, leaving its encrypted value alone.
   func changeDetails(_ name: String, _ old: String, _ new: String) throws {
-    var json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile(name))) as! JSON
+    var json = try JSONSerialization.jsonObject(with: Data(disk: entryFile(name))) as! JSON
     let details = String(
       decoding: Data(base64Encoded: json["details"] as! String)!, as: UTF8.self)
     XCTAssertTrue(details.contains(old), old)
     json["details"] = Data(details.replacingOccurrences(of: old, with: new).utf8)
       .base64EncodedString()
-    try JSONSerialization.data(withJSONObject: json).write(to: entryFile(name))
+    try JSONSerialization.data(withJSONObject: json).save(to: entryFile(name))
   }
 
   func testDamagedEntriesAreNamedAndCanBeDeleted() throws {
     try add("a")
     try add("b")
     try add("c")
-    chmod(entryFile("a").path, 0o644)
+    Disk.setMode(entryFile("a"), 0o644)
     try changeDetails("b", "501", "502")
-    try Data("junk".utf8).write(to: entryFile("c"))
+    try Data("junk".utf8).save(to: entryFile("c"))
     guard case .entries(let good, let damaged, more: false) = try send(.request(.list(after: "")))
     else { return XCTFail("No list") }
     XCTAssertEqual(good, [])
@@ -239,7 +230,7 @@ final class ServiceTests: ServiceTestCase {
     let request = ServiceRequest.delete(name: "c")
     let asked = try challenge(request)
     XCTAssertEqual(asked.text, "delete c, which is damaged")
-    try Data("other".utf8).write(to: entryFile("c"))
+    try Data("other".utf8).save(to: entryFile("c"))
     assertDenied(try send(.proof(proof(asked, request))), "changed")
     XCTAssertEqual(try approve(request), .done)
     let byID = ServiceRequest.deleteDamaged(id: Vault.id("b"))
@@ -247,7 +238,7 @@ final class ServiceTests: ServiceTestCase {
       try challenge(byID).text, "delete the damaged entry \(Vault.id("b").prefix(12))")
     _ = try send(.cancel)
     XCTAssertEqual(try approve(byID), .done)
-    chmod(entryFile("a").path, 0o600)
+    Disk.setMode(entryFile("a"), 0o600)
     assertFailed(try send(.request(.deleteDamaged(id: Vault.id("a")))), "not damaged")
     assertFailed(try send(.request(.deleteDamaged(id: "../../keys"))), "Unknown")
     XCTAssertEqual(try names(), ["a"])
@@ -273,8 +264,8 @@ final class ServiceTests: ServiceTestCase {
       "0e1a6cdd206fce96595d44a8410aabd75987c13b3930a5df0d6ea9afce44990a")
     // Another JSON writer may order and space the same file differently.
     try add("a", "value-a")
-    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile("a")))
-    try JSONSerialization.data(withJSONObject: json, options: .prettyPrinted).write(to: entryFile("a"))
+    let json = try JSONSerialization.jsonObject(with: Data(disk: entryFile("a")))
+    try JSONSerialization.data(withJSONObject: json, options: .prettyPrinted).save(to: entryFile("a"))
     XCTAssertEqual(try approve(read("a")), .values(["value-a"]))
   }
 
@@ -302,21 +293,23 @@ final class ServiceTests: ServiceTestCase {
     let entries = entryFile("a").deletingLastPathComponent()
     let user = entries.deletingLastPathComponent()
     for folder in [entries, user] {
-      chmod(folder.path, 0o755)
+      Disk.setMode(folder, 0o755)
       assertFailed(try send(.request(read("a"))), "Unsafe")
-      chmod(folder.path, 0o700)
+      Disk.setMode(folder, 0o700)
     }
-    chmod(root.path, 0o755)
+    Disk.setMode(root, 0o755)
     XCTAssertThrowsError(try Vault(root: root))
-    chmod(root.path, 0o700)
+    Disk.setMode(root, 0o700)
     let log = user.appendingPathComponent("history.log")
-    let other = root.appendingPathComponent("other")
-    try FileManager.default.removeItem(at: log)
-    try Data().write(to: other)
-    chmod(other.path, 0o600)
-    try FileManager.default.createSymbolicLink(at: log, withDestinationURL: other)
-    assertFailed(try send(.request(read("a"))))
-    XCTAssertEqual(try Data(contentsOf: other), Data())
+    #if canImport(VaultMac)
+      let other = root.appendingPathComponent("other")
+      try Disk.remove(log)
+      try Data().save(to: other)
+      Disk.setMode(other, 0o600)
+      try FileManager.default.createSymbolicLink(at: log, withDestinationURL: other)
+      assertFailed(try send(.request(read("a"))))
+      XCTAssertEqual(try Data(disk: other), Data())
+    #endif
   }
 
   func testCrashLeavesTheOldOrNewEntry() throws {
@@ -329,7 +322,7 @@ final class ServiceTests: ServiceTestCase {
       _ = try approve(.rotate(name: "old", value: "value-two"))
       now += 100
       let folder = entryFile("old").deletingLastPathComponent()
-      try Data("half".utf8).write(to: folder.appendingPathComponent(".tmp-left"))
+      try Data("half".utf8).save(to: folder.appendingPathComponent(".tmp-left"))
       // A fresh service, as after a restart.
       vault = try Vault(root: root)
       service = Service(vault: vault, uptime: { self.now })
@@ -392,7 +385,7 @@ final class ServiceTests: ServiceTestCase {
         signingHandle: c.signingHandle, unlockingHandle: c.unlockingHandle, locks: locks ?? c.locks)
     }
     /// A signature over something else, with otherwise correct keys.
-    func swap(_ c: Challenge, _ other: Challenge, _ request: ServiceRequest? = nil, uid: uid_t = 501)
+    func swap(_ c: Challenge, _ other: Challenge, _ request: ServiceRequest? = nil, uid: UserID = 501)
       throws -> Proof
     {
       let good = try proof(c, self.read("a"))
@@ -621,7 +614,7 @@ final class ServiceTests: ServiceTestCase {
       assertFailed(try send(.request(bad)))
     }
     // Leaving one out could make the backup look complete.
-    try Data("{".utf8).write(to: entryFile("app/a"))
+    try Data("{".utf8).save(to: entryFile("app/a"))
     assertFailed(try send(.request(export())), "damaged")
   }
 
@@ -648,22 +641,22 @@ final class ServiceTests: ServiceTestCase {
     }
     // Two key records and three entries.
     XCTAssertEqual(try readable(), count(5))
-    try Data("junk".utf8).write(to: entryFile("a"))
+    try Data("junk".utf8).save(to: entryFile("a"))
     XCTAssertEqual(try readable(), count(4))
     let keys = entryFile("a").deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("keys.json")
-    try Data("junk".utf8).write(to: keys)
+    try Data("junk".utf8).save(to: keys)
     XCTAssertEqual(try readable(), count(2))
   }
 
   func testOnlyTheServiceItselfCleansUp() throws {
     try add("a")
     let file = entryFile("a").deletingLastPathComponent().appendingPathComponent(".tmp-one")
-    try Data().write(to: file)
+    try Data().save(to: file)
     _ = try Vault(root: root, cleaning: false)
-    XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    XCTAssertTrue(Disk.exists(file))
     _ = try Vault(root: root)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    XCTAssertFalse(Disk.exists(file))
   }
 
   func testStatusAndSetupCheck() throws {
@@ -764,26 +757,28 @@ final class ServiceTests: ServiceTestCase {
     XCTAssertFalse(active(now: 0))
   }
 
-  func testEnclaveNeedsAFingerprintToSignButNotToUnlock() throws {
-    guard SecureEnclave.isAvailable, let record = try? EnclaveKeys.create() else {
-      throw XCTSkip("No Secure Enclave or Touch ID")
+  #if canImport(VaultMac)
+    func testEnclaveNeedsAFingerprintToSignButNotToUnlock() throws {
+      guard SecureEnclave.isAvailable, let record = try? EnclaveKeys.create() else {
+        throw XCTSkip("No Secure Enclave or Touch ID")
+      }
+      try vault.enroll(record, uid: alice.uid)
+      try add("a", "value-one")
+      let request = read("a")
+      let asked = try challenge(request)
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      XCTAssertThrowsError(
+        try EnclaveKeys.prove(
+          asked, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid,
+          context: context)
+      ) { XCTAssertTrue($0 is Denied) }
+      let key = try EnclaveKeys.unlock(asked.locks[0], handle: asked.unlockingHandle)
+      XCTAssertEqual(try vault.entry("a", uid: alice.uid).stored.open(with: key), "value-one")
+      // Recovering the key without a signature is not an approval.
+      assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: [key]))))
     }
-    try vault.enroll(record, uid: alice.uid)
-    try add("a", "value-one")
-    let request = read("a")
-    let asked = try challenge(request)
-    let context = LAContext()
-    context.interactionNotAllowed = true
-    XCTAssertThrowsError(
-      try EnclaveKeys.prove(
-        asked, request: Wire.encode(ClientMessage.request(request)), uid: alice.uid,
-        context: context)
-    ) { XCTAssertTrue($0 is Denied) }
-    let key = try EnclaveKeys.unlock(asked.locks[0], handle: asked.unlockingHandle)
-    XCTAssertEqual(try vault.entry("a", uid: alice.uid).stored.open(with: key), "value-one")
-    // Recovering the key without a signature is not an approval.
-    assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: [key]))))
-  }
+  #endif
 
   // MARK: Rules
 
@@ -862,8 +857,8 @@ final class ServiceTests: ServiceTestCase {
         modified: 0, revision: UUID())
       let data = try JSONEncoder().encode(
         StoredEntry("v", details: details, for: keys.record.unlocking))
-      try data.write(to: entryFile(details.name))
-      chmod(entryFile(details.name).path, 0o600)
+      try data.save(to: entryFile(details.name))
+      Disk.setMode(entryFile(details.name), 0o600)
     }
     var found: [String] = []
     var more = true
@@ -900,7 +895,7 @@ final class ServiceTests: ServiceTestCase {
       (.delete(name: "b"), "delete b"),
     ]
     for (request, text) in changes {
-      let before = try files().map { try Data(contentsOf: $0) }.count
+      let before = try files().map { try Data(disk: $0) }.count
       let asked = try challenge(request)
       XCTAssertEqual(asked.text, text)
       XCTAssertEqual(try files().count, before)
@@ -994,7 +989,7 @@ final class ServiceTests: ServiceTestCase {
     for _ in 0..<5 { _ = try send(.request(.list(after: ""))) }
     XCTAssertEqual(vault.filesRead, before)
     // A change on disk is still noticed.
-    try Data("{".utf8).write(to: entryFile("b"))
+    try Data("{".utf8).save(to: entryFile("b"))
     guard case .entries(let entries, let damaged, _) = try send(.request(.list(after: ""))) else {
       return XCTFail("No list")
     }

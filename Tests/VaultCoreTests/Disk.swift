@@ -1,0 +1,73 @@
+import Foundation
+
+@testable import VaultCore
+#if canImport(VaultMac)
+  @testable import VaultMac
+#endif
+
+/// How tests look at a vault's files and damage them. On a Mac these are real files. Other systems
+/// have no file storage yet, so there they are in memory.
+enum Disk {
+  #if canImport(VaultMac)
+    static func read(_ file: URL) throws -> Data { try Data(contentsOf: file) }
+    static func write(_ data: Data, to file: URL) throws { try data.write(to: file) }
+    static func remove(_ file: URL) throws { try FileManager.default.removeItem(at: file) }
+    @discardableResult
+    static func setMode(_ file: URL, _ mode: UInt16) -> Int32 { chmod(file.path, mode) }
+    static func mode(_ file: URL) throws -> Int? {
+      try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    }
+    static func list(_ folder: URL) throws -> [String] {
+      try FileManager.default.contentsOfDirectory(atPath: folder.path)
+    }
+    static func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
+    static func files(under root: URL) -> [URL] {
+      let all = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
+      return all.compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath }
+    }
+  #else
+    static func read(_ file: URL) throws -> Data { try MemoryFiles.shared.content(file) }
+    static func write(_ data: Data, to file: URL) throws { MemoryFiles.shared.put(data, at: file) }
+    static func remove(_ file: URL) throws { try MemoryFiles.shared.remove(file) }
+    @discardableResult
+    static func setMode(_ file: URL, _ mode: UInt32) -> Int32 {
+      MemoryFiles.shared.setMode(file, mode) ? 0 : -1
+    }
+    static func mode(_ file: URL) throws -> Int? {
+      MemoryFiles.shared.state(file).map { Int($0.mode) }
+    }
+    static func list(_ folder: URL) throws -> [String] { try MemoryFiles.shared.list(folder) }
+    static func exists(_ file: URL) -> Bool { MemoryFiles.shared.state(file) != nil }
+    static func files(under root: URL) -> [URL] { MemoryFiles.shared.files(under: root) }
+  #endif
+}
+
+extension Data {
+  init(disk file: URL) throws { self = try Disk.read(file) }
+  func save(to file: URL) throws { try Disk.write(self, to: file) }
+}
+
+#if !canImport(VaultMac)
+  extension Vault {
+    init(root: URL, cleaning: Bool = true) throws {
+      try self.init(root: root, files: MemoryFiles.shared, cleaning: cleaning)
+    }
+  }
+
+  extension Web {
+    init() {
+      self.init(
+        fetch: { _, _, _ in throw Failure("Tests send no requests") },
+        send: { _, _, _, _ in throw Failure("Tests send no requests") })
+    }
+  }
+
+  extension Service {
+    convenience init(
+      vault: Vault, web: Web = Web(), uptime: @escaping () -> TimeInterval,
+      date: @escaping () -> Date = { Date() }, maximumEntries: Int = 2000
+    ) {
+      self.init(vault: vault, web: web, clock: uptime, date: date, maximumEntries: maximumEntries)
+    }
+  }
+#endif

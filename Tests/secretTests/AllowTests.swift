@@ -2,6 +2,7 @@ import XCTest
 
 @testable import VaultCore
 @testable import VaultMac
+import VaultTesting
 @testable import secret
 
 final class AllowTests: XCTestCase {
@@ -31,7 +32,7 @@ final class AllowTests: XCTestCase {
   }
 
   func testActionFile() throws {
-    let file = Data(ActionTests.example.utf8)
+    let file = Data(Samples.action.utf8)
     func parse(_ text: String) throws -> AllowRequest {
       try parseAllow(text.split(separator: " ").map(String.init)) { path in
         XCTAssertEqual(path, "restart.json")
@@ -50,7 +51,7 @@ final class AllowTests: XCTestCase {
   }
 
   func testActionPrompts() throws {
-    let action = try Action(file: Data(ActionTests.example.utf8))
+    let action = try Action(file: Data(Samples.action.utf8))
     let rule = AccessRule(
       id: UUID(), agent: .codex, workspace: Workspace(path: "/work/app", device: 1, inode: 2),
       name: "app/dev/key", url: action.url, minutes: 0, kind: .action, action: action,

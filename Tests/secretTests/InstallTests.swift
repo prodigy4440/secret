@@ -2,6 +2,7 @@ import XCTest
 
 @testable import VaultCore
 @testable import VaultMac
+import VaultTesting
 @testable import secret
 
 final class InstallTests: XCTestCase {
