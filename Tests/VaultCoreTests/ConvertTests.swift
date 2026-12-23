@@ -44,7 +44,7 @@ final class ConvertTests: XCTestCase {
       root: root, files: files ?? Disk.system, cleaning: true, sealing: sealing,
       isUpdating: { update.isOpen })
     vault.prepare()
-    service = Service(vault: vault, uptime: { 1000 })
+    service = Service(vault: vault, uptime: { 1000 }, computer: PretendComputer())
     return vault
   }
   private func exchange(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
@@ -561,6 +561,34 @@ final class ConvertTests: XCTestCase {
       XCTAssertEqual(try send(.request(.grants(after: ""))), .grants([], damaged: [], more: false))
       try Disk.remove(root)
       try Vault(root: root).enroll(keys.record, uid: alice.uid)
+    }
+  }
+
+  func testOneBadFileKeepsNothingElseAway() throws {
+    for name in ["a", "b"] { try put(name, "one") }
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    let ids = try ["a", "b"].map { try record(of: $0, vault).lastPathComponent }
+    files.unreadable = Set(ids.flatMap { ["records/" + $0, "damaged/entry-" + $0] })
+    try start(files: files)
+    for id in ids { XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done) }
+    XCTAssertEqual(try names(), [])
+    // The note of each in turn, because either could come first.
+    for id in ids {
+      files.unreadable = ["notes/" + id]
+      try start(files: files)
+      XCTAssertEqual(try names(), ["a", "b"])
+      XCTAssertEqual(try damaged(), [])
+      guard case .challenge = try send(.request(.read(names: ["a"], purpose: .show))) else {
+        return XCTFail("Not asked")
+      }
+      _ = try exchange(.cancel)
+      XCTAssertTrue(Disk.exists(file("vault/damaged/note-" + id)))
+      for id in ids {
+        try Disk.system.rename(
+          file("vault/records/" + id), to: file("vault/damaged/entry-" + id))
+      }
     }
   }
 

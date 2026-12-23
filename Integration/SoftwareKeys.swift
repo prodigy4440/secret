@@ -90,6 +90,15 @@ package enum Platform {
     if setting["FIXTURE_SERVICE_DIES"] != nil { hosts.forEach { $0.stop() } }
   }
 
+  /// A test must not depend on whether somebody is using this Mac. Terminals are the real ones.
+  package static let computer: any Computer = TestComputer()
+  private struct TestComputer: Computer {
+    private let real = MacComputer()
+    func terminal(of process: Int32) -> Terminal? { real.terminal(of: process) }
+    func isPresent(_ uid: UserID) -> Bool? { access("/private/tmp/\(marker)-away", F_OK) != 0 }
+    func secondsAsleep() -> Double { 0 }
+  }
+
   /// Tests can keep the files of v0.7.0, as releases do for now. launchd passes no settings to the
   /// service, so service.sh uses a file.
   package static let sealing =

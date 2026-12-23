@@ -23,11 +23,13 @@ final class ModesTests: ServiceTestCase {
     XCTAssertEqual(try send(.proof(proof(challenge, request))), .done)
   }
   /// Uses an open credential the way the client does, without a fingerprint.
-  private func use(_ request: ServiceRequest, between: () throws -> Void = {}) throws -> ServiceMessage {
-    let reply = try send(.request(request))
+  private func use(
+    _ request: ServiceRequest, from peer: Peer? = nil, between: () throws -> Void = {}
+  ) throws -> ServiceMessage {
+    let reply = try send(.request(request), from: peer)
     guard case .unlock(let id, let locks, _) = reply else { throw Failure("Not open: \(reply)") }
     try between()
-    return try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }))
+    return try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }), from: peer)
   }
   private func listed(_ name: String) throws -> IsolatedEntry {
     guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))),
@@ -214,7 +216,7 @@ final class ModesTests: ServiceTestCase {
     try set("app/key", open)
     try Data("{".utf8).save(to: note("app/key"))
     vault = try openVault()
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     XCTAssertEqual(
       try isAsked(read("app/key")), "SETTINGS DAMAGED: show app/key in the terminal")
     XCTAssertNil(try listed("app/key").since)
@@ -327,6 +329,45 @@ final class ModesTests: ServiceTestCase {
     let again = try shownHistory().components(separatedBy: "times/1 show open app/key success")
     XCTAssertEqual(again.count, 2, "shown once")
   }
+  func testANewDayAlsoWritesWhatWasCountedAMomentAgo() throws {
+    try add("app/key")
+    try set("app/key", open)
+    now = 86_400 * 3 - 10
+    for _ in 0..<501 { _ = try use(read("app/key")) }
+    XCTAssertFalse(try history().contains("times/"))
+    now += 20
+    _ = try names()
+    XCTAssertTrue(try history().contains("times/1 show open app/key success"))
+  }
+
+  func testPagesOfTheHistoryFitTogether() throws {
+    try add("app/key")
+    try set("app/key", open)
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let filler = String(repeating: "x", count: 900)
+    for _ in 0..<30 { try sealed.record((0..<100).map { "2026-01-01T00:00:00Z old \(filler)\($0) success" }) }
+    for _ in 0..<501 { _ = try use(read("app/key")) }
+    let other = Peer(uid: alice.uid, connection: UUID())
+    var data = Data()
+    var pages = 0
+    while true {
+      guard case .history(let page, let more) = try send(.request(.history(skip: data.count))) else {
+        return XCTFail("No history")
+      }
+      data += page
+      pages += 1
+      // Meanwhile the hour ends, something else is written, and somebody else reads it.
+      now += 3601
+      _ = try use(read("app/key"), from: other)
+      _ = try send(.request(.history(skip: 0)), from: other)
+      guard more else { break }
+    }
+    XCTAssertGreaterThan(pages, 1)
+    let text = String(decoding: data, as: UTF8.self)
+    XCTAssertEqual(text.components(separatedBy: "times/1 show open app/key success").count, 2)
+    XCTAssertTrue(text.split(separator: "\n").allSatisfy { $0.hasPrefix("20") })
+  }
+
   /// What the user sees, which can be several pages.
   private func shownHistory() throws -> String {
     var data = Data()
@@ -455,7 +496,7 @@ final class ModesTests: ServiceTestCase {
     vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
     try vault.unlock(
       with: vault.locks(uid: alice.uid).map { try keys.open($0.lock, for: .index) }, uid: alice.uid)
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     let request = read("app/key")
     let challenge = try challenge(request)
     files.closed = "notes"

@@ -1,6 +1,7 @@
 import XCTest
 
 @testable import VaultCore
+import VaultTesting
 #if canImport(VaultMac)
   @testable import VaultMac
 #endif
@@ -41,7 +42,7 @@ class ServiceLoginTests: ServiceTestCase {
   }
   private func restart() throws {
     vault = try openVault()
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
   }
 
   // MARK: Usernames
@@ -285,7 +286,7 @@ class ServiceLoginTests: ServiceTestCase {
         // Nothing more reaches the disk, as after a real crash.
         if left <= 0 { throw Crash() }
       }
-      service = Service(vault: vault, uptime: { self.now })
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
       let reply = try approve(.renameLogin(from: "site", to: "new", code: true))
       try restart()
       let found = try names()
@@ -317,12 +318,12 @@ class ServiceLoginTests: ServiceTestCase {
         count += $0 == step ? 1 : 0
         if $0 == step && count == number { throw Problem() }
       }
-      service = Service(vault: vault, uptime: { self.now })
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
       assertFailed(try approve(rename))
       XCTAssertEqual(try names(), ["site/otp", "site/password"], "\(step) \(number)")
     }
     vault.reached = { if $0 == .deleting { throw Problem() } }
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     assertFailed(try approve(rename), "secret login delete site --yes")
     try restart()
     XCTAssertEqual(try names(), ["new/otp", "new/password", "site/otp", "site/password"])
@@ -334,7 +335,7 @@ class ServiceLoginTests: ServiceTestCase {
     struct Crash: Error {}
     try addLogin("site")
     vault.reached = { if $0 == .deleted { throw Crash() } }
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     assertFailed(try approve(.deleteLogin(name: "site", code: true)), "Run the command again")
     try restart()
     XCTAssertEqual(try names(), ["site/password"])

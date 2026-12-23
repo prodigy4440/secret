@@ -11,3 +11,4 @@ DerivedData/
 /dist/
 .vscode/
 /audit/
+__pycache__/

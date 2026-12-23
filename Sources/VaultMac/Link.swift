@@ -58,6 +58,26 @@ package final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sen
     super.init()
     if let requirement { listener.setConnectionCodeSigningRequirement(requirement) }
     listener.delegate = self
+    service.watch = { [weak self] in self?.watch() }
+  }
+
+  private let watching = DispatchQueue(label: "watching")
+  private var timer: DispatchSourceTimer?
+
+  /// Looks every two seconds whether the user has left, but only while that would end something.
+  private func watch() {
+    watching.async { [self] in
+      guard timer == nil else { return }
+      let new = DispatchSource.makeTimerSource(queue: watching)
+      new.schedule(deadline: .now() + 2, repeating: 2)
+      new.setEventHandler { [weak self] in
+        guard let self, !service.checkPresence() else { return }
+        timer?.cancel()
+        timer = nil
+      }
+      timer = new
+      new.resume()
+    }
   }
 
   /// For tests: connections ever accepted.
@@ -73,7 +93,8 @@ package final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sen
   }
 
   package func listener(_ listener: NSXPCListener, shouldAcceptNewConnection new: NSXPCConnection) -> Bool {
-    let peer = Peer(uid: new.effectiveUserIdentifier, connection: UUID())
+    let peer = Peer(
+      uid: new.effectiveUserIdentifier, connection: UUID(), process: new.processIdentifier)
     let (accepted, closing) = lock.withLock { () -> (Bool, NSXPCConnection?) in
       let mine = open[peer.uid, default: [:]]
       var closing: UUID?

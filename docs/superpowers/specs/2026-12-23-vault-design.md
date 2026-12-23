@@ -96,6 +96,8 @@ A process without a terminal gets no session, and is asked every time. Agents of
 - Any program in that terminal, including an agent and jobs started earlier in the background.
 - A program elsewhere that can type into that terminal. `tmux` and `screen` allow this to every program of the same user. Terminal apps allow it to programs with macOS's Automation permission.
 
+- A program left over from a closed terminal, if the terminal's first program ignores the closing. Usually that is a shell, which ends. macOS shows the difference only to the user's own programs, not to the service.
+
 Setup and the README say so, and advise `ask` for anything valuable.
 
 If the service cannot tell whether the screen is locked, it treats every `session` as `ask`.

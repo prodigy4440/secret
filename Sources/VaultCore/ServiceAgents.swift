@@ -179,11 +179,12 @@ extension Service {
       } else {
         try vault.record(
           "\(label)/\(waiting.leased ? "reused" : "approved")", [grant.name], "success", uid: uid)
-        if !waiting.leased {
+        if !waiting.leased, canLast(waiting, uid: uid) {
           leases.allow(
             name: grant.name, grant: grant.id, limits: try limits(grant, uid: uid),
             revision: entry.details.revision, connection: peer.connection, uid: uid,
             minutes: grant.minutes, changes: false, now: uptime())
+          startWatching()
         }
         work = try read(
           grant.url ?? "", token: token, fields: use.how == .fetch ? grant.fields : nil,
@@ -306,10 +307,12 @@ extension Service {
 
   // MARK: History
 
-  package func history(skip: Int, uid: UserID) throws -> ServiceMessage {
+  func history(skip: Int, for peer: Peer) throws -> ServiceMessage {
     guard skip >= 0 else { throw Failure("Unsupported message") }
-    let rest = try shownHistory(skip: skip, uid: uid).dropFirst(skip)
-    return .history(Data(rest.prefix(Self.historyPart)), more: rest.count > Self.historyPart)
+    let rest = try shownHistory(skip: skip, for: peer).dropFirst(skip)
+    let more = rest.count > Self.historyPart
+    if !more { shown[peer] = nil }
+    return .history(Data(rest.prefix(Self.historyPart)), more: more)
   }
 }
 

@@ -79,6 +79,11 @@ state=$("$probe" state "$label")
 expect "the service runs in the expected account" "account=$account" "${state%% *}"
 if [[ $state = *screen=unlocked* || $state = *screen=locked* ]]; then ok "the service can tell whether the screen is locked"
 else bad "the service can tell whether the screen is locked: $state"; fi
+# The service must see the same user as macOS does here. Without anyone at the Mac, it says so.
+console=$(stat -f %u /dev/console)
+if [[ $console = 0 || $console = 88 ]]; then skip "who is logged in: nobody is at this Mac"
+elif [[ $state = *users=$console* ]]; then ok "the service can tell who is logged in"
+else bad "the service can tell who is logged in: $state"; fi
 if python3 -I - "$probe" "$label" <<'P'
 import os, pty, signal, subprocess, sys, time
 

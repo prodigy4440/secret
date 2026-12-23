@@ -1,0 +1,77 @@
+import Foundation
+
+/// A terminal session, as the operating system reports it. Process numbers are used again, so the time
+/// when its first process started belongs to it.
+package struct Terminal: Hashable, Sendable {
+  package let leader: Int32
+  package let started: String
+  package let device: Int32
+
+  package init(leader: Int32, started: String, device: Int32) {
+    self.leader = leader
+    self.started = started
+    self.device = device
+  }
+}
+
+/// What the service has to know about the computer and its user.
+package protocol Computer: Sendable {
+  /// Nil for a process without a terminal, or that is gone.
+  func terminal(of process: Int32) -> Terminal?
+  /// Whether this user is logged in at the computer itself and the screen is not locked. Nil if that
+  /// cannot be told.
+  func isPresent(_ uid: UserID) -> Bool?
+  /// How long the computer has slept since it started.
+  func secondsAsleep() -> Double
+}
+
+/// Knows nothing, so nothing is ever covered by an earlier approval.
+package struct UnknownComputer: Computer {
+  package init() {}
+  package func terminal(of process: Int32) -> Terminal? { nil }
+  package func isPresent(_ uid: UserID) -> Bool? { nil }
+  package func secondsAsleep() -> Double { 0 }
+}
+
+/// Approvals that cover one credential in one terminal for a while. Kept in memory only.
+struct Sessions {
+  private struct Key: Hashable {
+    let uid: UserID
+    /// The entry's own number, so that another one with its name is not covered.
+    let entry: String
+    let terminal: Terminal
+  }
+  private struct Session {
+    let revision: UUID
+    let limits: Limits
+    let deadline: TimeInterval
+  }
+  private var sessions: [Key: Session] = [:]
+
+  var users: Set<UserID> { Set(sessions.keys.map(\.uid)) }
+
+  mutating func allow(_ entry: Vault.Entry, in terminal: Terminal, uid: UserID, now: TimeInterval) {
+    guard entry.limits.mode == .session, let minutes = entry.limits.minutes,
+      Limits.minutes.contains(minutes), !production(entry.details.name)
+    else { return }
+    sessions[Key(uid: uid, entry: entry.id, terminal: terminal)] = Session(
+      revision: entry.details.revision, limits: entry.limits, deadline: now + Double(minutes * 60))
+  }
+
+  func covers(_ entry: Vault.Entry, in terminal: Terminal, uid: UserID, now: TimeInterval) -> Bool {
+    guard entry.limits.mode == .session,
+      let session = sessions[Key(uid: uid, entry: entry.id, terminal: terminal)]
+    else { return false }
+    return session.revision == entry.details.revision && session.limits == entry.limits
+      && now < session.deadline
+  }
+
+  mutating func end(uid: UserID) { sessions = sessions.filter { $0.key.uid != uid } }
+
+  /// Drops those whose time is up or whose terminal is closed.
+  mutating func clean(now: TimeInterval, _ computer: any Computer) {
+    sessions = sessions.filter {
+      now < $0.value.deadline && computer.terminal(of: $0.key.terminal.leader) == $0.key.terminal
+    }
+  }
+}

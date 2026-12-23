@@ -988,6 +988,10 @@ def modes_and_notices():
     run("edit", "app/a", "--mode", "open", steps=[("Type open", "yes\n")], ok=False)
     assert "Mode ask\n" in run("info", "app/a")
     run("edit", "app/a", "--mode", "session", "--minutes", "60")
+    # In a real terminal, one approval also covers later uses there, and says so.
+    assert "allow any use in this terminal for 60 minutes" in run("get", "app/a")
+    assert "allow any use" not in run("rotate", "app/a", steps=[("Enter", "made-up\n")])
+    assert "has ended" in run("lock", FIXTURE_SERVICE_DENY="1")
     assert "session, 60 minutes" in run("info", "app/a") and "app/a (isolated, session)" in run("list")
     for bad in (["session", "--minutes", "4"], ["open", "--minutes", "5"], ["never"], ["session", "--minutes"]):
         run("edit", "app/a", "--mode", *bad, ok=False)

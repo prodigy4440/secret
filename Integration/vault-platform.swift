@@ -28,6 +28,17 @@ func isLocked() -> Bool? {
     .takeRetainedValue() as? Bool
 }
 
+/// Users who are logged in at the Mac itself. Nil if macOS does not say.
+func consoleUsers() -> [UInt32]? {
+  let root = IORegistryGetRootEntry(kIOMainPortDefault)
+  defer { IOObjectRelease(root) }
+  let users =
+    IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, nil, 0)?
+    .takeRetainedValue() as? [[String: Any]]
+  return users?.filter { $0["kCGSSessionOnConsoleKey"] as? Bool == true }
+    .compactMap { ($0["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value }
+}
+
 /// Seconds this Mac has slept since it started.
 func asleep() -> Double {
   // The clock that stops during sleep comes first. Otherwise it can be ahead on a Mac that never slept.
@@ -48,7 +59,8 @@ final class Server: NSObject, Look, NSXPCListenerDelegate {
   }
   func state(reply: @escaping (String) -> Void) {
     let locked = isLocked().map { $0 ? "locked" : "unlocked" } ?? "unknown"
-    reply("account=\(geteuid()) screen=\(locked) slept=\(Int(asleep()))")
+    let users = consoleUsers().map { $0.map(String.init).joined(separator: ",") } ?? "unknown"
+    reply("account=\(geteuid()) screen=\(locked) users=\(users) slept=\(Int(asleep()))")
   }
   func listener(_ listener: NSXPCListener, shouldAcceptNewConnection new: NSXPCConnection) -> Bool {
     new.exportedInterface = NSXPCInterface(with: Look.self)

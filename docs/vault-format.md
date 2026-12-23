@@ -200,6 +200,6 @@ deleted instead. A note that was set aside is `note-ID`.
   note.
 - One damaged file never blocks the others. A file in `records/` that is not a credential, but has a note,
   is a damaged credential.
-- If the index key in one copy of the key file opens no note and no record, the other copy is tried.
+- If the index key in one copy of the key file opens no settings, note or record, the other copy is tried.
 - If two credentials have the same name, neither is used.
 - A file that cannot be read for now, such as when too many files are open, is not damaged.

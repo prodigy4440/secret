@@ -1,0 +1,15 @@
+import VaultCore
+
+/// A computer whose user can come and go.
+package final class PretendComputer: Computer, @unchecked Sendable {
+  package var terminals: [Int32: Terminal] = [:]
+  /// Who sits in front of an unlocked screen, or nil if nobody can tell.
+  package var present: Set<UserID>? = [501, 502]
+  package var slept = 0.0
+
+  package init() {}
+
+  package func terminal(of process: Int32) -> Terminal? { terminals[process] }
+  package func isPresent(_ uid: UserID) -> Bool? { present.map { $0.contains(uid) } }
+  package func secondsAsleep() -> Double { slept }
+}

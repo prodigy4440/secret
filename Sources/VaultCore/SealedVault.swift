@@ -139,6 +139,11 @@ package final class SealedVault {
 
   /// Whether a key fits what is in this vault. A new vault has nothing to compare it with.
   private func opensSomething(_ key: SymmetricKey) throws -> Bool {
+    if let data = try? read(settingsFile),
+      (try? Record.open(data, .settings, id: Self.settingsID, key: key)) != nil
+    {
+      return true
+    }
     var found = false
     for (folder, kinds) in [(notes, [.note]), (records, [.credential, .grant, .unresolved])]
       as [(URL, [Record.Kind])]
@@ -485,29 +490,30 @@ package final class SealedVault {
   /// Brings back what was set aside and can be read again. A credential comes back only if its name is
   /// free, and then asks every time. An agent's access was meant to end, so it is deleted.
   func takeBack() throws {
-    for id in try setAsideIDs() {
-      let file = damagedFolder.appendingPathComponent("entry-" + id)
-      switch try? kindOfSetAside(id) {
-      case .credential:
-        guard let name = try? details(id, in: damagedFolder, key: opened()).name,
-          (try? checkFree(name)) != nil
-        else { continue }
-        try deleteGrants(of: id)
-        if var note = try readableNote(id), note.limits != .strictest {
-          note.limits = .strictest
+    // A problem with one keeps no other away.
+    for id in try setAsideIDs() { try? takeBack(id) }
+  }
+
+  private func takeBack(_ id: String) throws {
+    let file = damagedFolder.appendingPathComponent("entry-" + id)
+    switch try kindOfSetAside(id) {
+    case .credential:
+      try checkFree(details(id, in: damagedFolder, key: opened()).name)
+      try deleteGrants(of: id)
+      do {
+        if var note = try readableNote(id), note.limits.mode != .ask {
+          (note.limits.mode, note.limits.minutes) = (.ask, nil)
           try save(note, id: id)
         }
-      case .unresolved: break
-      case .grant:
-        try files.delete(file)
-        try files.flush(damagedFolder)
-        continue
-      default: continue
-      }
-      try files.rename(file, to: records.appendingPathComponent(id))
-      try files.flush(records)
-      try files.flush(damagedFolder)
+      } catch { try setSettingsAside(id) }
+    case .grant:
+      try files.delete(file)
+      return try files.flush(damagedFolder)
+    default: break
     }
+    try files.rename(file, to: records.appendingPathComponent(id))
+    try files.flush(records)
+    try files.flush(damagedFolder)
   }
 
   /// Throws `Damaged` if it is nothing that this vault wrote.

@@ -60,7 +60,9 @@ class ServiceAgentTests: ServiceTestCase {
     return sealed.folder.appendingPathComponent("records/" + id)
   }
   func restart() {
-    service = Service(vault: vault, web: site.web, uptime: { self.now }, date: { self.date })
+    service = Service(
+      vault: vault, web: site.web, uptime: { self.now }, date: { self.date },
+      computer: PretendComputer())
   }
 
   func rule(
@@ -272,6 +274,59 @@ class ServiceAgentTests: ServiceTestCase {
     let good = try grant(rule(.fetch))
     site.during = { _ = try? self.send(.request(.revoke(.all)), from: Peer(uid: 501, connection: UUID())) }
     assertDenied(try approve(use(good, .fetch)))
+  }
+
+  func testShortApprovalsEndWhenTheUserLeaves() throws {
+    let computer = PretendComputer()
+    service = Service(
+      vault: vault, web: site.web, uptime: { self.now }, date: { self.date }, computer: computer)
+    let request = use(try grant(rule(minutes: 5)))
+    func isAsked() throws -> Bool {
+      switch try send(.request(request)) {
+      case .challenge:
+        now += 61
+        _ = try send(.cancel)
+        return true
+      case .unlock(let id, let locks, _):
+        let reply = try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }))
+        XCTAssertEqual(result(reply).audit, "success")
+        return false
+      case let other: throw Failure("Unexpected: \(other)")
+      }
+    }
+    XCTAssertEqual(result(try approve(request)).audit, "success")
+    XCTAssertFalse(try isAsked())
+    XCTAssertEqual(try send(.request(.lock), from: bob), .done)
+    XCTAssertFalse(try isAsked())
+    XCTAssertEqual(try send(.request(.lock)), .done)
+    XCTAssertTrue(try isAsked())
+
+    // Releases keep what v0.7.0 does, until they have an encrypted vault.
+    let ways: [() -> Void] = [
+      { computer.present = [] }, { computer.present = nil }, { computer.slept += 60 },
+    ]
+    for leave in ways {
+      try approve(request)
+      XCTAssertFalse(try isAsked())
+      leave()
+      XCTAssertEqual(service.checkPresence(), false)
+      computer.present = [501, 502]
+      XCTAssertEqual(try isAsked(), sealing)
+      XCTAssertEqual(try send(.request(.lock)), .done)
+    }
+    // Also while the prompt is shown.
+    let shown = try challenge(request)
+    computer.slept += 60
+    XCTAssertEqual(result(try send(.proof(proof(shown, request)))).audit, "success")
+    XCTAssertEqual(try isAsked(), sealing)
+    XCTAssertEqual(try send(.request(.lock)), .done)
+    now += 61
+    let again = try challenge(request)
+    computer.present = []
+    XCTAssertEqual(service.checkPresence(), sealing)
+    computer.present = [501, 502]
+    XCTAssertEqual(result(try send(.proof(proof(again, request)))).audit, "success")
+    XCTAssertEqual(try isAsked(), sealing)
   }
 
   func testAUseByAnAgentCountsEvenIfItCannotBeNoted() throws {

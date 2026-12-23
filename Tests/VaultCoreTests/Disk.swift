@@ -72,9 +72,12 @@ extension Data {
   extension Service {
     convenience init(
       vault: Vault, web: Web = Web(), uptime: @escaping () -> TimeInterval,
-      date: @escaping () -> Date = { Date() }, maximumEntries: Int = 2000
+      date: @escaping () -> Date = { Date() }, maximumEntries: Int = 2000,
+      computer: any Computer = UnknownComputer()
     ) {
-      self.init(vault: vault, web: web, clock: uptime, date: date, maximumEntries: maximumEntries)
+      self.init(
+        vault: vault, web: web, clock: uptime, date: date, maximumEntries: maximumEntries,
+        computer: computer)
     }
   }
 #endif

@@ -486,11 +486,12 @@ final class Places {
 
   private static let commands: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
-    "info", "login", "move", "notices", "otp", "pick", "protect", "rename", "restore", "rotate", "set",
+    "info", "lock", "login", "move", "notices", "otp", "pick", "protect", "rename", "restore", "rotate",
+    "set",
     "unprotect",
     "vault",
   ]
-  private static let reading: Set = ["backup", "broker", "copy", "get", "info", "notices", "pick"]
+  private static let reading: Set = ["backup", "broker", "copy", "get", "info", "lock", "notices", "pick"]
   /// Whether this command holds the lock.
   private var changing = false
 
@@ -539,7 +540,7 @@ final class Places {
       return (nil, false)
     }
     if case .none = service {
-      guard !["notices", "vault"].contains(command) else {
+      guard !["lock", "notices", "vault"].contains(command) else {
         throw Failure("The service is not installed. Run secret service install")
       }
       return (args, login)
@@ -644,6 +645,11 @@ final class Places {
       return (true, args)
     case ("vault", 2...):
       try vaultCommand(Array(args.dropFirst()))
+      return (true, args)
+    case ("lock", 1):
+      // Must work at once, whatever else is going on.
+      try change(.lock)
+      print("Every session and every approval of an agent has ended")
       return (true, args)
     case ("notices", _):
       try notices(Array(args.dropFirst()))

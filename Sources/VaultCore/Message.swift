@@ -79,6 +79,8 @@ package enum ServiceRequest: Codable, Equatable {
   /// Uses of open credentials.
   case notices
   case clearNotices
+  /// Ends every session and every approval that agents still have. Needs no approval.
+  case lock
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
 }
