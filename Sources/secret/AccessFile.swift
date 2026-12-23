@@ -10,6 +10,12 @@ struct AccessFile {
   /// Changes whenever many grants are revoked, so that one being approved right then is dropped.
   private var revocation: URL { directory.appendingPathExtension("revoked") }
   private func lastRevocation() -> Data? { try? Data(contentsOf: revocation) }
+  func dropOpenApprovals() throws {
+    try FileManager.default.createDirectory(
+      at: revocation.deletingLastPathComponent(), withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    try Data(UUID().uuidString.utf8).write(to: revocation, options: .atomic)
+  }
 
   private func grantFiles() throws -> [URL] {
     guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
@@ -40,6 +46,25 @@ struct AccessFile {
     try grantFiles().map(load).sorted { $0.id.uuidString < $1.id.uuidString }
   }
 
+  /// Like `rules`, but one bad file does not hide the others.
+  func readable() throws -> (rules: [AccessRule], damaged: [URL]) {
+    var rules: [AccessRule] = []
+    var damaged: [URL] = []
+    for url in try grantFiles() {
+      if let rule = try? load(url) { rules.append(rule) } else { damaged.append(url) }
+    }
+    return (rules, damaged)
+  }
+
+  /// Whether a file that cannot be used now could allow access to `name` later.
+  func couldAllow(_ name: String, _ url: URL) -> Bool {
+    let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    // Such a file is never used.
+    if let info, info.isRegularFile != true || info.isSymbolicLink == true { return false }
+    guard let data = try? Data(contentsOf: url) else { return true }
+    return GrantFormat.couldAllow(name, data)
+  }
+
   /// Removes matching grants, even if another file is damaged or the history cannot be written.
   func revoke(_ filter: GrantFilter, audit: Audit) throws -> (count: Int, damaged: [String]) {
     var count = 0
@@ -48,12 +73,7 @@ struct AccessFile {
     var marked = true
     if case .one = filter {
     } else {
-      do {
-        try FileManager.default.createDirectory(
-          at: revocation.deletingLastPathComponent(), withIntermediateDirectories: true,
-          attributes: [.posixPermissions: 0o700])
-        try Data(UUID().uuidString.utf8).write(to: revocation, options: .atomic)
-      } catch { marked = false }
+      do { try dropOpenApprovals() } catch { marked = false }
     }
     for url in try grantFiles() {
       let rule = try? load(url)

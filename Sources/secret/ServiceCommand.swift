@@ -27,6 +27,13 @@ enum ServiceCommand {
       try approve()
       print("\(Platform.sealing ? "Approving" : "Touch ID") works with isolated credentials.")
     case ["uninstall"]: try uninstall()
+    #if FIXTURE
+      // Parts of `install` that need no administrator.
+      case ["finish-setup"]: finishSetup()
+      case ["choose-ways"]:
+        let ways = try chooseWays()
+        print([ways.touchID ? "touch" : "", ways.passphrase ? "passphrase" : ""].joined(separator: " "))
+    #endif
     // Started by launchd, or by the commands above.
     case ["run"]: try serve()
     case ["health"]:
@@ -94,15 +101,19 @@ enum ServiceCommand {
       Continue only if you trust this program. Your existing credentials are not changed.
       """)
     try ask("yes", "Type yes to continue: ")
-    let hasTouchID = Platform.hasTouchID || !Platform.sealing
+    let ways = try chooseWays()
     let hasChip = Platform.hasChip || !Platform.sealing
-    let keys = hasChip ? try EnclaveKeys.create(touchID: hasTouchID) : nil
+    let keys = hasChip ? try EnclaveKeys.create(touchID: ways.touchID) : nil
     let admin = try administrator("install", program: program, hashes: hashes)
     try send(keys, to: admin)
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      if !hasChip { try createVault(during: admin) } else if !hasTouchID { try addPassphrase(during: admin) }
+      if !hasChip {
+        try createVault(during: admin)
+      } else if ways.passphrase {
+        try addPassphrase(during: admin)
+      }
       print(Platform.sealing ? "Approve this to finish." : "Approve Touch ID to finish.")
       try approve()
     } catch {
@@ -114,6 +125,38 @@ enum ServiceCommand {
     guard admin.wait() == 0 else { throw Failure("The service was not installed") }
     print("The service is installed.")
     linkProgram()
+    if Platform.sealing { finishSetup() }
+  }
+
+  /// Either one is enough later, and `enroll` can change them.
+  private static func chooseWays() throws -> (touchID: Bool, passphrase: Bool) {
+    guard Platform.sealing else { return (true, false) }
+    guard Platform.hasTouchID else { return (false, true) }
+    print(
+      """
+
+      How do you want to approve?
+        1  Touch ID (recommended)
+        2  A passphrase
+        3  Both
+      With both, either one is enough, so your credentials are only as safe as the weaker one. A program can
+      show a false window and learn a passphrase, but not a fingerprint.
+      """)
+    FileHandle.standardOutput.write(Data("Type a number, or press Return for 1: ".utf8))
+    switch readLine() {
+    case "", "1": return (true, false)
+    case "2": return (false, true)
+    case "3": return (true, true)
+    default: throw Denied("Cancelled")
+    }
+  }
+
+  /// The service is already installed, so a problem here must not look like a failed installation.
+  private static func finishSetup() {
+    do { try Places(Store()).setUpVault() } catch {
+      print("\(error)")
+      print("The service works. To continue later, run secret vault default and secret vault import")
+    }
   }
 
   private static func status() throws {
@@ -233,12 +276,18 @@ enum ServiceCommand {
     guard enrolled else {
       guard Platform.hasChip else {
         try createVault()
-        return try checkApproval()
+        try checkApproval()
+        return finishSetup()
       }
       let hasTouchID = Platform.hasTouchID
-      try sendKeys(EnclaveKeys.create(touchID: hasTouchID))
-      if chosen == .passphrase || !hasTouchID { try addPassphrase() }
-      return try checkApproval()
+      let ways =
+        try chosen == nil
+        ? chooseWays() : (touchID: hasTouchID, passphrase: chosen == .passphrase || !hasTouchID)
+      try sendKeys(EnclaveKeys.create(touchID: ways.touchID))
+      // `chooseWays` has already warned about using both.
+      if ways.passphrase { try addPassphrase(besides: chosen == .passphrase && hasTouchID) }
+      try checkApproval()
+      return finishSetup()
     }
     let reply = try client.send(.request(.ways))
     if case .failed(let text, _) = reply { throw Failure(text) }

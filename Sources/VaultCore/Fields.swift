@@ -3,7 +3,7 @@ import Foundation
 /// Response fields the user approved, written as dot paths into JSON objects.
 package struct FieldList: Hashable {
   static let maximumText = 256
-  let paths: [String]
+  package let paths: [String]
 
   package init(_ text: String) throws {
     let paths = text.split(separator: ",", omittingEmptySubsequences: false).map(String.init)

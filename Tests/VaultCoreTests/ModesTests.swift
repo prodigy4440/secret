@@ -79,6 +79,7 @@ final class ModesTests: ServiceTestCase {
       // These always need an approval.
       for request: ServiceRequest in [
         .read(names: ["app/key"], purpose: .move), .compare(name: "app/key", value: "value-one"),
+        .moveIn(names: ["app/key"], limits: [.strictest]),
         .delete(name: "app/key"), .rename(name: "app/key", to: "b"), .rotate(name: "app/key", value: "two"),
         .describe(name: "app/key", text: "x"), .setUsername(name: "app/key", username: "x"),
         .protect(name: "app/key", rule: "https://a.example/me"),

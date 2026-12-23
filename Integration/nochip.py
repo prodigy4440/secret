@@ -19,8 +19,8 @@ store.write_text("{}")
 RIGHT = "a made-up passphrase"
 
 
-def run(*args, typed=RIGHT, steps=(), ok=True):
-    settings = {"FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault), "FIXTURE_NO_CHIP": "1"}
+def run(*args, typed=RIGHT, steps=(), ok=True, **more):
+    settings = {"FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault), "FIXTURE_NO_CHIP": "1", **more}
     if typed:
         settings["FIXTURE_PASSPHRASE"] = typed
     status, output = terminals.drive(program, args, steps, settings, 30)
@@ -53,6 +53,24 @@ opened = run("edit", "app/one", "--mode", "open", steps=[("Type open", "open\n")
 assert "stays in memory" in opened, opened
 free = value("app/one")
 assert "Service prompt: " not in free and "Passphrase window: " in free, free
+
+# An interrupted move can be finished in either direction.
+YES = [("Type yes", "yes\n")]
+run("generate", "app/two")
+before = value("app/two").split("<", 1)[1].split(">")[0]
+def move(target, **more):
+    return run("move", "app/two", "--to", target, steps=YES if target == "service" else (), **more)
+
+
+for start, first in (("service", "keychain"), ("keychain", "service")):
+    for last in ("service", "keychain"):
+        for step in ("saved", "verified"):
+            if ("app/two" in json.loads(store.read_text())) != (start == "keychain"):
+                move(start)
+            move(first, ok=False, FIXTURE_STOP_MOVE=step)
+            out = move(last)
+            assert ("app/two" in json.loads(store.read_text())) == (last == "keychain"), out
+            assert before in value("app/two"), (start, last, step)
 
 for file in vault.rglob("*"):
     if file.is_file():

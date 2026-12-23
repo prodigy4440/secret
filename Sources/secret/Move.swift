@@ -6,9 +6,9 @@ import VaultMac
 /// `secret move`. Each entry is copied, opened again and compared before the original is deleted,
 /// so an interruption can leave two equal copies but never none.
 struct Move {
-  enum Step: String { case starting, saved, verified }
+  enum Step: String { case starting, approved, marked, saved, verified, ended, deleted }
   let places: Places
-  private var store: Store { places.store }
+  var store: Store { places.store }
 
   func run(_ args: [String]) throws {
     let names = Array(args.dropLast(2))
@@ -34,13 +34,13 @@ struct Move {
   }
 
   /// An entry without a rule gets the service's normal one, which asks every time.
-  private func details(_ name: String) throws -> (description: String, rule: String) {
+  func details(_ name: String) throws -> (description: String, rule: String) {
     let rule = try store.policy(name)
     let text = try store.attributes(name)[kSecAttrComment as String] as? String ?? ""
     return (text, rule.isEmpty ? "touch" : rule)
   }
 
-  private func check(_ name: String, equals entry: IsolatedEntry) throws {
+  func check(_ name: String, equals entry: IsolatedEntry) throws {
     let login = try details(name)
     guard login.description.hasSameBytes(as: entry.description),
       login.rule.hasSameBytes(as: entry.rule)
@@ -50,32 +50,58 @@ struct Move {
   /// History shows a refusal for every name it covered.
   private func approve<T>(_ names: [String], _ work: () throws -> T) throws -> T {
     do { return try work() } catch {
+      // The service has its own history, and the vault's names belong in no other file.
+      if Platform.sealing { throw error }
       for name in names { try store.audit.begin("move", name, native: false) }
       throw error
     }
   }
 
-  /// Runs `work` for each name, and says how far it got if one fails.
-  private func each(_ names: [String], _ work: (String) throws -> Void) throws {
+  /// An entry that cannot be moved, but does not stop the others.
+  struct Staying: Error { let reason: String }
+
+  /// Runs `work` for each name, and says how far it got if one fails. `done` were moved before, of
+  /// `total`. Returns those that stay.
+  @discardableResult
+  func each(_ names: [String], after done: Int = 0, of total: Int? = nil, _ work: (String) throws -> Void)
+    throws -> [Problem]
+  {
+    var staying: [Problem] = []
+    if Platform.sealing { try Unfinished.add(nil) }
+    try Platform.reached(.marked)
     for (index, name) in names.enumerated() {
       do {
-        try store.audit.begin("move", name, native: false)
-        try Unfinished.add(name)
+        if !Platform.sealing {
+          try store.audit.begin("move", name, native: false)
+          try Unfinished.add(name)
+        }
         try work(name)
         Unfinished.remove(name)
         store.audit.finish("success")
+      } catch let error as Staying {
+        staying.append(Problem(name: name, reason: error.reason))
+        continue
       } catch {
         let message =
-          "Moved \(index) of \(names.count), then stopped at \(name): \(error). "
-          + "No credential was lost."
+          "Moved \(done + index - staying.count) of \(total ?? names.count), then stopped at \(name): \(error). "
+          + "No credential was lost." + (Platform.sealing ? " To continue, run the command again." : "")
         if error is Denied { throw Denied(message) }
         throw Failure(message)
       }
       print("Moved \(name)")
     }
+    if Platform.sealing { places.forgetFinishedMoves() }
+    return staying
   }
 
   // MARK: To the service
+
+  func checkFits(_ name: String, description: String) throws {
+    try Places.checkLength(name)
+    guard description.utf8.count <= 1024, !hasHiddenText(description) else {
+      throw Failure("Shorten the description of \(name) first, with secret edit")
+    }
+  }
 
   private func toService(_ requested: [String]) throws {
     let login = Set(try store.names())
@@ -86,14 +112,11 @@ struct Move {
         print("\(name) is already isolated")
         continue
       }
-      try Places.checkLength(name)
-      let text = try details(name).description
-      guard text.utf8.count <= 1024, !hasHiddenText(text) else {
-        throw Failure("Shorten the description of \(name) first, with secret edit")
-      }
+      try checkFits(name, description: details(name).description)
       names.append(name)
     }
     guard !names.isEmpty else { return }
+    if Platform.sealing { return try toVault(names) }
     print("Moving to the isolated service: \(names.joined(separator: ", "))")
     print(
       """
@@ -191,6 +214,7 @@ struct Move {
       if !login.contains(name) {
         let copy = BackupEntry(
           name: name, value: value, description: entry.description, rule: entry.rule)
+        try places.freeName(name)
         guard try store.create(copy) else {
           throw Failure("An entry with this name appeared in the login Keychain")
         }
@@ -200,6 +224,7 @@ struct Move {
       guard try store.read(name).hasSameBytes(as: value) else { throw Failure.differ(name) }
       try Platform.reached(.verified)
       _ = try places.request(.finishMove(name: name))
+      try Platform.reached(.deleted)
     }
   }
 }

@@ -560,6 +560,33 @@ check "delete" isolated delete setup/one --yes
 if service "$link" uninstall uninstall; then ok "uninstall"; else bad "uninstall"; fi
 check "nothing left" absent
 rm -f "$plan-no-chip" "$plan-passphrase" "$link"
+
+echo "Checking setup with the encrypted vault"
+mkdir "$work/setup"
+echo '{"moving/in":{"value":"made-up","description":"","rule":""}}' > "$work/setup/store.json"
+setup() ( # typed answers
+  cd "$work/setup"
+  printf '%b' "$1" | FIXTURE_STORE="$work/setup/store.json" "$secret" service install > "$work/output" 2>&1
+)
+after_setup() (cd "$work/setup" && FIXTURE_STORE="$work/setup/store.json" "$link" "$@")
+if ! setup 'yes\n9\n' && says "How do you want to approve?"; then ok "needs a way to approve"; else bad "needs a way to approve"; fi
+check "nothing was changed" absent
+pass "too short"
+if ! setup 'yes\n2\n' && says "not installed"; then ok "a short passphrase is refused"; else bad "a short passphrase is refused"; fi
+check "nothing is left" absent
+pass "$one"
+# Only a passphrase, sessions as the default, then the import with a backup that exists.
+if setup 'yes\n2\n1\nyes\nyes\n\n' && says "Moved 1 credential into the vault"; then ok "setup with a passphrase"; else bad "setup with a passphrase"; fi
+check "gone from the login store" test "$(cat "$work/setup/store.json")" = "{}"
+check "it opens" after_setup run --env V=moving/in -- /bin/sh -c 'test "$V" = made-up'
+if after_setup info moving/in > "$work/output" 2>&1 && says "Mode session, 15 minutes"; then ok "it has the default"; else bad "it has the default"; fi
+rm "$plan-passphrase"
+check "no session is left" after_setup lock
+refuse "Touch ID was not set up" after_setup run --env V=moving/in -- /bin/sh -c true
+refuse "no passphrase in any file" sudo grep -rqF "$one" "$data"
+if service "$link" "delete 1 isolated credential" uninstall; then ok "uninstall"; else bad "uninstall"; fi
+check "nothing left" absent
+rm -f "$link"
 rm -rf "$work"
 echo
 if [[ $failed = 0 ]]; then echo "PASSED"; else echo "FAILED"; exit 1; fi

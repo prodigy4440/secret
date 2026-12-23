@@ -301,6 +301,9 @@ final class PassphraseServiceTests: ServiceTestCase {
     assertDenied(try send(.request(read("app/key"))), "Try again in 1 minute")
     now += 60
     XCTAssertEqual(try type(right), .values(["value-one"]))
+    let moving = ServiceRequest.moveIn(
+      names: ["app/key", "app/new"], limits: [.strictest, .strictest])
+    XCTAssertEqual(try send(typed(right, challenge(moving))), .done)
     // v0.7.0 knows only Touch ID.
     assertFailed(try send(.request(.propose(.downgrade))), "Touch ID")
     guard case .status(_, enrolled: true, entries: 1) = try send(.status) else {
