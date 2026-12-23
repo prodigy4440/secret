@@ -14,9 +14,13 @@ package enum Platform {
     guard status.contains("status: enabled.") else {
       throw Failure("System Integrity Protection is off. The service cannot protect credentials")
     }
-    guard SecureEnclave.isAvailable,
-      LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-    else { throw Failure("Touch ID is not available") }
+    // The files of v0.7.0 know no passphrase.
+    guard SecureEnclave.isAvailable, hasTouchID || sealing else { throw Failure("Touch ID is not available") }
+  }
+
+  /// False without a sensor or a fingerprint, or while the Mac's lid is closed.
+  package static var hasTouchID: Bool {
+    LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
 
   static let web = Web()
@@ -38,8 +42,9 @@ package enum Platform {
 
 /// The client's side of an approval, using this Mac's Secure Enclave.
 package enum EnclaveKeys {
-  package static func create() throws -> UserKeys {
-    let signing = try createSigning()
+  /// Without Touch ID, a passphrase must be set up right afterwards.
+  package static func create(touchID: Bool = true) throws -> UserKeys {
+    let signing = touchID ? try createSigning() : (key: Data(), handle: Data())
     let unlocking = try SecureEnclave.P256.KeyAgreement.PrivateKey()
     return UserKeys(
       signing: signing.key, signingHandle: signing.handle,
@@ -49,16 +54,41 @@ package enum EnclaveKeys {
 
   /// Also used alone after fingerprints change. The unlocking key must then stay the same.
   package static func createSigning() throws -> (key: Data, handle: Data) {
-    guard SecureEnclave.isAvailable,
-      let fingerprint = SecAccessControlCreateWithFlags(
-        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        [.privateKeyUsage, .biometryCurrentSet], nil)
-    else { throw Failure("This Mac has no Secure Enclave") }
+    guard SecureEnclave.isAvailable, let fingerprint else { throw Failure("This Mac has no Secure Enclave") }
     let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: fingerprint)
     return (key.publicKey.x963Representation, key.dataRepresentation)
   }
 
-  /// Shows the service's text with Touch ID. Nothing is unlocked unless the user approves.
+  private static var fingerprint: SecAccessControl? {
+    SecAccessControlCreateWithFlags(
+      nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], nil)
+  }
+
+  /// Whether the user approved with Touch ID, or wants to use the passphrase.
+  private static func asksForPassphrase(_ challenge: Challenge, _ context: LAContext) throws -> Bool {
+    // After a wrong passphrase, the user is still typing.
+    guard !challenge.signingHandle.isEmpty, challenge.note == nil, Platform.hasTouchID else { return true }
+    guard let fingerprint else { throw Failure("This Mac has no Secure Enclave") }
+    context.localizedFallbackTitle = "Use Passphrase…"
+    let done = DispatchSemaphore(value: 0)
+    final class Result: @unchecked Sendable { var error: Error? }
+    let result = Result()
+    // The signature below then needs no second fingerprint.
+    context.evaluateAccessControl(fingerprint, operation: .useKeySign, localizedReason: challenge.text) {
+      result.error = $1
+      done.signal()
+    }
+    done.wait()
+    switch (result.error as? LAError)?.code {
+    case .userFallback, .biometryLockout, .biometryNotAvailable, .biometryNotEnrolled: return true
+    default:
+      guard result.error == nil else { throw Denied("Authentication failed") }
+      return false
+    }
+  }
+
+  /// Shows the service's text with Touch ID or in the passphrase window. Nothing is unlocked unless the
+  /// user approves.
   package static func prove(
     _ challenge: Challenge, request: Data, uid: uid_t, seconds: TimeInterval = 60,
     cancellation: Cancellation? = nil, context: LAContext = LAContext()
@@ -69,6 +99,14 @@ package enum EnclaveKeys {
     let timeout = DispatchWorkItem { context.invalidate() }
     DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
     defer { timeout.cancel() }
+    if challenge.takesPassphrase, try asksForPassphrase(challenge, context) {
+      let passphrase = try PassphraseWindow.ask(
+        challenge.text, note: challenge.note, seconds: max(1, challenge.expires - Service.clock()),
+        cancellation: cancellation)
+      return Proof(
+        id: challenge.id, passphrase: passphrase,
+        keys: try challenge.locks.map { try unlock($0, handle: challenge.unlockingHandle) })
+    }
     let statement = try Approval.statement(challenge, request: request, uid: uid)
     guard
       let signing = try? SecureEnclave.P256.Signing.PrivateKey(

@@ -69,7 +69,7 @@ final class Places {
     }
     hasAsked = true
     switch request {
-    case .list, .grants, .history, .notices, .defaultLimits: break
+    case .list, .grants, .history, .notices, .defaultLimits, .ways: break
     default: saved = nil
     }
     // A website may take up to 30 seconds.
@@ -79,6 +79,7 @@ final class Places {
     return try client.perform(
       request,
       prove: { challenge, message in
+        if challenge.note != nil { call.askAgain() }
         let proof = try whileAllowed(call, { Self.isWaiting(client) }) {
           try EnclaveKeys.prove(
             challenge, request: message, uid: getuid(),

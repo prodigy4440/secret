@@ -21,7 +21,9 @@ bad() { echo "FAILED  $1"; [[ -f $work/output ]] && sed 's/^/        /' "$work/o
 check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
 refuse() { local name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
 service() { # program, typed answer, command
-  printf '%s\n' "$2" | "$1" service "$3" > "$work/output" 2>&1
+  local program=$1 answer=$2
+  shift 2
+  printf '%s\n' "$answer" | "$program" service "$@" > "$work/output" 2>&1
 }
 quiet() { ! grep -qE "DS Error|Could not find service|Bad request" "$work/output"; }
 says() { grep -qF "$1" "$work/output"; }
@@ -382,9 +384,58 @@ if service "$secret" yes update && says "moving/later"; then ok "forward again, 
 check "the one that v0.7.0 added" isolated exists moving/seven
 refuse "the one that it deleted" isolated exists moving/later
 check "the older entry is unchanged" test "$(value)" = "$kept"
-if service "$link" '' enroll; then ok "a new Touch ID key for the vault"; else bad "a new Touch ID key for the vault"; fi
+if service "$link" '' enroll --touch-id; then ok "a new Touch ID key for the vault"; else bad "a new Touch ID key for the vault"; fi
 check "it opens the older entry" test "$(value)" = "$kept"
+
+echo "Checking a passphrase"
+pass() { printf '%s' "$1" > "$plan-passphrase"; }
+restart() { sudo launchctl kickstart -k system/local.secret.service; sleep 1; }
+one="made-up passphrase one"; two="made-up passphrase two"
+pass "too short"
+if ! service "$link" '' enroll --passphrase && says "12 characters"; then ok "a short one is refused"; else bad "a short one is refused"; fi
+if ! service "$link" '' enroll --remove-touch-id && says "There is no passphrase"; then ok "the only way stays"; else bad "the only way stays"; fi
+pass "$one"
+if service "$link" '' enroll --passphrase; then ok "a passphrase as a second way"; else bad "a passphrase as a second way"; fi
+check "it approves" test "$(value)" = "$kept"
+rm "$plan-passphrase"
+check "Touch ID still approves" test "$(value)" = "$kept"
+pass "$one"
+if service "$link" '' enroll --remove-touch-id; then ok "only the passphrase"; else bad "only the passphrase"; fi
+check "it still approves" test "$(value)" = "$kept"
+rm "$plan-passphrase"
+refuse "nothing else does" value
+if ! service "$link" yes downgrade && says "needs Touch ID"; then ok "no way back to v0.7.0 without Touch ID"; else bad "no way back to v0.7.0 without Touch ID"; fi
+pass "$two"
+# Three refusals within a minute would pause every prompt.
+restart
+wrong() { isolated run --env V=moving/kept -- /bin/sh -c true > "$work/output" 2>&1; }
+refuse "a wrong one" wrong
+refuse "another" wrong
+refuse "a third" wrong
+check "then the user has to wait" says "Too many wrong passphrases. Try again in 1 minute"
+restart
+pass "$one"
+refuse "a restart does not end the wait" wrong
+check "it says so" says "Too many wrong passphrases. Try again in 1 minute"
+sleep 62
+check "after the wait, the right one works" test "$(value)" = "$kept"
+pass "$two"
+if service "$link" '' enroll --passphrase; then ok "another passphrase"; else bad "another passphrase"; fi
+check "it approves" test "$(value)" = "$kept"
+pass "$one"
+refuse "the old one does not" wrong
+rm "$plan-passphrase"
+if service "$link" '' enroll --touch-id; then ok "Touch ID again"; else bad "Touch ID again"; fi
+if service "$link" '' enroll --remove-passphrase; then ok "without the passphrase"; else bad "without the passphrase"; fi
+check "Touch ID approves" test "$(value)" = "$kept"
+found() { sudo grep -rlF -e "$1" "$data" > "$work/output"; }
+check "control: the search finds what is there" found '"type":"settings"'
+refuse "no passphrase in any file" found "$one"
+refuse "nor the other one" found "$two"
+refuse "or in the history" grep -qF "made-up passphrase" <(isolated history)
 echo "Checking modes and notices"
+# The refusals above and below would pause every prompt together.
+restart
 check "a new credential" isolated generate moving/open
 if (echo open | isolated edit moving/open --mode open) > "$work/output" 2>&1; then ok "opened to every program"; else bad "opened to every program"; fi
 touch "$plan-cancel"
@@ -463,7 +514,22 @@ check "uninstall shows no confusing messages" quiet
 check "nothing left" absent
 refuse "command is a normal file again" test -L "$link"
 check "command still works" "$link" version
+
+echo "Checking setup without Touch ID"
 rm -f "$link"
+touch "$plan-no-touch-id"
+if ! service "$secret" yes install && says "Nothing was typed" && absent >/dev/null 2>&1; then ok "undone without a passphrase"; else bad "undone without a passphrase"; fi
+pass "$one"
+if service "$secret" yes install; then ok "install"; else bad "install"; fi
+check "new credential" isolated generate setup/one
+check "the passphrase approves" isolated run --env V=setup/one -- /bin/sh -c 'test ${#V} = 32'
+pass "$two"
+refuse "another one does not" isolated run --env V=setup/one -- /bin/sh -c true
+pass "$one"
+check "delete" isolated delete setup/one --yes
+if service "$link" uninstall uninstall; then ok "uninstall"; else bad "uninstall"; fi
+check "nothing left" absent
+rm -f "$plan-no-touch-id" "$plan-passphrase" "$link"
 rm -rf "$work"
 echo
 if [[ $failed = 0 ]]; then echo "PASSED"; else echo "FAILED"; exit 1; fi

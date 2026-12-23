@@ -11,6 +11,7 @@ version must be able to read.
 vault/
   key, key.copy     the same file twice
   settings
+  tries                 only after a passphrase was set up
   records/ID        a credential, a grant or a change with an unknown result
   notes/ID          the note of the credential with the same ID
   history/NUMBER    history, in parts numbered from 1 with no zeros in front
@@ -33,9 +34,9 @@ bytes before the newline.
 | Field | Meaning |
 |---|---|
 | `format` | `secret-vault` |
-| `id` | The ID in the file name. 32 zeros for `settings` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
+| `id` | The ID in the file name. 32 zeros for `settings`, `tries` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
 | `minimum` | The lowest version of this format that a reader must know. Now 1 |
-| `type` | `key`, `settings`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `type` | `key`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
 | `version` | The version of this format that wrote the file. Now 1 |
 
 Only the key file has more fields. They are described below.
@@ -123,7 +124,17 @@ A name with a `prod` or `production` part and a `code` always ask, whatever the 
 ### `settings`
 
 `signing` and `signingHandle` are Data: the public key that checks approvals, and what the chip needs to
-use it. `mode` and `minutes` are the default for new credentials.
+use it. Both are missing without Touch ID. `mode` and `minutes` are the default for new credentials.
+
+`passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`
+and `check`. `check` is HKDF-SHA256 of the result of Argon2id (version 19, one lane, 32 bytes), without a
+salt, with the info `local.secret.passphrase.check.v1`. The passphrase is UTF-8 in the form NFC. A reader
+refuses less than 65,536 KiB or 3 passes, and more than 1,048,576 KiB or 16 passes.
+
+### `tries`
+
+`wrong` is how many wrong passphrases were tried since the last right one. It is counted before a
+passphrase is checked. If this file is damaged, the longest wait applies.
 
 ### `grant`
 

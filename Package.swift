@@ -27,17 +27,24 @@ import PackageDescription
   let macTests: [Target.Dependency] = []
 #endif
 
+// Spelled out one by one, because older compilers give up on one large expression.
+let shared: [Target] = [
+  // The authors' own code, unchanged. See its README.md.
+  .target(
+    name: "Argon2", exclude: ["LICENSE", "README.md", "SHA256SUMS"], sources: ["src"],
+    cSettings: [.define("ARGON2_NO_THREADS"), .headerSearchPath("src")]),
+  // Rules, messages and encryption. No macOS-only frameworks, so other systems can share it.
+  .target(name: "VaultCore", dependencies: ["Argon2"] + crypto),
+  // Stands in for a user's keys. Only tests use it.
+  .target(name: "VaultTesting", dependencies: ["VaultCore"] + crypto, path: "Tests/VaultTesting"),
+]
+let testParts: [Target.Dependency] = ["Argon2", "VaultCore", "VaultTesting"]
+let sharedTests: Target = .testTarget(
+  name: "VaultCoreTests", dependencies: testParts + crypto + macTests)
+
 let package = Package(
   name: "secret",
   platforms: [.macOS(.v13)],
   dependencies: dependencies,
-  targets: [
-    // Rules, messages and encryption. No macOS-only frameworks, so other systems can share it.
-    .target(name: "VaultCore", dependencies: crypto),
-    // Stands in for a user's keys. Only tests use it.
-    .target(
-      name: "VaultTesting", dependencies: ["VaultCore"] + crypto, path: "Tests/VaultTesting"),
-    .testTarget(
-      name: "VaultCoreTests", dependencies: ["VaultCore", "VaultTesting"] + crypto + macTests),
-  ] + system
+  targets: shared + [sharedTests] + system
 )

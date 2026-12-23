@@ -4,21 +4,28 @@ import VaultMac
 
 /// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
 enum ServiceCommand {
-  static let usage = "secret service install | status | check | update | enroll | uninstall"
+  static let usage =
+    "secret service install | status | check | update | enroll"
+    // The files of v0.7.0 know only Touch ID.
+    + (Platform.sealing ? " [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase]" : "")
+    + " | uninstall"
 
   static func run(_ args: [String]) throws {
     switch args {
     case ["install"]: try install()
     case ["status"]: try status()
     case ["update"]: try update()
-    case ["enroll"]: try enroll()
+    case ["enroll"]: try enroll(nil)
+    case _ where args.count == 2 && args[0] == "enroll":
+      guard Platform.sealing, let way = Way(rawValue: args[1]) else { throw Failure(usage) }
+      try enroll(way)
     case ["downgrade"]: try downgrade()
     case ["downgrade", "--cancel"]:
       try expectDone(ServiceClient.installed().send(.request(.cancelDowngrade)))
       print("Everything is as before. The service can change credentials again.")
     case ["check"]:
       try approve()
-      print("Touch ID works with isolated credentials.")
+      print("\(Platform.sealing ? "Approving" : "Touch ID") works with isolated credentials.")
     case ["uninstall"]: try uninstall()
     // Started by launchd, or by the commands above.
     case ["run"]: try serve()
@@ -87,13 +94,15 @@ enum ServiceCommand {
       Continue only if you trust this program. Your existing credentials are not changed.
       """)
     try ask("yes", "Type yes to continue: ")
-    let keys = try EnclaveKeys.create()
+    let hasTouchID = Platform.hasTouchID || !Platform.sealing
+    let keys = try EnclaveKeys.create(touchID: hasTouchID)
     let admin = try administrator("install", program: program, hashes: hashes)
     try send(keys, to: admin)
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      print("Approve Touch ID to finish.")
+      if !hasTouchID { try addPassphrase(during: admin) }
+      print(Platform.sealing ? "Approve this to finish." : "Approve Touch ID to finish.")
       try approve()
     } catch {
       try? admin.input.close()
@@ -199,33 +208,103 @@ enum ServiceCommand {
     }
   }
 
-  private static func enroll() throws {
+  private enum Way: String {
+    case touchID = "--touch-id"
+    case passphrase = "--passphrase"
+    case removeTouchID = "--remove-touch-id"
+    case removePassphrase = "--remove-passphrase"
+  }
+
+  private static func enroll(_ chosen: Way?) throws {
     try checkUser()
     let client = try ServiceClient.installed()
     guard case .status(_, let enrolled, _) = try client.send(.status) else {
       throw Failure("Unexpected answer from the service")
     }
     try Platform.check()
-    print("This creates a new Touch ID key. Your isolated credentials stay readable.")
-    if enrolled, Platform.sealing {
+    guard Platform.sealing else {
+      print("This creates a new Touch ID key. Your isolated credentials stay readable.")
+      try sendKeys(EnclaveKeys.create())
+      return try checkApproval()
+    }
+    guard enrolled else {
+      let hasTouchID = Platform.hasTouchID
+      try sendKeys(EnclaveKeys.create(touchID: hasTouchID))
+      if chosen == .passphrase || !hasTouchID { try addPassphrase() }
+      return try checkApproval()
+    }
+    let reply = try client.send(.request(.ways))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard case .ways(let touchID, let passphrase) = reply else {
+      throw Failure("Unexpected answer from the service")
+    }
+    switch try chosen ?? choose(touchID: touchID, passphrase: passphrase) {
+    case .touchID:
+      guard Platform.hasTouchID else { throw Failure("Touch ID is not available") }
+      print("This creates a new Touch ID key. Your isolated credentials stay readable.")
       let key = try EnclaveKeys.createSigning()
       try confirm(.signing(key: key.key, handle: key.handle), "The Touch ID key was not changed")
-    } else {
-      let admin = try administrator("enroll")
-      try send(EnclaveKeys.create(), to: admin)
-      guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
+    case .passphrase: try addPassphrase(besides: touchID)
+    case .removeTouchID: try confirm(.removeSigning, "Nothing was changed")
+    case .removePassphrase: try confirm(.removePassphrase, "Nothing was changed")
     }
-    print("Approve Touch ID to check it.")
+    try checkApproval()
+  }
+
+  private static func checkApproval() throws {
+    print(Platform.sealing ? "Approve this to check it." : "Approve Touch ID to check it.")
     try approve()
-    print("Touch ID is ready for isolated credentials.")
+    print(
+      Platform.sealing
+        ? "Isolated credentials are ready." : "Touch ID is ready for isolated credentials.")
+  }
+
+  private static func sendKeys(_ keys: UserKeys) throws {
+    let admin = try administrator("enroll")
+    try send(keys, to: admin)
+    guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
+  }
+
+  private static func choose(touchID: Bool, passphrase: Bool) throws -> Way {
+    var ways: [(way: Way, text: String)] = []
+    if Platform.hasTouchID { ways.append((.touchID, touchID ? "a new Touch ID key" : "use Touch ID")) }
+    ways.append((.passphrase, passphrase ? "a new passphrase" : "use a passphrase"))
+    if touchID, passphrase {
+      ways += [(.removeTouchID, "stop using Touch ID"), (.removePassphrase, "stop using the passphrase")]
+    }
+    print("How do you want to approve?")
+    for (index, way) in ways.enumerated() { print("  \(index + 1)  \(way.text)") }
+    FileHandle.standardOutput.write(Data("Type a number: ".utf8))
+    guard let number = readLine().flatMap(Int.init), ways.indices.contains(number - 1) else {
+      throw Denied("Cancelled")
+    }
+    return ways[number - 1].way
+  }
+
+  private static func addPassphrase(besides touchID: Bool = false, during install: Command? = nil) throws {
+    if touchID {
+      print(
+        """
+        Touch ID and the passphrase will both work, so your credentials are only as safe as the
+        weaker one. A program can show a false window and learn a passphrase, but not a fingerprint.
+        """)
+    }
+    print("Type the new passphrase in the window that opens, never in a terminal.")
+    try confirm(.passphrase(PassphraseWindow.new()), "The passphrase was not changed", during: install)
   }
 
   /// Only the service can open the vault, and only an administrator can confirm the change. So the
   /// user proposes it, and the administrator's half repeats the code that the service gave.
-  private static func confirm(_ change: Proposal, _ message: String) throws {
+  /// While installing, the half that is already running does that.
+  private static func confirm(_ change: Proposal, _ message: String, during install: Command? = nil) throws {
     let reply = try ServiceClient.installed().send(.request(.propose(change)))
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    if let install {
+      try? install.input.write(contentsOf: Data("confirm \(code)\n".utf8))
+      guard install.line() == "confirmed" else { throw Failure(message) }
+      return
+    }
     let admin = try administrator("confirm")
     try? admin.input.write(contentsOf: Data((code + "\n").utf8))
     guard admin.wait() == 0 else { throw Failure(message) }

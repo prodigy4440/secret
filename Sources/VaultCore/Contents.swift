@@ -57,16 +57,19 @@ package struct Note: Codable, Equatable {
 /// How the user approves, and the default for new credentials.
 package struct Settings: Codable, Equatable {
   /// The public half of the Touch ID key, and what the chip needs to use it.
-  package var signing: Data
-  package var signingHandle: Data
+  /// Both are nil without Touch ID.
+  package var signing: Data?
+  package var signingHandle: Data?
   package var mode: Mode
   package var minutes: Int?
   /// Whole milliseconds since 1970 when this vault replaced the files of v0.7.0.
   package var moved: Int?
+  /// Nil if there is none.
+  var passphrase: SavedPassphrase?
 
-  static let fields: Set = ["minutes", "mode", "moved", "signing", "signingHandle"]
+  static let fields: Set = ["minutes", "mode", "moved", "passphrase", "signing", "signingHandle"]
 
-  package init(signing: Data, signingHandle: Data, limits: Limits = .strictest) {
+  package init(signing: Data?, signingHandle: Data?, limits: Limits = .strictest) {
     self.signing = signing
     self.signingHandle = signingHandle
     mode = limits.mode
@@ -78,9 +81,18 @@ package struct Settings: Codable, Equatable {
   static func decode(_ content: Data) throws -> Settings {
     try Unknown.check(content)
     let settings = try Record.decode(Settings.self, from: content, fields: fields)
-    guard (try? settings.limits.check()) != nil else { throw Damaged() }
+    guard (settings.signing == nil) == (settings.signingHandle == nil), (try? settings.limits.check()) != nil,
+      (try? settings.passphrase?.cost.check()) != nil || settings.passphrase == nil
+    else { throw Damaged() }
     return settings
   }
+}
+
+/// How often a wrong passphrase was tried since the last right one.
+struct Tries: Codable {
+  let wrong: Int
+
+  static let fields: Set = ["wrong"]
 }
 
 /// Access of an agent, tied to a credential's ID, so that it ends with that credential.

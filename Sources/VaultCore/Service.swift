@@ -24,8 +24,8 @@ package struct Peer: Hashable {
 package final class Service: @unchecked Sendable {
   package struct Pending {
     let request: ServiceRequest
-    let challenge: Challenge
-    let statement: Data
+    private(set) var challenge: Challenge
+    private(set) var statement: Data
     let keys: UserKeys
     /// The entries as the user approved them, in request order. Empty for a damaged entry.
     let entries: [Vault.Entry]
@@ -54,6 +54,15 @@ package final class Service: @unchecked Sendable {
     var isLasting: Bool { !opening.isEmpty || (!leased && (grant?.minutes ?? 0) > 0 && request.usesWeb) }
     var isFree: Bool { !entries.isEmpty && open.count + inSession.count == entries.count }
     var needsNoApproval: Bool { leased || isFree }
+
+    /// The same prompt, which now also says what went wrong.
+    func asked(again note: String, uid: UserID) throws -> Pending {
+      var copy = self
+      copy.challenge = challenge.asked(again: note)
+      copy.statement = try Approval.statement(
+        copy.challenge, request: Wire.encode(ClientMessage.request(request)), uid: uid)
+      return copy
+    }
   }
   package enum Reply {
     case now(ServiceMessage)
@@ -128,6 +137,7 @@ package final class Service: @unchecked Sendable {
   }
   /// The history that a user is reading, until the last page.
   var shown: [Peer: Data] = [:]
+  private var shownOrder: [Peer] = []
   private var quiet: [UserID: Quiet] = [:]
   var pending: [Peer: Pending] = [:] {
     didSet {
@@ -146,7 +156,20 @@ package final class Service: @unchecked Sendable {
   /// Entries that an approved backup may still open, as they were then.
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval)] = [:]
   /// Changes that wait for an administrator, with the only code that confirms each one.
-  private var proposals: [UserID: (change: Proposal, code: String, deadline: TimeInterval)] = [:]
+  private var proposals: [UserID: (change: Prepared, code: String, deadline: TimeInterval)] = [:]
+  private enum Prepared {
+    case change(Proposal)
+    /// Only what will be saved, never the passphrase itself.
+    case passphrase(SavedPassphrase)
+  }
+  /// Users whose passphrase is being checked or prepared, one at a time for each.
+  private var deriving: Set<UserID> = []
+  /// Wrong passphrases in a row, and when the next one can be tried.
+  private var tries: [UserID: (wrong: Int, next: TimeInterval)] = [:]
+  private let started: TimeInterval
+  /// Tests use the lowest cost, and look around during a check.
+  var costs: ((SavedPassphrase.Cost) -> TimeInterval) -> SavedPassphrase.Cost = SavedPassphrase.Cost.chosen
+  var checking: () -> Void = {}
   /// Rejected requests logged in the current minute, so they cannot flood the history.
   private var rejected: [UserID: (minute: Int, count: Int, day: Int, total: Int)] = [:]
 
@@ -160,6 +183,7 @@ package final class Service: @unchecked Sendable {
     self.web = web
     self.date = date
     uptime = clock
+    started = clock()
     self.maximumEntries = maximumEntries
   }
 
@@ -225,6 +249,7 @@ package final class Service: @unchecked Sendable {
   /// Returns whether there is still something to watch.
   package func checkPresence() -> Bool {
     lock.withLock {
+      dropExpired()
       endIfAway()
       return !watched.isEmpty
     }
@@ -278,6 +303,7 @@ package final class Service: @unchecked Sendable {
     case .cancel:
       refuse(peer)
       return .now(.done)
+    case .proof(let proof) where proof.passphrase != nil: return try checkPassphrase(proof, from: peer)
     case .proof(let proof): return try finish(from: peer) { try check(proof, for: $0, from: peer) }
     case .unlocked(let id, let keys):
       return try finish(from: peer) { waiting in
@@ -299,7 +325,7 @@ package final class Service: @unchecked Sendable {
       try vault.unlock(with: keys, uid: peer.uid)
       return .now(.done)
     case .confirm(let uid, let code): return .now(try confirm(code, for: uid, from: peer))
-    case .request(.propose(let change)): return .now(try propose(change, from: peer))
+    case .request(.propose(let change)): return try propose(change, from: peer)
     case .request(.lock):
       // First of all, because a problem with the files must not stop it.
       endApprovals(uid: peer.uid)
@@ -332,21 +358,61 @@ package final class Service: @unchecked Sendable {
   // MARK: Changes that an administrator confirms
 
   /// Waits for the administrator's half of the same command, on its own connection.
-  private func propose(_ change: Proposal, from peer: Peer) throws -> ServiceMessage {
+  private func propose(_ change: Proposal, from peer: Peer) throws -> Reply {
     guard peer.uid != 0, try vault.isSealed(uid: peer.uid) else {
       throw Failure("The service is not set up for this user")
     }
     // Damaged settings must not stop the change that repairs them.
     do { _ = try vault.keys(uid: peer.uid) } catch let error as Locked { throw error } catch {}
     try vault.checkReady(for: .propose(change), uid: peer.uid)
-    if case .signing(let key, let handle) = change {
+    switch change {
+    case .signing(let key, let handle):
       guard key.count == 65, (1...4096).contains(handle.count) else {
         throw Failure("Unsupported message")
       }
+    case .passphrase(let data): return try prepare(data, uid: peer.uid)
+    case .removeSigning, .removePassphrase: try vault.checkCanRemove(change, uid: peer.uid)
+    case .downgrade: try vault.checkTouchID(peer.uid)
     }
-    let code = Vault.id(try Wire.encode(change).base64EncodedString())
-    proposals[peer.uid] = (change, code, uptime() + Self.proposalSeconds)
+    return .now(
+      proposed(.change(change), code: Vault.id(try Wire.encode(change).base64EncodedString()), uid: peer.uid))
+  }
+
+  private func proposed(_ change: Prepared, code: String, uid: UserID) -> ServiceMessage {
+    proposals[uid] = (change, code, uptime() + Self.proposalSeconds)
     return .proposed(code: code)
+  }
+
+  private func prepare(_ passphrase: Data, uid: UserID) throws -> Reply {
+    guard let text = String(data: passphrase, encoding: .utf8) else { throw Failure("Unsupported message") }
+    var bytes = try Passphrase.bytes(text)
+    try startDeriving(uid)
+    return .later { [self] in
+      defer { Derivation.clear(&bytes) }
+      let saved = Result {
+        let cost = costs { cost in
+          let start = Date()
+          _ = try? SavedPassphrase([0], cost: cost)
+          return Date().timeIntervalSince(start)
+        }
+        return try SavedPassphrase(bytes, cost: cost)
+      }
+      return lock.withLock {
+        deriving.remove(uid)
+        do {
+          let saved = try saved.get()
+          // The salt is part of it, so the code does not help to guess the passphrase.
+          let code = Vault.id(try Wire.encode(saved).base64EncodedString())
+          return proposed(.passphrase(saved), code: code, uid: uid)
+        } catch { return Self.failure(error) }
+      }
+    }
+  }
+
+  private func startDeriving(_ uid: UserID) throws {
+    guard deriving.insert(uid).inserted else {
+      throw Failure("Another passphrase is being checked. Try again in a moment")
+    }
   }
 
   private func confirm(_ code: String, for uid: UserID, from peer: Peer) throws -> ServiceMessage {
@@ -356,7 +422,17 @@ package final class Service: @unchecked Sendable {
     }
     proposals[uid] = nil
     switch change {
-    case .downgrade:
+    case .passphrase(let saved):
+      try vault.checkReady(for: .propose(.removePassphrase), uid: uid)
+      try vault.replacePassphrase(saved, uid: uid)
+      tries[uid] = (0, 0)
+      wayChanged(uid)
+    case .change(.passphrase): throw Failure("Unsupported message")
+    case .change(let change) where change == .removeSigning || change == .removePassphrase:
+      try vault.checkReady(for: .propose(change), uid: uid)
+      try vault.remove(change, uid: uid)
+      wayChanged(uid)
+    case .change(let change) where change == .downgrade:
       try vault.checkReady(for: .propose(change), uid: uid)
       try vault.prepareDowngrade(uid: uid)
       for (peer, waiting) in pending where peer.uid == uid && waiting.request.changesVault {
@@ -364,13 +440,22 @@ package final class Service: @unchecked Sendable {
         try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
       }
       try? vault.record("downgrade", ["service"], "success", uid: uid)
-    case .signing(let key, let handle):
+    case .change(.signing(let key, let handle)):
       try vault.replaceSigning(key, handle: handle, uid: uid)
-      // They were approved with the old key.
-      endApprovals(uid: uid)
-      try? vault.record("enroll", ["service"], "success", uid: uid)
+      wayChanged(uid)
+    case .change: throw Failure("Unsupported message")
     }
     return .done
+  }
+
+  /// Prompts and approvals from before end, because they belong to the old way.
+  private func wayChanged(_ uid: UserID) {
+    endApprovals(uid: uid)
+    for (peer, waiting) in pending where peer.uid == uid {
+      pending[peer] = nil
+      try? record(waiting, "denied", uid: uid)
+    }
+    try? vault.record("enroll", ["service"], "success", uid: uid)
   }
 
   // MARK: Entries
@@ -405,6 +490,9 @@ package final class Service: @unchecked Sendable {
         return .done
       }
     case .defaultLimits: return .limits(try vault.defaultLimits(uid: peer.uid))
+    case .ways:
+      let ways = try vault.ways(uid: peer.uid)
+      return .ways(touchID: ways.touchID, passphrase: ways.passphrase)
     case .notices: return .notices(try vault.notices(uid: peer.uid))
     case .setDefault(let limits):
       try vault.checkModern(uid: peer.uid)
@@ -719,6 +807,7 @@ package final class Service: @unchecked Sendable {
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
           limits: limits, notices: notices))
+    if request == .check, vault.sealing { text = "check that approving works with isolated credentials" }
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
     if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
       text += addition
@@ -730,11 +819,27 @@ package final class Service: @unchecked Sendable {
       throw Failure("The approval text is too long. Use fewer entries, or a shorter address")
     }
     let keys = try vault.keys(uid: peer.uid)
+    var takesPassphrase = try vault.passphrase(uid: peer.uid) != nil
+    if !isFree, !leased {
+      if keys.signing.isEmpty {
+        guard takesPassphrase else {
+          throw Failure("There is no way to approve this yet. Run secret service enroll")
+        }
+        // The try that is being checked right now may be the right one.
+        let wait = deriving.contains(peer.uid) ? 0 : try passphraseWait(peer.uid)
+        guard wait == 0 else { throw Self.tooMany(wait) }
+      } else {
+        // A problem with the count must not stop Touch ID.
+        takesPassphrase = takesPassphrase && (try? passphraseWait(peer.uid)) == 0
+      }
+    }
     var generator = SystemRandomNumberGenerator()
     let challenge = Challenge(
       id: UUID(), text: text,
       nonce: Data((0..<32).map { _ in UInt8.random(in: 0...255, using: &generator) }),
-      expires: now + request.seconds, signingHandle: keys.signingHandle,
+      // Typing takes longer than a fingerprint.
+      expires: now + (takesPassphrase ? max(180, request.seconds) : request.seconds),
+      signingHandle: keys.signingHandle, takesPassphrase: takesPassphrase,
       unlockingHandle: keys.unlockingHandle,
       // A backup can have thousands of entries, so it opens them one by one afterwards.
       locks: request.isExport ? [] : entries.map(\.stored.lock))
@@ -868,7 +973,7 @@ package final class Service: @unchecked Sendable {
       try vault.checkModern(uid: uid)
       guard try !vault.notices(uid: uid).isEmpty else { throw Failure("No notices to clear") }
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
-      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .expire,
+      .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
       .notices, .lock:
       throw Failure("Unexpected approval")
     }
@@ -911,6 +1016,94 @@ package final class Service: @unchecked Sendable {
       throw Denied("Approval could not be verified")
     }
     return proof.keys
+  }
+
+  /// Seconds until a passphrase can be tried again.
+  private func passphraseWait(_ uid: UserID) throws -> TimeInterval {
+    if tries[uid] == nil {
+      // After a restart, the full wait starts again, from then on.
+      let wrong = try vault.wrongTries(uid: uid)
+      tries[uid] = (wrong, started + Passphrase.wait(after: wrong))
+    }
+    return max(0, tries[uid]!.next - uptime())
+  }
+
+  private static func tooMany(_ seconds: TimeInterval) -> Denied {
+    let minutes = Int((seconds / 60).rounded(.up))
+    return Denied("Too many wrong passphrases. Try again in \(minutes) minute\(minutes == 1 ? "" : "s")")
+  }
+
+  /// The slow part runs without the lock, so that a guess holds up nobody else.
+  private func checkPassphrase(_ proof: Proof, from peer: Peer) throws -> Reply {
+    let uid = peer.uid
+    guard let waiting = pending[peer], !waiting.needsNoApproval, waiting.challenge.id == proof.id,
+      proof.signature == nil, waiting.challenge.takesPassphrase, let saved = try vault.passphrase(uid: uid),
+      proof.keys.count == waiting.challenge.locks.count, let passphrase = proof.passphrase
+    else {
+      refuse(peer)
+      throw Denied("Approval could not be verified")
+    }
+    let wait = try passphraseWait(uid)
+    guard wait == 0 else {
+      refuse(peer)
+      throw Self.tooMany(wait)
+    }
+    try startDeriving(uid)
+    // Counted first, so that stopping the service during the check does not give another try.
+    let wrong = tries[uid]!.wrong + 1
+    do { try vault.save(wrongTries: wrong, uid: uid) } catch {
+      deriving.remove(uid)
+      throw Failure("The passphrase cannot be checked now")
+    }
+    tries[uid] = (wrong, uptime() + Passphrase.wait(after: wrong))
+    var bytes = [UInt8](passphrase)
+    return .later { [self] in
+      checking()
+      let isRight = (try? saved.accepts(bytes)) == true
+      Derivation.clear(&bytes)
+      let next = lock.withLock { () -> Reply in
+        dropExpired()
+        endIfAway()
+        deriving.remove(uid)
+        do {
+          return try checked(isRight, proof, saved, wrong: wrong, from: peer)
+        } catch is Locked {
+          return .now((try? .locked(vault.locks(uid: uid))) ?? Self.failure(Failure("The vault is locked")))
+        } catch { return .now(Self.failure(error)) }
+      }
+      switch next {
+      case .now(let message): return message
+      case .later(let work): return await work()
+      }
+    }
+  }
+
+  private func checked(
+    _ isRight: Bool, _ proof: Proof, _ saved: SavedPassphrase, wrong: Int, from peer: Peer
+  ) throws -> Reply {
+    // It may have been replaced during the check.
+    guard try vault.passphrase(uid: peer.uid) == saved else {
+      refuse(peer)
+      throw Denied("The passphrase was changed. Try again")
+    }
+    if isRight {
+      tries[peer.uid] = (0, 0)
+      try? vault.save(wrongTries: 0, uid: peer.uid)
+      return try finish(from: peer) { waiting in
+        guard waiting.challenge.id == proof.id else { throw Denied("Approval could not be verified") }
+        return proof.keys
+      }
+    }
+    try? vault.record("passphrase", ["service"], "wrong", uid: peer.uid)
+    let wait = Passphrase.wait(after: wrong)
+    tries[peer.uid] = (wrong, uptime() + wait)
+    guard wait == 0, let waiting = pending[peer], waiting.challenge.id == proof.id else {
+      refuse(peer)
+      throw wait == 0 ? Denied("Wrong passphrase") : Self.tooMany(wait)
+    }
+    let again = try waiting.asked(again: "That was not the right passphrase.", uid: peer.uid)
+    pending[peer] = again
+    return .now(.challenge(again.challenge))
   }
 
   private func finish(from peer: Peer, _ approve: (Pending) throws -> [Data]) throws -> Reply {
@@ -1032,7 +1225,7 @@ package final class Service: @unchecked Sendable {
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade,
-      .defaultLimits, .expire, .notices, .lock:
+      .defaultLimits, .ways, .expire, .notices, .lock:
       throw Failure("Unexpected approval")
     case .limit(_, let limits): try save(values[0], limits: limits)
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
@@ -1199,6 +1392,11 @@ package final class Service: @unchecked Sendable {
     let counted = (quiet?.lines(of: quiet?.counts ?? [:]) ?? [])
       .map { "\(date) \($0.action) \($0.name) \($0.result)\n" }.joined()
     let text = try vault.history(uid: peer.uid) + Data(counted.utf8)
+    shownOrder.removeAll { $0 == peer || shown[$0] == nil }
+    // A connection can close just before this, and then nobody asks for the rest.
+    let mine = shownOrder.filter { $0.uid == peer.uid }
+    if mine.count >= 3 { shown[mine[0]] = nil }
+    shownOrder.append(peer)
     shown[peer] = text
     return text
   }
@@ -1260,7 +1458,8 @@ extension ServiceRequest {
   package func names(existing: Bool) -> [String] {
     switch self {
     case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld,
-      .downgradePlan, .leftBehind, .cancelDowngrade, .setDefault, .defaultLimits, .notices, .clearNotices,
+      .downgradePlan, .leftBehind, .cancelDowngrade, .setDefault, .defaultLimits, .ways, .notices,
+      .clearNotices,
       .lock:
       return []
     case .allow(let rule): return [rule.name]
@@ -1301,7 +1500,7 @@ extension ServiceRequest {
     case .read(_, .move), .list, .history, .grants, .check, .compare, .export, .exportValue, .reopen,
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
-      .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .expire, .notices,
+      .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .ways, .expire, .notices,
       .clearNotices, .lock:
       return nil
     }
@@ -1318,7 +1517,7 @@ extension ServiceRequest {
     switch self {
     // A move out deletes the original only with `finishMove`.
     case .list, .history, .grants, .check, .compare, .export, .exportValue, .read, .code, .broker,
-      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .notices, .lock:
+      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .ways, .notices, .lock:
       return false
     case .use(let use):
       if case .act = use.how { return true }
@@ -1398,7 +1597,7 @@ extension ServiceRequest {
     case .cancelDowngrade: return "cancel-downgrade"
     case .limit(_, let limits): return "mode/\(limits.mode.rawValue)"
     case .setDefault(let limits): return "default/\(limits.mode.rawValue)"
-    case .defaultLimits: return "list"
+    case .defaultLimits, .ways: return "list"
     case .expire: return "expires"
     case .notices: return "notices"
     case .lock: return "lock"
@@ -1451,6 +1650,7 @@ extension ServiceRequest {
       return "clear the notices about \(count) use\(count == 1 ? "" : "s") of open credentials"
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle,
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits,
+      .ways,
       .expire, .notices, .lock:
       return action()
     case .export(let login, let risky, let path):
