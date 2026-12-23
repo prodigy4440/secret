@@ -137,4 +137,19 @@ final class InboxTests: XCTestCase {
     XCTAssertTrue(first.call.isCancelled)
     XCTAssertNil(inbox.next())
   }
+
+  /// After a wrong passphrase nothing was sent, so giving up closes the next window too.
+  func testGivingUpWhenAskedAgain() {
+    for cancelsFirst in [false, true] {
+      let call = Cancellation()
+      XCTAssertTrue(call.beginSending())
+      if cancelsFirst { call.cancel() }
+      call.askAgain()
+      var closed = 0
+      call.onCancel { closed += 1 }
+      if !cancelsFirst { call.cancel() }
+      XCTAssertEqual(closed, 1)
+      XCTAssertFalse(call.beginSending())
+    }
+  }
 }

@@ -13,4 +13,4 @@ fi
   exit 1
 }
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-swift test --disable-sandbox -debug-info-format none
+swift test --disable-sandbox --parallel -debug-info-format none

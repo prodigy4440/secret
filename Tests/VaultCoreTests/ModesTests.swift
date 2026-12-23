@@ -79,6 +79,7 @@ final class ModesTests: ServiceTestCase {
       // These always need an approval.
       for request: ServiceRequest in [
         .read(names: ["app/key"], purpose: .move), .compare(name: "app/key", value: "value-one"),
+        .moveIn(names: ["app/key"], limits: [.strictest]),
         .delete(name: "app/key"), .rename(name: "app/key", to: "b"), .rotate(name: "app/key", value: "two"),
         .describe(name: "app/key", text: "x"), .setUsername(name: "app/key", username: "x"),
         .protect(name: "app/key", rule: "https://a.example/me"),
@@ -419,6 +420,13 @@ final class ModesTests: ServiceTestCase {
       guard more else { break }
     }
     XCTAssertGreaterThan(pages, 1)
+    // A request that arrives after its connection was closed must not keep the text for ever.
+    for _ in 0..<5 {
+      let closed = Peer(uid: alice.uid, connection: UUID())
+      service.disconnected(closed)
+      _ = try send(.request(.history(skip: 0)), from: closed)
+    }
+    XCTAssertLessThanOrEqual(service.shown.count, 3)
     let text = String(decoding: data, as: UTF8.self)
     XCTAssertEqual(text.components(separatedBy: "times/1 show open app/key success").count, 2)
     XCTAssertTrue(text.split(separator: "\n").allSatisfy { $0.hasPrefix("20") })

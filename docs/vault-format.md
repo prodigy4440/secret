@@ -10,6 +10,7 @@ and values that every version must be able to read.
 ```
 vault/
   key, key.copy     the same file twice
+  lock, lock.copy   only without a security chip: the user's private key, locked with a passphrase
   settings
   tries                 only after a passphrase was set up
   records/ID        a credential, a grant or a change with an unknown result
@@ -36,10 +37,10 @@ bytes before the newline.
 | `format` | `secret-vault` |
 | `id` | The ID in the file name. 32 zeros for `settings`, `tries` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
 | `minimum` | The lowest version of this format that a reader must know. Now 1 |
-| `type` | `key`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `type` | `key`, `lock`, `settings`, `tries`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
 | `version` | The version of this format that wrote the file. Now 1 |
 
-Only the key file has more fields. They are described below.
+Only `key`, `lock` and `tries` have more fields. All of them are strings, and they are described below.
 
 A **box** is AES-256-GCM: a random nonce of 12 bytes, the encrypted content, and the tag of 16 bytes.
 The additional authenticated data is the readable line **including its newline**. A reader must check
@@ -73,6 +74,23 @@ encrypted with the key derived with the index label.
 
 If one copy is damaged, the other is used, and the damaged one is replaced after the vault has been
 opened. A copy with another `id` or a higher `minimum` is never replaced.
+
+**The lock file** exists only on a computer without a security chip. There, the user's private key is made
+by the service, and `handle` in the key file is empty. The fields of its line are:
+
+| Field | Meaning |
+|---|---|
+| `memory`, `passes` | The cost of Argon2id, with the same limits as in `settings` |
+| `number` | From 1, one higher after each new passphrase |
+| `public` | `U`, in Base64 |
+| `salt` | 16 random bytes for Argon2id, in Base64 |
+
+After the box follows the SHA-256 of everything before it, 32 bytes. It protects nothing, but tells damage
+from a wrong passphrase. The box holds the private key as 32 bytes. The box's key is HKDF-SHA256 of the result of Argon2id, without a
+salt, with the info `local.secret.passphrase.lock.v1`. A new passphrase encrypts the same private key again
+and writes `lock` and then `lock.copy`. Of those that are not damaged and
+whose `public` is also in the key file, the one with the higher `number` counts, and it replaces the other
+after it was opened. Each has its own random `id`.
 
 ## Contents
 
@@ -124,7 +142,8 @@ A name with a `prod` or `production` part and a `code` always ask, whatever the 
 ### `settings`
 
 `signing` and `signingHandle` are Data: the public key that checks approvals, and what the chip needs to
-use it. Both are missing without Touch ID. `mode` and `minutes` are the default for new credentials.
+use it. Both are missing without Touch ID. Without a chip, `passphrase` is missing too, because the lock file
+checks it. `mode` and `minutes` are the default for new credentials.
 
 `passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`
 and `check`. `check` is HKDF-SHA256 of the result of Argon2id (version 19, one lane, 32 bytes), without a
@@ -133,8 +152,9 @@ refuses less than 65,536 KiB or 3 passes, and more than 524,288 KiB or 16 passes
 
 ### `tries`
 
-`wrong` is how many wrong passphrases were tried since the last right one. It is counted before a
-passphrase is checked. If this file is damaged, the longest wait applies.
+This file has no box. `wrong` in its line is how many wrong passphrases were tried since the last right
+one, because without a chip it is needed while the vault is locked. It is counted before a passphrase is
+checked. If this file is damaged, the longest wait applies.
 
 ### `grant`
 

@@ -34,7 +34,8 @@ extension Places {
     }
     for name in names { try store.audit.begin("backup", name, native: false) }
     let risky = names.contains(where: production)
-    if isolated.isEmpty {
+    // With an encrypted vault, the service approves this too. The user may have only a passphrase.
+    if try isolated.isEmpty && (loginOnly || !Platform.sealing || client() == nil) {
       let scope = risky ? ", including production," : ""
       try store.confirm("Export all \(names.count) credentials\(scope) to \(target.path)")
     } else {
@@ -221,10 +222,13 @@ extension Places {
           {
             stricter.append(entry)
           }
-        } else if try !store.create(entry) {
-          print("Skipped \(entry.name), which appeared during the restore")
-          store.audit.finish("skipped")
-          continue
+        } else {
+          try freeName(entry.name)
+          guard try store.create(entry) else {
+            print("Skipped \(entry.name), which appeared during the restore")
+            store.audit.finish("skipped")
+            continue
+          }
         }
         restored += 1
         store.audit.finish("success")

@@ -5,7 +5,10 @@ import VaultMac
 /// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
 enum ServiceCommand {
   static let usage =
-    "secret service install | status | check | update | enroll [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase] | uninstall"
+    "secret service install | status | check | update | enroll"
+    // The files of v0.7.0 know only Touch ID.
+    + (Platform.sealing ? " [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase]" : "")
+    + " | uninstall"
 
   static func run(_ args: [String]) throws {
     switch args {
@@ -14,7 +17,7 @@ enum ServiceCommand {
     case ["update"]: try update()
     case ["enroll"]: try enroll(nil)
     case _ where args.count == 2 && args[0] == "enroll":
-      guard let way = Way(rawValue: args[1]) else { throw Failure(usage) }
+      guard Platform.sealing, let way = Way(rawValue: args[1]) else { throw Failure(usage) }
       try enroll(way)
     case ["downgrade"]: try downgrade()
     case ["downgrade", "--cancel"]:
@@ -22,8 +25,15 @@ enum ServiceCommand {
       print("Everything is as before. The service can change credentials again.")
     case ["check"]:
       try approve()
-      print("Approvals work with isolated credentials.")
+      print("\(Platform.sealing ? "Approving" : "Touch ID") works with isolated credentials.")
     case ["uninstall"]: try uninstall()
+    #if FIXTURE
+      // Parts of `install` that need no administrator.
+      case ["finish-setup"]: finishSetup()
+      case ["choose-ways"]:
+        let ways = try chooseWays()
+        print([ways.touchID ? "touch" : "", ways.passphrase ? "passphrase" : ""].joined(separator: " "))
+    #endif
     // Started by launchd, or by the commands above.
     case ["run"]: try serve()
     case ["health"]:
@@ -91,14 +101,20 @@ enum ServiceCommand {
       Continue only if you trust this program. Your existing credentials are not changed.
       """)
     try ask("yes", "Type yes to continue: ")
-    let keys = try EnclaveKeys.create()
+    let ways = try chooseWays()
+    let hasChip = Platform.hasChip || !Platform.sealing
+    let keys = hasChip ? try EnclaveKeys.create(touchID: ways.touchID) : nil
     let admin = try administrator("install", program: program, hashes: hashes)
     try send(keys, to: admin)
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      if !Platform.hasTouchID { try addPassphrase() }
-      print("Approve this to finish.")
+      if !hasChip {
+        try createVault(during: admin)
+      } else if ways.passphrase {
+        try addPassphrase(during: admin)
+      }
+      print(Platform.sealing ? "Approve this to finish." : "Approve Touch ID to finish.")
       try approve()
     } catch {
       try? admin.input.close()
@@ -109,6 +125,38 @@ enum ServiceCommand {
     guard admin.wait() == 0 else { throw Failure("The service was not installed") }
     print("The service is installed.")
     linkProgram()
+    if Platform.sealing { finishSetup() }
+  }
+
+  /// Either one is enough later, and `enroll` can change them.
+  private static func chooseWays() throws -> (touchID: Bool, passphrase: Bool) {
+    guard Platform.sealing else { return (true, false) }
+    guard Platform.hasTouchID else { return (false, true) }
+    print(
+      """
+
+      How do you want to approve?
+        1  Touch ID (recommended)
+        2  A passphrase
+        3  Both
+      With both, either one is enough, so your credentials are only as safe as the weaker one. A program can
+      show a false window and learn a passphrase, but not a fingerprint.
+      """)
+    FileHandle.standardOutput.write(Data("Type a number, or press Return for 1: ".utf8))
+    switch readLine() {
+    case "", "1": return (true, false)
+    case "2": return (false, true)
+    case "3": return (true, true)
+    default: throw Denied("Cancelled")
+    }
+  }
+
+  /// The service is already installed, so a problem here must not look like a failed installation.
+  private static func finishSetup() {
+    do { try Places(Store()).setUpVault() } catch {
+      print("\(error)")
+      print("The service works. To continue later, run secret vault default and secret vault import")
+    }
   }
 
   private static func status() throws {
@@ -181,8 +229,10 @@ enum ServiceCommand {
 
   /// After a return from v0.7.0, or if the vault's own version is damaged.
   private static func showLeftBehind() {
-    guard Platform.sealing,
-      case .names(let names)? = try? ServiceClient.installed().send(.request(.leftBehind)), !names.isEmpty
+    guard Platform.sealing, let client = try? ServiceClient.installed() else { return }
+    // Not worth a question.
+    client.asks = false
+    guard case .names(let names)? = try? client.send(.request(.leftBehind)), !names.isEmpty
     else { return }
     print("Another version of these credentials was left behind, for example by v0.7.0:")
     for name in names { print("  " + name) }
@@ -219,15 +269,25 @@ enum ServiceCommand {
     }
     try Platform.check()
     guard Platform.sealing else {
-      guard chosen == nil || chosen == .touchID else { throw Failure("This version knows only Touch ID") }
       print("This creates a new Touch ID key. Your isolated credentials stay readable.")
-      try sendKeys()
+      try sendKeys(EnclaveKeys.create())
       return try checkApproval()
     }
     guard enrolled else {
-      try sendKeys()
-      if chosen == .passphrase || !Platform.hasTouchID { try addPassphrase() }
-      return try checkApproval()
+      guard Platform.hasChip else {
+        try createVault()
+        try checkApproval()
+        return finishSetup()
+      }
+      let hasTouchID = Platform.hasTouchID
+      let ways =
+        try chosen == nil
+        ? chooseWays() : (touchID: hasTouchID, passphrase: chosen == .passphrase || !hasTouchID)
+      try sendKeys(EnclaveKeys.create(touchID: ways.touchID))
+      // `chooseWays` has already warned about using both.
+      if ways.passphrase { try addPassphrase(besides: chosen == .passphrase && hasTouchID) }
+      try checkApproval()
+      return finishSetup()
     }
     let reply = try client.send(.request(.ways))
     if case .failed(let text, _) = reply { throw Failure(text) }
@@ -248,14 +308,16 @@ enum ServiceCommand {
   }
 
   private static func checkApproval() throws {
-    print("Approve this to check it.")
+    print(Platform.sealing ? "Approve this to check it." : "Approve Touch ID to check it.")
     try approve()
-    print("Isolated credentials are ready.")
+    print(
+      Platform.sealing
+        ? "Isolated credentials are ready." : "Touch ID is ready for isolated credentials.")
   }
 
-  private static func sendKeys() throws {
+  private static func sendKeys(_ keys: UserKeys) throws {
     let admin = try administrator("enroll")
-    try send(EnclaveKeys.create(), to: admin)
+    try send(keys, to: admin)
     guard admin.wait() == 0 else { throw Failure("The Touch ID key was not changed") }
   }
 
@@ -275,7 +337,7 @@ enum ServiceCommand {
     return ways[number - 1].way
   }
 
-  private static func addPassphrase(besides touchID: Bool = false) throws {
+  private static func addPassphrase(besides touchID: Bool = false, during install: Command? = nil) throws {
     if touchID {
       print(
         """
@@ -284,15 +346,41 @@ enum ServiceCommand {
         """)
     }
     print("Type the new passphrase in the window that opens, never in a terminal.")
-    try confirm(.passphrase(PassphraseWindow.new()), "The passphrase was not changed")
+    if !Platform.hasChip { print("If you forget it, only a backup helps.") }
+    try confirm(
+      .passphrase(PassphraseWindow.new(hasChip: Platform.hasChip)), "The passphrase was not changed",
+      during: install)
+  }
+
+  /// Without a chip, the passphrase does not only approve. It also locks the vault.
+  private static func createVault(during install: Command? = nil) throws {
+    print(
+      """
+
+      This Mac has no security chip, so a passphrase locks your credentials. Whoever copies them can
+      try to guess it, so choose a long one. If you forget it, only a backup helps.
+      You type it after each restart, after secret lock and to approve.
+      This kind of Mac has not been tested on real hardware.
+
+      Type the passphrase in the window that opens, never in a terminal.
+      """)
+    let passphrase = try PassphraseWindow.new(hasChip: false)
+    try confirm(.create(passphrase), "The vault was not created", during: install)
+    try expectDone(ServiceClient.installed().send(.unlock(passphrase)))
   }
 
   /// Only the service can open the vault, and only an administrator can confirm the change. So the
   /// user proposes it, and the administrator's half repeats the code that the service gave.
-  private static func confirm(_ change: Proposal, _ message: String) throws {
+  /// While installing, the half that is already running does that.
+  private static func confirm(_ change: Proposal, _ message: String, during install: Command? = nil) throws {
     let reply = try ServiceClient.installed().send(.request(.propose(change)))
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    if let install {
+      try? install.input.write(contentsOf: Data("confirm \(code)\n".utf8))
+      guard install.line() == "confirmed" else { throw Failure(message) }
+      return
+    }
     let admin = try administrator("confirm")
     try? admin.input.write(contentsOf: Data((code + "\n").utf8))
     guard admin.wait() == 0 else { throw Failure(message) }
@@ -430,8 +518,9 @@ enum ServiceCommand {
     return admin
   }
 
-  private static func send(_ keys: UserKeys, to admin: Command) throws {
-    let line = try JSONEncoder().encode(keys).base64EncodedString() + "\n"
+  /// Nil without a chip, because the service then makes the key itself.
+  private static func send(_ keys: UserKeys?, to admin: Command) throws {
+    let line = try (keys.map { try JSONEncoder().encode($0).base64EncodedString() } ?? "") + "\n"
     try? admin.input.write(contentsOf: Data(line.utf8))
   }
 

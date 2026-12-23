@@ -208,6 +208,9 @@ package enum Installer {
   package static func install() throws {
     let uid = try caller()
     let keys = try receiveKeys()
+    guard !keys.isEmpty || (Platform.sealing && !Platform.hasChip) else {
+      throw Failure("Setup was interrupted")
+    }
     try checkFolders((folder as NSString).deletingLastPathComponent)
     try checkFolders((launchPath as NSString).deletingLastPathComponent)
     try checkFolders((data as NSString).deletingLastPathComponent)
@@ -221,7 +224,14 @@ package enum Installer {
     do {
       try perform(keys: keys, uid: uid, undo: &undo)
       try say("ready")
-      guard readLine() == "keep" else { throw Failure("Setup was not finished") }
+      var line = readLine()
+      // A passphrase is set up here, because no other administrator's half can run at the same time.
+      if let code = line, code.hasPrefix("confirm ") {
+        try confirm(String(code.dropFirst(8)), uid: uid)
+        try say("confirmed")
+        line = readLine()
+      }
+      guard line == "keep" else { throw Failure("Setup was not finished") }
     } catch {
       let failures = undo.run()
       guard failures == 0 else {
@@ -252,7 +262,8 @@ package enum Installer {
     undo.add { try FileManager.default.removeItem(atPath: data) }
     guard lchown(data, id, id) == 0 else { throw Failure("Cannot prepare \(data)") }
     try Platform.reached(.data)
-    try storeKeys(keys, uid: uid)
+    // Without a chip, the user creates the vault through the service once it runs.
+    if !keys.isEmpty { try storeKeys(keys, uid: uid) }
     try Platform.reached(.keys)
     undo.add { if exists(launchPath) { try remove(launchPath) } }
     try write(launchFile(), to: launchPath)
@@ -352,8 +363,16 @@ package enum Installer {
   /// Confirms what the same user has just proposed to the service.
   package static func confirm() throws {
     let uid = try caller()
-    guard let code = readLine(), code.utf8.count == 64 else { throw Failure("Nothing was changed") }
-    let reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    try confirm(readLine() ?? "", uid: uid)
+  }
+
+  private static func confirm(_ code: String, uid: uid_t) throws {
+    guard code.utf8.count == 64 else { throw Failure("Nothing was changed") }
+    var reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
+    if case .warning(let text, let rest) = reply {
+      FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+      reply = rest
+    }
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard reply == .done else { throw Failure("Unexpected answer from the service") }
   }
@@ -379,6 +398,8 @@ package enum Installer {
     umask(0o077)
     let keys = try JSONDecoder().decode(
       UserKeys.self, from: FileHandle.standardInput.readToEnd() ?? Data())
+    // The files of v0.7.0 know no other way to approve.
+    guard Platform.sealing || !keys.signing.isEmpty else { throw Failure("Touch ID is not available") }
     // The service may be writing right now, so leave its temporary files alone.
     let vault = try Vault(root: URL(fileURLWithPath: data), cleaning: false)
     guard try !vault.isSealed(uid: uid) else { throw Failure("Run secret service enroll again") }

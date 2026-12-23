@@ -14,7 +14,9 @@ final class VectorTests: XCTestCase {
   private struct Vectors: Decodable {
     let user: UserID, credential: String, value: String, privateKey: Data, indexKey: Data
     let files: [String: Data]
-    let backup: Data, passphrase: String
+    let backup: Data, backupPassphrase: String
+    /// The same private key, as a computer without a security chip keeps it.
+    let passphrase: String, lockFile: Data
   }
 
   private func published() throws -> Vectors {
@@ -46,7 +48,7 @@ final class VectorTests: XCTestCase {
 
   func testThePublishedBackupCanBeRead() throws {
     let vectors = try published()
-    XCTAssertEqual(try Backup.open(vectors.backup, passphrase: vectors.passphrase), Self.backup)
+    XCTAssertEqual(try Backup.open(vectors.backup, passphrase: vectors.backupPassphrase), Self.backup)
   }
 
   func testThePublishedVaultCanBeRead() throws {
@@ -70,6 +72,12 @@ final class VectorTests: XCTestCase {
         try chip.sharedSecretFromKeyAgreement(with: $0)
       }
     }
+    let (line, bytes, _) = try Record.split(vectors.lockFile)
+    XCTAssertEqual(Record.line(line), bytes)
+    let locked = try PassphraseLock(file: vectors.lockFile)
+    XCTAssertEqual(
+      try locked.open(Passphrase.bytes(vectors.passphrase))?.rawRepresentation, vectors.privateKey)
+
     let vault = SealedVault(folder: folder, files: Disk.system, uid: vectors.user)
     let lock = try vault.locks()[0]
     XCTAssertEqual(try vault.locks().count, 1)

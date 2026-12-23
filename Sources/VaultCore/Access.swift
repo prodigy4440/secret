@@ -16,7 +16,7 @@ package enum Client: String, Codable, CaseIterable {
 }
 
 package struct Workspace: Codable, Hashable {
-  let path: String
+  package let path: String
   let device: Int64
   let inode: UInt64
 
@@ -129,6 +129,14 @@ package enum GrantFormat {
   package static func encode(_ rule: AccessRule) throws -> Data {
     guard rule.created != nil, rule.expires != nil else { throw Failure("New grants must expire") }
     return try JSONEncoder().encode(Envelope(version: 2, grant: rule))
+  }
+
+  /// Whether a file that cannot be used now could still allow access to `name`, for example with a newer
+  /// version of this program.
+  package static func couldAllow(_ name: String, _ data: Data) -> Bool {
+    guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+    let grant = json["grant"] as? [String: Any] ?? json
+    return (grant["name"] as? String).map { $0 == name } ?? true
   }
 
   package static func decode(_ data: Data) throws -> AccessRule {

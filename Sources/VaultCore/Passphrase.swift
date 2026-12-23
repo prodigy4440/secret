@@ -102,16 +102,19 @@ package struct SavedPassphrase: Codable, Equatable {
   init(_ passphrase: [UInt8], cost: Cost) throws {
     self.cost = cost
     salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
-    check = try Self.derive(passphrase, salt: salt, cost: cost)
+    check = try Self.derive(passphrase, salt: salt, cost: cost, for: Self.purpose)
   }
 
   func accepts(_ passphrase: [UInt8]) throws -> Bool {
-    let found = try Self.derive(passphrase, salt: salt, cost: cost)
+    let found = try Self.derive(passphrase, salt: salt, cost: cost, for: Self.purpose)
     // Always takes the same time.
     return found.count == check.count && zip(found, check).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
   }
 
-  private static func derive(_ passphrase: [UInt8], salt: Data, cost: Cost) throws -> Data {
-    try cost.key(passphrase, salt: salt, label: "local.secret.passphrase.check.v1")
+  private static let purpose = "local.secret.passphrase.check.v1"
+
+  /// `purpose` gives each use a different key.
+  static func derive(_ passphrase: [UInt8], salt: Data, cost: Cost, for purpose: String) throws -> Data {
+    try cost.key(passphrase, salt: salt, label: purpose)
   }
 }

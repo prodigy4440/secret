@@ -158,6 +158,16 @@ package final class ServiceClient {
   var openVault: (VaultLock) throws -> Data = {
     try EnclaveKeys.unlock($0.lock, handle: $0.unlockingHandle, for: .index)
   }
+  /// Without a chip, asks for the passphrase that opens the vault. Only tests use another one.
+  var askPassphrase: (_ note: String?) throws -> Data = {
+    try PassphraseWindow.ask("open your vault", note: $0, seconds: 180)
+  }
+  /// When that window last did not help. One command asks the service several things, and must not open
+  /// it again for each of them.
+  private var refused: TimeInterval?
+  var clock: () -> TimeInterval = Service.clock
+  /// Whether a window may open. Not for tab completion, which nobody would expect to ask.
+  package var asks = true
   /// Tells the user about something that did not stop the request.
   package var warn: (String) -> Void = {
     FileHandle.standardError.write(Data("secret: \($0)\n".utf8))
@@ -183,21 +193,49 @@ package final class ServiceClient {
       connection: NSXPCConnection(machServiceName: Installer.label, options: .privileged),
       requirement: record.requirement)
     client.seconds = seconds
+    client.asks = seconds >= 30
     return client
   }
 
-  /// Opens the vault first if the service asks for it. That needs no approval, only this Mac's chip.
+  /// Opens the vault first if the service asks for it. That needs no approval, only this Mac's chip or,
+  /// without one, the passphrase.
   package func send(_ message: ClientMessage) throws -> ServiceMessage {
     let reply = try exchange(message)
     guard case .locked(let locks) = reply else { return reply }
-    let keys = locks.compactMap { try? openVault($0) }
-    guard !keys.isEmpty else { throw Failure("This Mac's security chip could not open the vault") }
-    if case .failed(let text, let denied) = try exchange(.open(keys: keys)) {
-      return .failed(text, denied: denied)
-    }
+    let opened = try locks.contains { $0.unlockingHandle.isEmpty } ? typeToOpen() : open(locks)
+    if case .failed(let text, let denied) = opened { return .failed(text, denied: denied) }
     let second = try exchange(message)
     if case .locked = second { throw Failure("The vault could not be opened") }
     return second
+  }
+
+  private func open(_ locks: [VaultLock]) throws -> ServiceMessage {
+    guard !locks.isEmpty else {
+      throw Failure("The vault is locked. Open it with secret list, and try again")
+    }
+    let keys = locks.compactMap { try? openVault($0) }
+    guard !keys.isEmpty else { throw Failure("This Mac's security chip could not open the vault") }
+    return try exchange(.open(keys: keys))
+  }
+
+  private func typeToOpen() throws -> ServiceMessage {
+    guard asks else { throw Failure("The vault is locked") }
+    if let refused, clock() < refused + 10 { throw Denied("Authentication failed") }
+    var note: String?
+    var reply = try exchange(.askingForPassphrase)
+    while true {
+      if case .failed = reply { refused = clock() }
+      guard reply == .wrongPassphrase || note == nil && reply == .done else { return reply }
+      let typed: Data
+      do { typed = try askPassphrase(note) } catch {
+        refused = clock()
+        _ = try? exchange(.notTyped)
+        throw error
+      }
+      reply = try exchange(.unlock(typed))
+      guard reply != .done else { return reply }
+      note = "That was not the right passphrase."
+    }
   }
 
   private func exchange(_ message: ClientMessage) throws -> ServiceMessage {

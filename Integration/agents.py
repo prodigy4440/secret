@@ -229,7 +229,9 @@ def checking_and_fetching():
     for line in ("/fetch app/token success", "/reused app/token success", "/check app/token failed"):
         assert line in history, line
     times = [line.split()[0] for line in history.splitlines()]
-    assert times == sorted(times) and "move app/token success" in history
+    # With the encrypted vault, only the service records a move.
+    move = "move" if os.environ.get("FIXTURE_PLAIN") else "move-in"
+    assert times == sorted(times) and f" {move} app/token success" in history
     assert not any(hidden in history for hidden in (*HIDDEN, "plan.name"))
     assert "/fetch app/token success" in run("history", "--agent", "codex")
 

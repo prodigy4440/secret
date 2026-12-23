@@ -6,6 +6,7 @@ package final class PretendComputer: Computer, @unchecked Sendable {
   /// Who sits in front of an unlocked screen, or nil if nobody can tell.
   package var present: Set<UserID>? = [501, 502]
   package var slept = 0.0
+  package var hasChip = true
 
   package init() {}
 
