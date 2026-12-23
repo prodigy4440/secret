@@ -244,6 +244,22 @@ def broker_command():
     assert "failed" in run("broker", "app/token", ok=False)
 
 
+def damaged_warnings():
+    """What service.sh left cannot be read, so it could be a warning about any change. Revoking all
+    access, as the checks before this did, must not hide it. Only the user can settle it."""
+    reset("app/token")
+    allow_action()
+    left = re.findall("damaged:([0-9a-f]{32}) ", run("list"))
+    assert len(left) == 1, left
+    for start in ("REPEAT: ", "Run restart"):
+        agent = Agent()
+        agent.act()
+        assert agent.prompts()[0].startswith(start), agent.prompts()
+        agent.close()
+        if left:
+            run("delete", "damaged:" + left.pop(), "--yes")
+
+
 def changes():
     reset("app/token")
     assert "host registered" in allow_action(definition={**ACTION, "url": "https://other.invalid/"}, ok=False)
@@ -695,7 +711,7 @@ def real_website():
     agent.close()
 
 
-checks = [checking_and_fetching, codes, broker_command, changes, giving_up, access_ends_during_a_prompt,
+checks = [checking_and_fetching, codes, broker_command, *([damaged_warnings] if INSTALLED else []), changes, giving_up, access_ends_during_a_prompt,
           agent_dies_during_a_change, folder_moves_during_a_prompt, revoking_while_access_is_being_given,
           slow_review, cleaning_up_grants, emergency_revocation, local_files_have_no_effect, grants_end_with_the_entry]
 checks += [service_killed, many_connections, real_website] if INSTALLED else [without_the_service, stuck_service, service_stops_after_approval]

@@ -973,6 +973,85 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try vault.grants(uid: alice.uid).rules.count, 1)
   }
 
+  /// v0.7.0 ended the access and left a warning, and one file cannot be read at the return.
+  private func returnWithUnreadableFile() throws -> (vault: Vault, files: FailingFiles) {
+    try? Disk.remove(root)
+    try Vault(root: root).enroll(keys.record, uid: alice.uid)
+    try put("a", "one")
+    let first = try Vault(root: root)
+    try first.save(Samples().grant(name: "a"), uid: alice.uid)
+    try first.remember("made-up", uid: alice.uid)
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let known = try sealed.grants().grants.map(\.id) + [sealed.credential("a").id]
+    let old = try startOld()
+    for rule in try old.grants(uid: alice.uid).rules {
+      try old.deleteGrant(rule.id.uuidString, uid: alice.uid)
+    }
+    try old.remember("from-old", uid: alice.uid)
+    files.unreadable = Set(try Disk.list(file("vault/records"))).subtracting(known)
+    let next = try start(files: files)
+    _ = try names()
+    return (next, files)
+  }
+  private func assertNoted(_ vault: Vault, line: UInt = #line) throws {
+    XCTAssertEqual(try vault.grants(uid: alice.uid).rules, [], line: line)
+    XCTAssertEqual(try vault.unresolved(uid: alice.uid).sorted(), ["from-old", "made-up"], line: line)
+    XCTAssertTrue(try history(vault).contains("WARNING: v0.7.0"), line: line)
+  }
+
+  func testForgettingTheOldFilesDoesNotForgetThatTheOldVersionRan() throws {
+    let (vault, files) = try returnWithUnreadableFile()
+    assertFailed(try send(.request(.forgetOld)), "Agent access is off")
+    XCTAssertTrue(Disk.exists(plainFile("a")))
+    files.unreadable = []
+    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    try assertNoted(vault)
+  }
+
+  func testPreparingDoesNotForgetThatTheOldVersionRan() throws {
+    let (vault, files) = try returnWithUnreadableFile()
+    assertFailed(try send(.request(.downgradePlan)), "Agent access is off")
+    assertFailed(try confirm(.downgrade), "Agent access is off")
+    files.unreadable = []
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    XCTAssertEqual(try vault.plain.unresolved(uid: alice.uid).sorted(), ["from-old", "made-up"])
+    XCTAssertEqual(try send(.request(.cancelDowngrade)), .done)
+    try assertNoted(vault)
+  }
+
+  func testWarningsCouldBeMissingUntilTheOldVersionIsNoted() throws {
+    try put("a", "one")
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    _ = try startOld()
+    // Everything can be read, but the notice cannot be saved.
+    files.closed = "entries"
+    vault = try start(files: files)
+    _ = try names()
+    XCTAssertTrue(try vault.hasDamagedWarnings(uid: alice.uid))
+    files.closed = nil
+    XCTAssertFalse(try vault.hasDamagedWarnings(uid: alice.uid))
+  }
+
+  func testWhatCannotBeReadNowIsNotCalledLeftBehind() throws {
+    try put("a", "one")
+    try put("b", "two")
+    let files = FailingFiles(Disk.system)
+    var vault = try start(files: files)
+    _ = try names()
+    // Both its record and its note, so that its name is not known.
+    files.unreadable = [try record(of: "a", vault).lastPathComponent]
+    vault = try start(files: files)
+    XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
+    assertFailed(try send(.request(.downgradePlan)), "cannot be read now")
+    files.unreadable = []
+    XCTAssertEqual(try plan().left, [])
+  }
+
   func testAVaultWithoutItsKeyIsMadeAgainFromThePreparedFiles() throws {
     try put("a", "one")
     try start()
