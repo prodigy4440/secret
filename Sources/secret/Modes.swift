@@ -1,5 +1,6 @@
 import Foundation
 import VaultCore
+import VaultMac
 
 /// How isolated credentials are opened, and what is remembered about each one.
 extension Places {
@@ -50,6 +51,11 @@ extension Places {
 
   private func confirmOpen(_ action: String) throws {
     print("Any program that runs as you will be able to \(action), without asking you.")
+    if !Platform.hasChip {
+      print(
+        "This Mac has no security chip, so the key of your vault then stays in memory until it restarts\n"
+          + "or you run secret lock, even while the screen is locked.")
+    }
     print("Type open to continue: ", terminator: "")
     fflush(stdout)
     guard readLine() == "open" else { throw Denied("Cancelled") }

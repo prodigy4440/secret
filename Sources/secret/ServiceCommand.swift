@@ -95,13 +95,14 @@ enum ServiceCommand {
       """)
     try ask("yes", "Type yes to continue: ")
     let hasTouchID = Platform.hasTouchID || !Platform.sealing
-    let keys = try EnclaveKeys.create(touchID: hasTouchID)
+    let hasChip = Platform.hasChip || !Platform.sealing
+    let keys = hasChip ? try EnclaveKeys.create(touchID: hasTouchID) : nil
     let admin = try administrator("install", program: program, hashes: hashes)
     try send(keys, to: admin)
     // The administrator's half undoes its work unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not installed") }
     do {
-      if !hasTouchID { try addPassphrase() }
+      if !hasChip { try createVault() } else if !hasTouchID { try addPassphrase() }
       print(Platform.sealing ? "Approve this to finish." : "Approve Touch ID to finish.")
       try approve()
     } catch {
@@ -228,6 +229,10 @@ enum ServiceCommand {
       return try checkApproval()
     }
     guard enrolled else {
+      guard Platform.hasChip else {
+        try createVault()
+        return try checkApproval()
+      }
       let hasTouchID = Platform.hasTouchID
       try sendKeys(EnclaveKeys.create(touchID: hasTouchID))
       if chosen == .passphrase || !hasTouchID { try addPassphrase() }
@@ -290,7 +295,26 @@ enum ServiceCommand {
         """)
     }
     print("Type the new passphrase in the window that opens, never in a terminal.")
-    try confirm(.passphrase(PassphraseWindow.new()), "The passphrase was not changed")
+    if !Platform.hasChip { print("If you forget it, only a backup helps.") }
+    try confirm(
+      .passphrase(PassphraseWindow.new(hasChip: Platform.hasChip)), "The passphrase was not changed")
+  }
+
+  /// Without a chip, the passphrase does not only approve. It also locks the vault.
+  private static func createVault() throws {
+    print(
+      """
+
+      This Mac has no security chip, so a passphrase locks your credentials. Whoever copies them can
+      try to guess it, so choose a long one. If you forget it, only a backup helps.
+      You type it after each restart, after secret lock and to approve.
+      This kind of Mac has not been tested on real hardware.
+
+      Type the passphrase in the window that opens, never in a terminal.
+      """)
+    let passphrase = try PassphraseWindow.new(hasChip: false)
+    try confirm(.create(passphrase), "The vault was not created")
+    try expectDone(ServiceClient.installed().send(.unlock(passphrase)))
   }
 
   /// Only the service can open the vault, and only an administrator can confirm the change. So the
@@ -436,8 +460,9 @@ enum ServiceCommand {
     return admin
   }
 
-  private static func send(_ keys: UserKeys, to admin: Command) throws {
-    let line = try JSONEncoder().encode(keys).base64EncodedString() + "\n"
+  /// Nil without a chip, because the service then makes the key itself.
+  private static func send(_ keys: UserKeys?, to admin: Command) throws {
+    let line = try (keys.map { try JSONEncoder().encode($0).base64EncodedString() } ?? "") + "\n"
     try? admin.input.write(contentsOf: Data(line.utf8))
   }
 

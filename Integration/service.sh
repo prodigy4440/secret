@@ -528,6 +528,36 @@ check "delete" isolated delete setup/one --yes
 if service "$link" uninstall uninstall; then ok "uninstall"; else bad "uninstall"; fi
 check "nothing left" absent
 rm -f "$plan-no-touch-id" "$plan-passphrase" "$link"
+
+echo "Checking a Mac without a security chip"
+touch "$plan-no-chip"
+if ! service "$secret" yes install && says "Nothing was typed" && absent >/dev/null 2>&1; then ok "undone without a passphrase"; else bad "undone without a passphrase"; fi
+pass "$one"
+if service "$secret" yes install && says "only a backup helps"; then ok "install"; else bad "install"; fi
+check "new credential" isolated generate setup/one
+check "the passphrase approves" isolated run --env V=setup/one -- /bin/sh -c 'test ${#V} = 32'
+restart
+pass "$two"
+refuse "another one does not open the vault" isolated exists setup/one
+pass "$one"
+check "the right one opens it" isolated exists setup/one
+check "lock" isolated lock
+rm -f "$plan-passphrase"
+refuse "locked again" isolated exists setup/one
+pass "$one"
+check "open it again" isolated exists setup/one
+pass "$two"
+if service "$link" '' enroll --passphrase; then ok "another passphrase"; else bad "another passphrase"; fi
+restart
+check "the new one opens it" isolated run --env V=setup/one -- /bin/sh -c 'test ${#V} = 32'
+restart
+pass "$one"
+refuse "the old one does not" isolated exists setup/one
+pass "$two"
+check "delete" isolated delete setup/one --yes
+if service "$link" uninstall uninstall; then ok "uninstall"; else bad "uninstall"; fi
+check "nothing left" absent
+rm -f "$plan-no-chip" "$plan-passphrase" "$link"
 rm -rf "$work"
 echo
 if [[ $failed = 0 ]]; then echo "PASSED"; else echo "FAILED"; exit 1; fi
