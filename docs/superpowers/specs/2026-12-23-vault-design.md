@@ -422,7 +422,7 @@ Checked on 2026-12-23 on macOS 27 with small test programs, without special righ
 |---|---|
 | A program can read another account's terminal session leader and its start time | Confirmed for a root process. Not yet as `_secret` |
 | Whether the screen is locked can be read | The value is readable. Not yet as `_secret`, nor while locked |
-| Sleep can be detected | The two system clocks differ as expected |
+| Sleep can be detected | The two system clocks differ as expected. On a Mac that never slept, the difference can be slightly below zero, which must not stop the service |
 | Commands started by Claude Code have no terminal | True for this session's commands |
 | Swift Crypto works on Linux and Windows | Its documentation names Linux and Windows on ARM. Windows on Intel must be tested |
 | Programs of the same user can read the environment of others | Confirmed. The design therefore promises no more |

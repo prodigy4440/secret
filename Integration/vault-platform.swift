@@ -30,7 +30,10 @@ func isLocked() -> Bool? {
 
 /// Seconds this Mac has slept since it started.
 func asleep() -> Double {
-  Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9
+  // The clock that stops during sleep comes first. Otherwise it can be ahead on a Mac that never slept.
+  let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+  let total = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+  return total > awake ? Double(total - awake) / 1e9 : 0
 }
 
 final class Server: NSObject, Look, NSXPCListenerDelegate {
