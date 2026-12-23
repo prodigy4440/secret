@@ -196,6 +196,8 @@ package struct Vault: Sendable {
     guard let vault = try open(uid), !isArriving(vault), !plain.isPrepared(uid: uid) else {
       throw Failure("Nothing to delete")
     }
+    // These files also show that v0.7.0 was started.
+    try checkNoticed(vault, uid)
     try plain.removeAll(uid: uid)
     known.lock.withLock { known.aside[uid] = nil }
     for name in try plain.files.list(plain.user(uid)) where name.hasPrefix(Self.asideName) {

@@ -193,8 +193,11 @@ extension Vault {
       guard other != uid, !plain.isPrepared(uid: other) else { return false }
       return plain.files.exists(plain.user(other).appendingPathComponent(Self.sealedName))
     }
-    // Preparing replaces the older files.
-    if !plain.isPrepared(uid: uid) { try checkOldFiles(vault, uid) }
+    // Preparing replaces the older files, and with them the sign that v0.7.0 was started.
+    if !plain.isPrepared(uid: uid) {
+      try checkNoticed(vault, uid)
+      try checkOldFiles(vault, uid)
+    }
     return DowngradePlan(
       isPrepared: plain.isPrepared(uid: uid), left: try sorted(vault).left, others: others)
   }
@@ -215,6 +218,7 @@ extension Vault {
     guard let vault = try open(uid) else { throw Failure("This version uses the files of v0.7.0") }
     guard !isArriving(vault) else { throw Failure("The update of the service is not finished") }
     guard !plain.isPrepared(uid: uid) else { throw Failure("This is already prepared") }
+    try checkNoticed(vault, uid)
     try checkOldFiles(vault, uid)
     try plain.prepare(
       sorted(vault).entries, keys: keys(uid: uid), unresolved: vault.unresolved().attempts,
@@ -242,11 +246,12 @@ extension Vault {
   private func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
     guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
     let all = try vault.all()
-    let unreadable = all.problems.filter { $0.reason == .unreadable }.compactMap(\.name)
+    let unreadable = all.problems.filter { $0.reason == .unreadable }.map(\.name)
     let known = Dictionary(uniqueKeysWithValues: all.items.map { ($0.details.name, $0.id) })
     return try plain.all(uid: uid).entries.map(\.name).filter { name in
       guard !unreadable.contains(name) else { return false }
-      guard let id = known[name] else { return true }
+      // One that cannot be read now, and whose name is not known, could be this one.
+      guard let id = known[name] else { return !unreadable.contains(nil) }
       guard let new = try? vault.credential(id: id), let old = try? plain.entry(name, uid: uid) else {
         return false
       }
@@ -257,14 +262,15 @@ extension Vault {
   /// Fails unless the vault has everything that the older files have, so that they can be deleted.
   func checkOldFiles(_ vault: SealedVault, _ uid: UserID) throws {
     guard plain.isEnrolled(uid: uid) else { return }
+    guard try !vault.all().problems.contains(where: { $0.reason == .unreadable }) else {
+      throw Failure("Some credentials cannot be read now. Try again")
+    }
     let names = try onlyInOldFiles(vault, uid)
     guard names.isEmpty else {
       throw Failure(
-        "Only the older files have the current version of \(names.joined(separator: ", ")). Save what you "
-          + "need again. Then run secret vault forget-old, which deletes the older files")
-    }
-    for problem in try vault.all().problems where problem.reason == .unreadable {
-      throw Failure("Some credentials cannot be read now. Try again")
+        "Only the older files have the current version of \(names.joined(separator: ", ")). Restore what "
+          + "you need from a backup or save it again. Then run secret vault forget-old, which deletes the older "
+          + "files")
     }
     for entry in try plain.all(uid: uid).entries {
       // Fails if one cannot be read now.

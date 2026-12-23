@@ -389,7 +389,7 @@ refuse "they are gone" sudo test -e "$mine/entries"
 check "the older entry is unchanged" test "$(value)" = "$kept"
 for name in kept new seven; do check "delete" isolated delete moving/$name --yes; done
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
-# One damaged credential stays, for the checks below.
+# Nobody can tell what this one was. The agent checks delete it.
 junk="$mine/vault/records/00000000000000000000000000000000"
 sudo -u _secret sh -c "umask 077; echo junk > '$junk'"
 
