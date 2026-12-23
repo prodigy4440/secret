@@ -1,5 +1,6 @@
 """Runs login-live.sh with a test build, playing the person and Claude Code:
 login_live.py NEW_PROGRAM keep|back|broken|interrupt|leave"""
+import filecmp
 import os
 import pathlib
 import sys
@@ -67,9 +68,13 @@ def look(_):
 
 
 def interrupt(_):
-    """Ctrl-C, once the part with administrator rights is at work."""
-    time.sleep(3)
-    return "\x03"
+    """Ctrl-C, once the part with administrator rights has replaced the program."""
+    installed = "/Library/Application Support/Secret/bin/secret"
+    for _ in range(300):
+        if filecmp.cmp(installed, new, shallow=False):
+            return "\x03"
+        time.sleep(0.2)
+    raise AssertionError("the update never started")
 
 
 START = ("have a backup you made after your last change? Type yes to continue: ", "yes\n")
@@ -81,10 +86,10 @@ if mode == "broken":
 elif mode == "interrupt":
     steps = [START, APPROVE, YES, ("macOS needs your administrator password.", interrupt)]
 elif mode == "leave":
-    steps = [START, ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
-             ("Is it the same? Type yes or no: ", "\x03")]
+    steps = [START, APPROVE, YES, ("Touch ID): ", "made-up\n"), ("Password: ", shown_password),
+             ("skip): ", KEY + "\n"), ("Is it the same? Type yes or no: ", "\x03")]
 else:
-    # The run before "back" was interrupted after it updated the service, so nothing is left to approve.
+    # The run before "back" stopped after it updated the service, so nothing is left to approve.
     steps = [START, *([APPROVE, YES] if mode == "keep" else []),
              ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
              ("Is it the same? Type yes or no: ", "yes\n"), COPIED, COPIED,
@@ -107,7 +112,7 @@ assert "Stopped unexpectedly" not in output
 if mode == "broken":
     assert status != 0 and "FAILED  update" in output and "is still running" in output
 elif mode == "interrupt":
-    assert status != 0 and "may still be finishing" in output and "live-check/old' service update" in output
+    assert status != 0 and "the version you had returns by itself" in output and "live-check/old' service update" in output
 elif mode == "leave":
     assert status != 0 and output.count("  secret delete live-check-") == 2, "says what is left"
     assert "live-check/old' service update" in output and "Do not go back if" in output

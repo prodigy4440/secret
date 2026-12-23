@@ -161,6 +161,9 @@ package struct Vault {
   func readable() throws -> Int {
     try files.list(root.appendingPathComponent("users"))
       .compactMap { UserID($0) }.reduce(0) { count, uid in
+        let sealed = SealedVault(
+          folder: user(uid).appendingPathComponent("vault"), files: files, uid: uid)
+        if sealed.exists { return count + (try sealed.readable()) }
         guard (try? keys(uid: uid)) != nil else { return count }
         return count + 1 + (try all(uid: uid).entries.count)
       }

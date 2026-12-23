@@ -88,8 +88,10 @@ package final class Command {
   }
 
   @discardableResult
-  package static func check(_ path: String, _ arguments: [String], input: Data = Data()) throws -> String {
-    let result = try run(path, arguments, input: input)
+  package static func check(
+    _ path: String, _ arguments: [String], input: Data = Data(), quiet: Bool = false
+  ) throws -> String {
+    let result = try run(path, arguments, input: input, quiet: quiet)
     guard result.status == 0 else {
       throw Failure("\(URL(fileURLWithPath: path).lastPathComponent) \(arguments.first ?? "") failed")
     }

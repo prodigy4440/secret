@@ -136,6 +136,19 @@ package final class SealedVault {
     return !found
   }
 
+  /// How many keys and credentials there are, judged only by what can be read without the key. An
+  /// update compares this, and must not have to wait until the user opens the vault.
+  package func readable() throws -> Int {
+    guard (try? locks()) != nil else { return 0 }
+    return 1
+      + (try ids(in: records).filter { id in
+        do {
+          let line = try Record.split(read(records.appendingPathComponent(id))).line
+          return line.kind == .credential && line.id == id
+        } catch is Damaged { return false } catch is NeedsNewerVersion { return false }
+      }.count)
+  }
+
   /// Replaces a damaged copy with the one that has just opened the vault. A copy that belongs to
   /// another vault or needs a newer version stays, because it could be the only one of its kind.
   private func repair(with lock: IndexKey) throws {
