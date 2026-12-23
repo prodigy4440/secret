@@ -78,7 +78,8 @@ extension Places {
   func showDetails(_ entry: IsolatedEntry) {
     guard let mode = entry.mode else { return }
     guard let since = entry.since else {
-      print("Mode ask, and no program gets it, because its settings are damaged. Choose again, with")
+      print(
+        "Mode ask, because its settings are damaged. Its limits and programs are unknown. Choose again, with")
       print("secret edit \(entry.name) --program PATH, or --program any")
       return
     }

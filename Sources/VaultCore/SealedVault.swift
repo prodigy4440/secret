@@ -14,8 +14,8 @@ package final class SealedVault {
     package let stored: StoredEntry
     /// The stricter of what was saved with the value and what is in the note.
     package let limits: Limits
-    /// Nil if the note is missing, damaged or too new. The credential then asks every time, and no program
-    /// gets it, because nobody knows which ones were allowed.
+    /// Nil if the note is missing, damaged or too new. The credential then asks every time, and the
+    /// prompt says that its limits are unknown.
     package let note: Note?
     /// Identifies the exact file, so that an approval applies only to that file.
     package let fingerprint: Data
@@ -394,8 +394,8 @@ package final class SealedVault {
       fingerprint: Data(SHA256.hash(data: data)))
   }
 
-  /// Saves a new credential after its note, because without the note no program would get it. A note alone
-  /// means nothing.
+  /// Saves a new credential after its note, because without the note its limits would be unknown. A note
+  /// alone means nothing.
   @discardableResult
   package func add(_ value: String, details: StoredEntry.Details, for recipient: Data) throws -> String {
     try add(entry(value, details: details, for: recipient))
@@ -507,8 +507,7 @@ package final class SealedVault {
     try files.flush(records)
   }
 
-  /// The same for its note. The credential then asks every time, and no program gets it, until the user
-  /// chooses again.
+  /// The same for its note. The credential then asks every time, until the user chooses again.
   func setSettingsAside(_ id: String) throws {
     let file = try file(id, in: notes)
     try files.makeFolder(damagedFolder)

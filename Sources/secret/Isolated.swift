@@ -209,8 +209,7 @@ final class Places {
     case .settings:
       return "The settings of the isolated credential \(name) cannot be read now. Try again, also after "
         + "restarting this Mac. If that does not help, set only the settings aside with "
-        + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time. No program "
-        + "gets it until you choose again"
+        + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time"
     case .setAside:
       return "Isolated credential \(name) was set aside, and could still be good. It comes back by itself "
         + "when it can be read again after a restart, unless another one has its name. "

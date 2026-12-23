@@ -817,7 +817,8 @@ package final class Service: @unchecked Sendable {
     if case .deleteDamaged(let id) = request { problem = try vault.problem(id: id, uid: peer.uid) }
     let isIncomplete = request.dependsOnLimits && entries.contains { !$0.isComplete }
     var text =
-      (warned ? "REPEAT: earlier result unknown. " : "") + (isIncomplete ? "SETTINGS DAMAGED: " : "")
+      (warned ? "REPEAT: earlier result unknown. " : "")
+      + (isIncomplete ? "LIMITS AND PROGRAMS UNKNOWN: " : "")
       + (problem.flatMap(Self.prompt)
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
@@ -903,7 +904,7 @@ package final class Service: @unchecked Sendable {
     case .unreadable: return "set aside \(file), which cannot be read now and could be a good credential"
     case .settings:
       return "set aside the settings of \(entry.name ?? file), which cannot be read now. "
-        + "It then asks every time, and no program gets it until you choose"
+        + "It then asks every time"
     case .setAside:
       return "delete for good \(file), which was set aside and could be a good credential"
     case .repeated:
@@ -950,7 +951,7 @@ package final class Service: @unchecked Sendable {
       try checkPrograms(entries, running: program, identity)
     case .code(let name, _):
       guard code == name else { throw Denied("\(name) is not an authenticator code") }
-      if entries[0].limits.programs != nil { try checkPrograms(entries) }
+      try checkPrograms(entries)
     case .compare: try refuseCodes()
     // The only request that lets setup keys leave the service. The prompt says how many.
     case .export: break
@@ -1257,10 +1258,17 @@ package final class Service: @unchecked Sendable {
     case .allow(let rule): try self.save(grant: rule, uid: uid)
     case .compare(let name, let value):
       guard values[0].hasSameBytes(as: value) else { throw Failure.differ(name) }
-    case .read: return .values(values)
+    case .read(_, let purpose):
+      if case .run(let program, let identity) = purpose {
+        try checkPrograms(waiting.entries, running: program, identity, isOpened: true)
+      } else {
+        try checkPrograms(waiting.entries, isOpened: true)
+      }
+      return .values(values)
     case .code, .use:
       if case .use(let use) = waiting.request, use.how != .code { throw Failure("Unexpected approval") }
       // Worked out now, because the prompt may have been open for a while.
+      if case .code = waiting.request { try checkPrograms(waiting.entries, isOpened: true) }
       let code = try OTP(stored: values[0]).code(at: date())
       return .code(digits: code.digits, seconds: code.seconds)
     case .check, .export: break
@@ -1324,7 +1332,7 @@ package final class Service: @unchecked Sendable {
     let lost = waiting.entries.filter { !$0.isComplete }.map(\.details.name)
     if waiting.request.keepsSettings, !lost.isEmpty {
       return .warning(
-        "The settings of \(lost.joined(separator: ", ")) were damaged, and still are. No program gets it "
+        "The settings of \(lost.joined(separator: ", ")) were damaged, and still are. It asks every time "
           + "until you choose again, with secret edit NAME --program PATH, or --program any", .done)
     }
     return .done
@@ -1528,7 +1536,8 @@ extension ServiceRequest {
 
   var dependsOnLimits: Bool {
     switch self {
-    case .limit, .allowProgram: return true
+    // After a move, every program can use it.
+    case .limit, .allowProgram, .read(_, .move): return true
     default: return use?.followsMode == true
     }
   }

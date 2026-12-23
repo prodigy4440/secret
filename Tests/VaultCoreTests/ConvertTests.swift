@@ -580,13 +580,8 @@ final class ConvertTests: XCTestCase {
       try start(files: files)
       XCTAssertEqual(try names(), ["a", "b"])
       XCTAssertEqual(try damaged(), [])
-      let ofA = try "vault/damaged/note-" + record(of: "a", vault).lastPathComponent
-      let reply = try send(.request(.read(names: ["a"], purpose: .show)))
-      if Disk.exists(file(ofA)) {
-        assertFailed(reply, "damaged")
-      } else if case .challenge = reply {
-      } else {
-        XCTFail("Not asked")
+      guard case .challenge = try send(.request(.read(names: ["a"], purpose: .show))) else {
+        return XCTFail("Not asked")
       }
       _ = try exchange(.cancel)
       XCTAssertTrue(Disk.exists(file("vault/damaged/note-" + id)))
@@ -656,7 +651,9 @@ final class ConvertTests: XCTestCase {
     guard
       case .warning(_, .done) = try approve(.renameLogin(from: "site", to: "new", code: false))
     else { return XCTFail("No warning") }
-    assertFailed(try send(.request(.read(names: ["new/password"], purpose: .show))), "damaged")
+    guard case .challenge = try send(.request(.read(names: ["new/password"], purpose: .show))) else {
+      return XCTFail("Not asked")
+    }
   }
 
   func testDeletingWhatWasSetAsideAlsoRemovesItsNote() throws {
@@ -687,17 +684,17 @@ final class ConvertTests: XCTestCase {
     let request = ServiceRequest.deleteDamaged(id: id)
     guard case .challenge(let challenge) = try send(.request(request)) else { return XCTFail("Not asked") }
     XCTAssertEqual(
-      challenge.text,
-      "set aside the settings of a, which cannot be read now. It then asks every time, "
-        + "and no program gets it until you choose")
+      challenge.text, "set aside the settings of a, which cannot be read now. It then asks every time")
     _ = try exchange(.cancel)
     XCTAssertEqual(try approve(request), .done)
     XCTAssertEqual(try damaged(), [])
-    assertFailed(try send(.request(.read(names: ["a"], purpose: .show))), "damaged")
-    files.unreadable = []
-    XCTAssertEqual(try approve(.allowProgram(name: "a", program: nil)), .done)
+    guard case .challenge = try send(.request(.read(names: ["a"], purpose: .show))) else {
+      return XCTFail("Not asked")
+    }
+    _ = try exchange(.cancel)
     XCTAssertEqual(try value("a"), "one")
     XCTAssertTrue(Disk.exists(file("vault/damaged/note-" + id)))
+    files.unreadable = []
     XCTAssertEqual(try approve(.delete(name: "a")), .done)
     XCTAssertFalse(Disk.exists(file("vault/damaged/note-" + id)))
   }

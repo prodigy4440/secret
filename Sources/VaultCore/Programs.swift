@@ -71,18 +71,15 @@ extension Service {
     }
   }
 
-  /// Without `program`, the value would go somewhere else.
-  func checkPrograms(_ entries: [Vault.Entry], running program: String? = nil, _ identity: String? = nil)
-    throws
-  {
-    for entry in entries {
+  /// Without `program`, the value would go somewhere else. Without its note, nobody knows all limits of
+  /// an entry, so the user decides first. The list saved with the value counts once that is opened.
+  func checkPrograms(
+    _ entries: [Vault.Entry], running program: String? = nil, _ identity: String? = nil,
+    isOpened: Bool = false
+  ) throws {
+    for entry in entries where entry.isComplete || isOpened {
       let name = entry.details.name
       let edit = "secret edit \(name) --program"
-      guard entry.isComplete else {
-        throw Denied(
-          "The settings of \(name) are damaged, so nobody knows which programs may use it. "
-            + "Choose again, with \(edit) PATH, or \(edit) any")
-      }
       guard let allowed = entry.limits.programs else { continue }
       guard !allowed.isEmpty else {
         throw Denied(

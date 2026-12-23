@@ -345,12 +345,13 @@ final class SessionTests: ServiceTestCase {
     XCTAssertTrue(try isAsked(first, read(many[0])))
   }
 
-  func testAMissingNoteEndsTheSession() throws {
+  func testAMissingNoteAlwaysAsks() throws {
     try use(from: first)
     let sealed = try XCTUnwrap(vault.sealed(alice.uid))
     try Disk.remove(
       sealed.folder.appendingPathComponent("notes/" + entryFile("app/key").lastPathComponent))
-    assertDenied(try send(.request(read("app/key")), from: first), "damaged")
+    XCTAssertTrue(try isAsked(first))
+    XCTAssertTrue(try isAsked(first))
   }
 
   func testTheServiceWatchesOnlyWhileNeeded() throws {

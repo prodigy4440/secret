@@ -1137,13 +1137,30 @@ def allowed_programs():
 
     # With damaged settings, nobody knows any more what was allowed.
     run("edit", "app/a", "--program", "/bin/sh")
-    for note in vault.glob("users/*/vault/notes/*"):
-        note.write_text("junk")
-    out = start_with("/bin/sh", "-c", "echo ran", ok=False)
-    assert "settings of app/a are damaged" in out and "\nran" not in out, out
-    assert "no program gets it" in run("info", "app/a")
-    assert "SETTINGS DAMAGED: let app/a be used only by" in run("edit", "app/a", "--program", "/bin/sh")
-    assert "\nran" in start_with("/bin/sh", "-c", "echo ran")
+    def damage():
+        notes = list(vault.glob("users/*/vault/notes/*"))
+        assert notes
+        for note in notes:
+            note.write_text("junk")
+    damage()
+    unknown = "Service prompt: LIMITS AND PROGRAMS UNKNOWN: "
+    assert "programs are unknown" in run("info", "app/a")
+    for _ in range(2):
+        out = start_with(str(tool))
+        assert unknown + "give app/a" in out and "<made-up-a>" in out, out
+        assert unknown + "show app/a" in run("get", "app/a")
+    out = start_with("/bin/sh", "-c", "echo ran", ok=False, **denied)
+    assert unknown in out and "\nran" not in out, out
+    assert unknown + "let app/a be used only by" in run("edit", "app/a", "--program", "/bin/sh")
+
+    # That list is now also saved with the value, and counts after the approval.
+    damage()
+    out = start_with(str(tool), ok=False)
+    assert unknown in out and "not allowed" in out and "made-up-a" not in out, out
+    out = run("get", "app/a", ok=False)
+    assert unknown in out and "can be used only by" in out and "made-up-a" not in out, out
+    out = start_with("/bin/sh", "-c", "echo ran")
+    assert unknown in out and "\nran" in out, out
 
 
 failed = 0

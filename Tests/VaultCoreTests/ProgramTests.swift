@@ -11,6 +11,8 @@ final class ProgramTests: ServiceTestCase {
   private let tool = Program(path: "/opt/bin/tool", identity: "cdhash H\"11\"")
   private let shell = Program(path: "/bin/sh", identity: "identifier \"com.apple.sh\" and anchor apple")
 
+  private let unknown = "LIMITS AND PROGRAMS UNKNOWN: "
+
   // MARK: Helpers
 
   private func allow(_ program: Program?, for name: String = "app/key") -> ServiceRequest {
@@ -244,35 +246,83 @@ final class ProgramTests: ServiceTestCase {
 
   // MARK: Damage
 
-  /// The limit may have been only in the note, so nobody knows any more whether there was one.
-  func testWithoutItsNoteNoProgramGetsIt() throws {
+  /// The limit may have been only in the note, so the user has to decide, knowing that.
+  func testWithoutItsNoteEveryUseAsksAndSaysThatTheProgramsAreUnknown() throws {
     try add("app/key")
     XCTAssertEqual(try send(.request(allow(make))), .done)
     try Data("{".utf8).save(to: note("app/key"))
     try restart()
-    for request in [read("app/key"), run(make, "app/key"), .read(names: ["app/key"], purpose: .move)] {
-      assertDenied(try send(.request(request)), "damaged")
+    var uses = [run(tool, "app/key"), run(nil, "app/key")]
+    for purpose: ServiceRequest.Purpose in [.show, .copy, .output, .move] {
+      uses.append(.read(names: ["app/key"], purpose: purpose))
     }
-    // No other change may quietly write a note that allows every program.
-    guard case .warning = try approve(.rotate(name: "app/key", value: "two")) else { return XCTFail() }
-    guard case .warning = try approve(.rename(name: "app/key", to: "site/password")) else { return XCTFail() }
-    guard case .warning = try approve(.renameLogin(from: "site", to: "other", code: false)) else {
-      return XCTFail()
+    for request in uses + uses {
+      XCTAssertTrue(try question(request).hasPrefix(unknown), "\(request)")
+      XCTAssertEqual(try approve(request), .values(["value-one"]))
     }
-    guard case .warning = try approve(.rename(name: "other/password", to: "app/prod/key")) else {
-      return XCTFail()
+    // No other change quietly writes a note that says every program is allowed.
+    for change: ServiceRequest in [
+      .rotate(name: "app/key", value: "two"), .rename(name: "app/key", to: "site/password"),
+      .renameLogin(from: "site", to: "other", code: false),
+      .rename(name: "other/password", to: "app/prod/key"),
+    ] {
+      guard case .warning = try approve(change) else { return XCTFail("\(change)") }
     }
-    now += 61
-    assertDenied(try send(.request(read("app/prod/key"))), "damaged")
+    XCTAssertTrue(try question(read("app/prod/key")).hasPrefix(unknown))
 
     let one = allow(make, for: "app/prod/key")
     XCTAssertEqual(
       try question(one),
-      "SETTINGS DAMAGED: let app/prod/key be used only by the program /opt/bin/make and its updates, "
+      unknown + "let app/prod/key be used only by the program /opt/bin/make and its updates, "
         + "which can run any other program or script")
     XCTAssertEqual(try approve(one), .done)
     XCTAssertEqual(try programs("app/prod/key"), [make])
     XCTAssertEqual(try approve(run(make, "app/prod/key")), .values(["two"]))
+    assertDenied(try send(.request(read("app/prod/key"))))
+  }
+
+  func testWithoutItsNoteTheListSavedWithTheValueStillCounts() throws {
+    try add("app/key")
+    try add("b")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    XCTAssertEqual(try approve(allow(tool)), .done)
+    try Disk.remove(note("app/key"))
+    try restart()
+    var refused = [run(shell, "app/key", label: "sh"), run(nil, "app/key"), run(shell, "b", "app/key")]
+    for purpose: ServiceRequest.Purpose in [.show, .copy, .output, .move] {
+      refused.append(.read(names: ["app/key"], purpose: purpose))
+    }
+    for request in refused {
+      XCTAssertTrue(try question(request).hasPrefix(unknown), "\(request)")
+      assertDenied(try approve(request), "can be used only by")
+    }
+    // A refused move deletes nothing.
+    assertDenied(try send(.request(.finishMove(name: "app/key"))))
+    XCTAssertEqual(try approve(run(tool, "app/key")), .values(["value-one"]))
+    let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    XCTAssertTrue(history.contains("run/sh app/key denied"))
+  }
+
+  func testUnknownLimitsAreSaidForTheLongestNames() throws {
+    let long = String(repeating: "n", count: 80)
+    try add(long)
+    try Disk.remove(note(long))
+    try restart()
+    for request: ServiceRequest in [
+      run(nil, long, label: String(repeating: "p", count: 64)), .read(names: [long], purpose: .move),
+      .limit(name: long, to: Limits(mode: .session, minutes: 480)),
+      .limit(name: long, to: Limits(mode: .open)),
+      allow(Program(path: "/" + String(repeating: "p", count: 1023), identity: "a"), for: long),
+    ] { XCTAssertTrue(try question(request).hasPrefix(unknown)) }
+  }
+
+  func testAProgramLimitDuringAMoveWins() throws {
+    try add("app/key")
+    let move = ServiceRequest.read(names: ["app/key"], purpose: .move)
+    let asked = try challenge(move)
+    let other = Peer(uid: alice.uid, connection: UUID())
+    XCTAssertEqual(try send(.request(allow(make)), from: other), .done)
+    assertDenied(try send(.proof(proof(asked, move))), "changed")
   }
 
   func testRepairingWithAModeSaysThatEveryProgramCanUseIt() throws {
@@ -281,7 +331,7 @@ final class ProgramTests: ServiceTestCase {
     try restart()
     let request = ServiceRequest.limit(name: "app/key", to: .strictest)
     XCTAssertEqual(
-      try question(request), "SETTINGS DAMAGED: let app/key ask every time, and let every program use it")
+      try question(request), unknown + "let app/key ask every time, and let every program use it")
     XCTAssertEqual(try approve(request), .done)
     XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
   }

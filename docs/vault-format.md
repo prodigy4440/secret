@@ -144,8 +144,10 @@ or read what it was given.
 **The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
 smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
 none, no program is allowed. If the note is missing, damaged or too new, the credential asks every time.
-Nobody knows then which programs were allowed, so no program gets the value until the user has chosen
-again. Its `broker` address and agent access still work, with an approval.
+The prompt for `get`, `copy`, `run`, `broker`, a move out, or a change of its mode or programs then says
+that its limits and programs are unknown. If the credential itself has `programs`,
+that list still counts: once the value is opened, any other use is refused, and the value is not released.
+Only a change of its mode or programs that the user approves writes a new note.
 A name with a `prod` or `production` part and a `code` always ask, whatever the files say.
 
 ### `settings`

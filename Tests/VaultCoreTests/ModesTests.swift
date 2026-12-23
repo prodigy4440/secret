@@ -211,17 +211,23 @@ final class ModesTests: ServiceTestCase {
     XCTAssertEqual(try use(read("app/new")), .values(["two"]))
   }
 
-  func testWithoutItsNoteACredentialCannotBeReadUntilTheUserChooses() throws {
+  func testWithoutItsNoteACredentialAsksAndSaysWhy() throws {
     try add("app/key")
     try set("app/key", open)
     try Data("{".utf8).save(to: note("app/key"))
     vault = try openVault()
     service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
-    assertDenied(try send(.request(read("app/key"))), "damaged")
+    // Every time, and never as openly as before.
+    for _ in 0..<2 {
+      XCTAssertEqual(
+        try isAsked(read("app/key")), "LIMITS AND PROGRAMS UNKNOWN: show app/key in the terminal")
+      XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+    }
     XCTAssertNil(try listed("app/key").since)
     // Nothing that needs no approval may write a new one.
     assertFailed(try send(.request(.expire(name: "app/key", date: "2027-03-01"))), "--mode")
-    XCTAssertTrue(try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("SETTINGS DAMAGED"))
+    XCTAssertTrue(
+      try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("LIMITS AND PROGRAMS UNKNOWN: "))
     XCTAssertEqual(try approve(.limit(name: "app/key", to: .strictest)), .done)
     XCTAssertEqual(try listed("app/key").mode, .ask)
     XCTAssertNotNil(try listed("app/key").since)
@@ -232,7 +238,7 @@ final class ModesTests: ServiceTestCase {
     try add("github/token", "tok_123456", rule: "https://a.example/me")
     try set("github/token", open)
     try Disk.remove(note("github/token"))
-    XCTAssertTrue(try isAsked(.broker(name: "github/token")).hasPrefix("SETTINGS DAMAGED: GET "))
+    XCTAssertTrue(try isAsked(.broker(name: "github/token")).hasPrefix("LIMITS AND PROGRAMS UNKNOWN: GET "))
   }
 
   func testAgentsAreAskedForAnOpenCredential() throws {
