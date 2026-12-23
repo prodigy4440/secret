@@ -103,9 +103,6 @@ enum ServiceCommand {
     guard case .status(_, let enrolled, let entries) = try ServiceClient.installed().send(.status)
     else { throw Failure("Unexpected answer from the service") }
     print("Service is working")
-    if Installer.exists(Installer.program + ".old") {
-      print("An update is not finished. If none is running, run secret service update")
-    }
     print(enrolled ? "Isolated credentials \(entries)" : "Not set up for you. Run secret service enroll")
     if let vault = try? Command.check("/usr/bin/fdesetup", ["status"]),
       !vault.contains("FileVault is On")
@@ -137,28 +134,18 @@ enum ServiceCommand {
       Continue only if you trust it.
       """)
     try ask("yes", "Type yes to continue: ")
-    let admin = try administrator("update", program: program, hashes: hashes)
-    guard admin.line() == "restored" else { throw stopped(admin, "The service was not updated") }
     // Nothing to compare with if the old version no longer works. Updating may be the repair.
     let before = try? Installer.health(quiet: true)
-    try? admin.input.write(contentsOf: Data("continue\n".utf8))
+    let admin = try administrator("update", program: program, hashes: hashes)
     // The administrator's half returns to the old version unless it receives "keep".
     guard admin.line() == "ready" else { throw stopped(admin, "The service was not updated") }
-    do {
-      if let before {
-        try confirm(entries: before.readable)
-      } else {
-        print("Your isolated credentials could not be compared, because the old version did not answer.")
-      }
-    } catch {
+    do { try confirm(entries: before?.readable ?? 0) } catch {
       try? admin.input.close()
       _ = admin.wait()
       throw Failure("\(error). The service was not updated")
     }
     try? admin.input.write(contentsOf: Data("keep\n".utf8))
-    guard admin.wait() == 0 else {
-      throw Failure("The update did not finish. Run secret service status")
-    }
+    guard admin.wait() == 0 else { throw Failure("The service was not updated") }
     print("Version \(version) is approved.")
     linkProgram()
   }
