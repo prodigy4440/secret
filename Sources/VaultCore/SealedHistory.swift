@@ -42,8 +42,10 @@ struct SealedHistory {
   let folder: URL
   let files: any Files
   let key: SymmetricKey
-  /// Two parts of this size keep recent history without filling the disk.
-  var partLimit = 4_194_304
+  /// Small, because every use reads the newest part. All parts together hold about 8 MB of text, which
+  /// takes three times as much space when it is encrypted line by line.
+  var partLimit = 1_048_576
+  static let maximumParts = 24
 
   private var endFile: URL { folder.appendingPathComponent("last") }
   private func part(_ number: Int) -> URL { folder.appendingPathComponent("\(number)") }
@@ -60,51 +62,73 @@ struct SealedHistory {
   /// Returns only after the lines are safely on disk.
   func add(_ texts: [String]) throws {
     guard !texts.isEmpty else { return }
-    guard texts.allSatisfy({ !$0.contains("\n") && !$0.contains("\0") }) else {
-      throw Failure("Not a line for the history")
-    }
+    // Bytes, because Swift treats some pairs that contain a newline as one other character.
+    guard
+      texts.allSatisfy({ $0.utf8.count <= 65_536 && !$0.utf8.contains(10) && !$0.utf8.contains(0) })
+    else { throw Failure("Not a line for the history") }
     try files.makeFolder(folder)
-    let parts = try parts()
-    var (end, isNew) = try continued(parts)
-    var current = max(parts.last ?? 0, end.part)
+    var parts = try parts()
+    var end = try continued(parts)
+    var rest = texts[...]
+    while !rest.isEmpty {
+      // Nothing in a part whose first line is damaged can be opened, so do not add to it.
+      if let current = parts.last, let old = try content(current), old.starts(with: Self.line(current)) {
+        let data = try lines(&rest, part: current, size: old.count, &end)
+        if old.last != 10 {
+          // The computer stopped while a line was written, which therefore never counted.
+          let whole = old[...(old.lastIndex(of: 10) ?? old.startIndex)]
+          try files.write(whole + data, to: part(current), replacing: true) { _ in }
+        } else if !data.isEmpty {
+          try files.append(data, to: part(current))
+          try files.flush(part(current))
+        }
+      }
+      if !rest.isEmpty {
+        let new = max((parts.last ?? 0) + 1, end.part)
+        let line = Self.line(new)
+        let data = try lines(&rest, part: new, size: line.count, &end)
+        try files.write(line + data, to: part(new), replacing: false) { _ in }
+        parts.append(new)
+      }
+    }
+    if parts.count > Self.maximumParts {
+      end.part = parts[parts.count - Self.maximumParts]
+      end.start = try first(end.part) ?? end.start
+    }
+    try save(end)
+    for old in parts where old < end.part { try? files.delete(part(old)) }
+  }
+
+  /// Encrypts as many lines as fit in a part, and removes them from `rest`. A new part takes at least
+  /// one.
+  private func lines(_ rest: inout ArraySlice<String>, part: Int, size: Int, _ end: inout End) throws
+    -> Data
+  {
     var data = Data()
-    func lines(for part: Int, _ end: inout End) throws -> Data {
-      try texts.reduce(into: Data()) { data, text in
-        end.number += 1
-        let content = Data("\(end.number) \(end.check) \(text)".utf8)
-        end.check = Self.check(content)
-        data += try Record.seal(content, line: Self.line(part), key: key).base64EncodedData() + [10]
+    let line = Self.line(part)
+    while let text = rest.first {
+      let content = Data("\(end.number + 1) \(end.check) \(text)".utf8)
+      let row = try Record.seal(content, line: line, key: key).base64EncodedData() + [10]
+      guard size + data.count + row.count < partLimit || (size == line.count && data.isEmpty) else {
+        break
       }
+      data += row
+      end.number += 1
+      end.check = Self.check(content)
+      rest.removeFirst()
     }
-    var next = end
-    if current > 0 { data = try lines(for: current, &next) }
-    // Nothing in a part whose first line is damaged can be opened, so do not add to it.
-    let isUsable = try parts.last == current && rows(current) != nil
-    if isUsable, let size = files.state(part(current))?.size, size + Int64(data.count) < partLimit {
-      // A line that a crash cut short must not swallow the next one.
-      try files.append(Data([10]) + data, to: part(current))
-      try files.flush(part(current))
-      end = next
-    } else {
-      current += 1
-      let start = end.number + 1
-      data = try lines(for: current, &end)
-      try files.write(Self.line(current) + data, to: part(current), replacing: false) { _ in }
-      if isNew {
-        (end.part, end.start) = (current, start)
-      } else if parts.count > 1 {
-        (end.part, end.start) = (parts[parts.count - 1], try first(parts[parts.count - 1]) ?? start)
-      }
-    }
+    return data
+  }
+
+  private func save(_ end: End) throws {
     try files.write(
       Record.seal(Record.encode(end), .last, id: Self.endID, key: key), to: endFile, replacing: true
     ) { _ in }
-    for old in parts where old < end.part { try? files.delete(part(old)) }
   }
 
   /// Where to go on. If the end was cut off or is not known, a gap stays in the numbers, so that it is
   /// still noticed later.
-  private func continued(_ parts: [Int]) throws -> (end: End, isNew: Bool) {
+  private func continued(_ parts: [Int]) throws -> End {
     let saved: End?
     do { saved = try end() } catch is Damaged { saved = nil }
     var last: Entry?
@@ -113,19 +137,17 @@ struct SealedHistory {
     }
     guard let saved else {
       guard let first = parts.first else {
-        return (End(part: 0, start: 1, number: 0, check: Self.noCheck), true)
+        // Saved before the first line, so that a crash in between does not look like a loss.
+        let new = End(part: 1, start: 1, number: 0, check: Self.noCheck)
+        try save(new)
+        return new
       }
-      let number = last?.number ?? 0
-      return (
-        End(
-          part: first, start: try self.first(first) ?? 1, number: number + 1,
-          check: last?.next ?? Self.noCheck), false
-      )
+      return End(
+        part: first, start: try self.first(first) ?? 1, number: (last?.number ?? 0) + 1,
+        check: last?.next ?? Self.noCheck)
     }
-    guard let last, last.number > saved.number else { return (saved, false) }
-    return (
-      End(part: saved.part, start: saved.start, number: last.number, check: last.next), false
-    )
+    guard let last, last.number > saved.number else { return saved }
+    return End(part: saved.part, start: saved.start, number: last.number, check: last.next)
   }
 
   // MARK: Reading
@@ -165,6 +187,10 @@ struct SealedHistory {
       if rows == nil { report.damaged += 1 }
     }
     report.damaged += unread
+    // The newest line is the only one without another line that proves it.
+    if let end, let expected, end.number + 1 == expected, unread == 0, let check, check != end.check {
+      report.damaged += 1
+    }
     if let end, let expected { report.missing += max(0, end.number + 1 - expected - unread) }
     return report
   }
@@ -191,14 +217,20 @@ struct SealedHistory {
 
   /// The encrypted lines. Nil if none can be opened, because the first line of the part is wrong.
   private func rows(_ part: Int) throws -> [Data]? {
-    let data: Data
-    // A little more than the limit, because the last lines are added before the size is known.
-    do { data = try files.read(self.part(part), limit: partLimit + Wire.limit) } catch is Damaged {
+    let line = Self.line(part)
+    guard let data = try content(part), data.starts(with: line) else { return nil }
+    var lines = data.dropFirst(line.count).split(separator: 10)
+    // Not finished, so it never counted. If it did, the saved end tells.
+    if data.last != 10 { lines.removeLast() }
+    return lines
+  }
+
+  /// Nil if the file itself is damaged.
+  private func content(_ part: Int) throws -> Data? {
+    // One long line can exceed the limit.
+    do { return try files.read(self.part(part), limit: partLimit + 262_144) } catch is Damaged {
       return nil
     }
-    let line = Self.line(part)
-    guard data.starts(with: line) else { return nil }
-    return data.dropFirst(line.count).split(separator: 10)
   }
 
   private func entry(_ row: Data, in part: Int) -> Entry? {

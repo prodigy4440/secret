@@ -273,6 +273,139 @@ final class SealedVaultTests: XCTestCase {
     XCTAssertThrowsError(try vault.add("three", details: details("a"), for: recipient))
   }
 
+  func testAReplacedRecordIsReportedAndKeepsItsName() throws {
+    let vault = try create()
+    let id = try vault.add("one", details: details("a"), for: recipient)
+    let other = try vault.add("two", details: details("b"), for: recipient)
+    let grant = try vault.save(Samples().grant(), credential: other)
+    try vault.remember("made-up")
+    let good = try Disk.read(file("records/\(id)"))
+    let warning = try Disk.list(file("records")).first { ![id, other, grant].contains($0) }!
+    for name in ["notes/\(id)", "settings", "key", "history/last", "records/\(grant)", "records/\(warning)"] {
+      if name == "history/last" { try vault.record(["line"]) }
+      try Disk.write(Disk.read(file(name)), to: file("records/\(id)"))
+      XCTAssertEqual(
+        try vault.all().problems, [SealedVault.Problem(id: id, name: "a", reason: .damaged)], name)
+      XCTAssertThrowsError(try vault.add("x", details: details("a"), for: recipient), name)
+    }
+    try Disk.write(good, to: file("records/\(id)"))
+    XCTAssertEqual(try value(vault.credential("a")), "one")
+  }
+
+  func testNothingUnreadableIsEverSaved() throws {
+    let vault = try create()
+    let id = try vault.add("one", details: details("a"), for: recipient)
+    // The kind follows a new rule.
+    var changed = try vault.credential("a").details
+    changed.rule = "https://a.example/"
+    try vault.replace(id, value: "one", details: changed, for: recipient)
+    XCTAssertEqual(try vault.credential("a").details.kind, .broker)
+    XCTAssertEqual(try value(vault.credential("a")), "one")
+
+    var decoy = details("a", rule: "https://a.example/")
+    decoy.kind = .decoy
+    let foreign = StoredEntry.Details(
+      uid: 777, name: "a", description: "", rule: "", created: 1, modified: 1, revision: UUID())
+    var minutes = details("a")
+    minutes.minutes = 5
+    for (what, bad) in [
+      ("kind", decoy), ("user", foreign), ("name", details("../a")), ("limits", minutes),
+      ("size", details("a", rule: String(repeating: "x", count: Wire.limit))),
+    ] {
+      XCTAssertThrowsError(try vault.replace(id, value: "x", details: bad, for: recipient), what)
+      XCTAssertEqual(try value(vault.credential("a")), "one", what)
+      // Nor accepted, if something else wrote it.
+      if what == "size" { continue }
+      let content = try Record.encode(StoredEntry("x", details: bad, for: recipient))
+      XCTAssertThrowsError(try StoredEntry.decode(content, uid: uid), what)
+      XCTAssertEqual(try vault.all().items.count, 1)
+    }
+  }
+
+  func testANoteWithImpossibleLimitsAsks() throws {
+    let vault = try create()
+    let id = try vault.add("one", details: details("a", limits: session), for: recipient)
+    for text in [
+      #"{"mode":"session","name":"a","since":1}"#, #"{"minutes":5,"mode":"open","name":"a","since":1}"#,
+      #"{"mode":"later","name":"a","since":1}"#, #"{"mode":"open","name":"a","new":1,"since":1}"#,
+      #"{"mode":"open","name":"a","programs":[{"identity":"a","new":1,"path":"b"}],"since":1}"#,
+    ] {
+      try Disk.write(
+        Record.seal(Data(text.utf8), .note, id: id, key: key(vault)), to: file("notes/\(id)"))
+      XCTAssertEqual(try vault.credential("a").limits, .strictest, text)
+      XCTAssertNil(try vault.credential("a").note, text)
+    }
+  }
+
+  // MARK: Files that cannot be read now
+
+  func testOneUnreadableFileLeavesTheOthers() throws {
+    let files = FailingFiles(Disk.system)
+    let vault = try create(files)
+    let id = try vault.add("one", details: details("a"), for: recipient)
+    try vault.add("two", details: details("b"), for: recipient)
+    let note = try Disk.read(file("notes/\(id)"))
+    files.unreadable = [id]
+    // The note has the same ID.
+    XCTAssertEqual(
+      try vault.all().problems.map(\.reason), [], "what is known from before stays")
+    let again = try reopen(files)
+    XCTAssertEqual(
+      try again.all().problems, [SealedVault.Problem(id: id, name: nil, reason: .unreadable)])
+    XCTAssertEqual(try value(again.credential("b")), "two")
+    XCTAssertThrowsError(try again.add("x", details: details("a"), for: recipient))
+    XCTAssertThrowsError(try again.replace(id, value: "x", details: details("a"), for: recipient))
+    files.unreadable = []
+    XCTAssertEqual(try value(again.credential("a")), "one")
+    XCTAssertEqual(try Disk.read(file("notes/\(id)")), note)
+  }
+
+  func testAKeyThatCannotBeReadNowIsNotCalledDamaged() throws {
+    try create().add("one", details: details("a"), for: recipient)
+    let files = FailingFiles(Disk.system)
+    files.unreadable = ["key", "key.copy"]
+    XCTAssertThrowsError(try locked(files).locks()) {
+      XCTAssertEqual("\($0)", "Cannot read a service file")
+    }
+    // The other copy opens the vault, and the unreadable one is left alone.
+    files.unreadable = ["key"]
+    try Disk.write(Data("junk".utf8), to: file("key"))
+    XCTAssertEqual(try value(reopen(files).credential("a")), "one")
+    XCTAssertEqual(try Disk.read(file("key")), Data("junk".utf8))
+    // Nor does a full disk keep the vault closed.
+    XCTAssertEqual(try value(reopen(FailingFiles(Disk.system, left: 0)).credential("a")), "one")
+    XCTAssertEqual(try value(reopen().credential("a")), "one")
+    XCTAssertEqual(try Disk.read(file("key")), try Disk.read(file("key.copy")))
+  }
+
+  func testTheKeyOfAnotherVaultIsNotUsed() throws {
+    try create().add("one", details: details("a"), for: recipient)
+    let foreign = try IndexKey.create(unlocking: recipient, handle: Data()).file
+    try Disk.write(foreign, to: file("key"))
+    let vault = locked()
+    let lock = try vault.locks()[0]
+    XCTAssertThrowsError(try vault.unlock(lock, with: derive(lock.lock, .index)))
+    XCTAssertFalse(vault.isUnlocked)
+    XCTAssertEqual(try value(reopen().credential("a")), "one")
+  }
+
+  func testMissingSettingsSayWhatHelps() throws {
+    let vault = try create()
+    try Disk.remove(file("settings"))
+    XCTAssertThrowsError(try vault.settings()) {
+      XCTAssertTrue("\($0)".contains("secret service enroll"))
+    }
+  }
+
+  func testAnIDCannotLeaveItsFolder() throws {
+    let vault = try create()
+    XCTAssertThrowsError(try vault.delete("../key"))
+    XCTAssertThrowsError(try vault.deleteGrant("../key"))
+    XCTAssertThrowsError(try vault.note("../key"))
+    XCTAssertThrowsError(try vault.save(Note(name: "a", limits: .strictest), id: "../key"))
+    XCTAssertTrue(Disk.exists(file("key")))
+  }
+
   // MARK: Later versions
 
   func testWhatALaterVersionWroteIsRefusedAndKept() throws {
@@ -368,6 +501,9 @@ final class SealedVaultTests: XCTestCase {
     note.used = 5
     note.use = "run"
     try vault.save(note, id: id)
+    try vault.save(Samples().grant(), credential: id)
+    try vault.replace(id, value: "x", details: details("a", limits: session), for: recipient)
+    XCTAssertEqual(try vault.grants().grants.count, 1)
     try vault.replace(id, value: "two", details: details("b", limits: session), for: recipient)
     let found = try vault.credential("b")
     XCTAssertEqual(try value(found), "two")
@@ -376,6 +512,7 @@ final class SealedVaultTests: XCTestCase {
     XCTAssertEqual(found.note?.expires, "2027-03-01")
     XCTAssertEqual(found.note?.used, 5)
     XCTAssertThrowsError(try vault.credential("a"))
+    XCTAssertTrue(try vault.grants().grants.isEmpty)
     try vault.add("three", details: details("a"), for: recipient)
     XCTAssertThrowsError(try vault.replace(id, value: "x", details: details("a"), for: recipient))
   }
@@ -464,6 +601,8 @@ final class SealedVaultTests: XCTestCase {
     XCTAssertEqual(vault.maximumUnresolved, 1000)
     vault.maximumUnresolved = 20
     for number in 0..<20 { try vault.remember("n\(number)", created: number) }
+    XCTAssertThrowsError(try reopen(FailingFiles(Disk.system, left: 0)).remember("last"))
+    XCTAssertEqual(try vault.unresolved().attempts.first, "n0")
     XCTAssertEqual(try vault.remember("last", created: 5000), ["n0"])
     var found = try reopen().unresolved()
     XCTAssertEqual(found.attempts.count, 20)

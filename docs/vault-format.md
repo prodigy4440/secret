@@ -127,7 +127,8 @@ use it. `mode` and `minutes` are the default for new credentials.
 ### `grant`
 
 `credential` is the ID of its credential. `grant` is Data: the JSON of a grant as v0.7.0 writes it,
-with its dates in seconds since 2001. A grant ends when its credential is deleted.
+with its dates in seconds since 2001. A grant ends when its credential is
+deleted or gets another name.
 
 ### `unresolved`
 
@@ -137,16 +138,17 @@ with its dates in seconds since 2001. A grant ends when its credential is delete
 ## History
 
 A part is a readable line of type `history`, then one line for each entry. Each of these is a box in
-Base64, with the part's own readable line as the authenticated data. Empty lines mean nothing. Readers
-must accept them, because a new line begins with a newline, so that one that was cut short cannot damage
-the next.
+Base64, with the part's own readable line as the authenticated data. Empty lines mean nothing.
+
+A last line without a newline was cut short by a crash or a full disk. It never counted, and is removed
+when the next entry is added.
 
 The content of the box is text: `NUMBER CHECK TEXT`, separated by one space each.
 
 - `NUMBER` counts up by one over all parts, beginning with 1.
 - `CHECK` is the first 16 bytes of the SHA-256 of the content of the entry before, in lowercase
   hexadecimal digits. 32 zeros for the first one.
-- `TEXT` has no newline and no zero byte.
+- `TEXT` has at most 65,536 bytes, with no newline and no zero byte.
 
 `history/last` is a box of type `last`:
 
@@ -158,18 +160,23 @@ The content of the box is text: `NUMBER CHECK TEXT`, separated by one space each
 | `check` | What the next entry must have as `CHECK` |
 
 An entry is written and put on disk before `last`. After a crash, `last` can therefore be behind, which
-is not an error. If it is ahead of the newest entry, entries are missing. If it is missing or damaged,
+is not an error. If it is ahead of the newest entry, entries are missing. If its `check` does not fit the
+newest entry, that entry was changed. If it is missing or damaged,
 the newest entries can be missing, and one number is left out when the history goes on, so that this is
 still noticed later.
 
-A part has less than 4,194,304 bytes, except for a single addition that is larger. When a new part
-begins, it and the one before are kept.
+A part has less than 1,048,576 bytes, unless a single entry is larger. The newest 24 parts are kept.
+
+This cannot show that somebody with access to the service's files replaced the whole history with an older
+copy, or removed all of it.
 
 ## Rules for readers
 
 - **A field, type or value that is not known, or a higher `minimum`, means that a newer version is
   needed.** Such a credential is listed, but never used, changed or exported. The name comes from its
   note.
-- One damaged file never blocks the others.
+- One damaged file never blocks the others. A file in `records/` that is not a credential, but has a note,
+  is a damaged credential.
+- If the index key in one copy of the key file opens no note and no record, the other copy is tried.
 - If two credentials have the same name, neither is used.
 - A file that cannot be read for now, such as when too many files are open, is not damaged.

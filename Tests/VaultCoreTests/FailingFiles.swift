@@ -10,6 +10,9 @@ final class FailingFiles: Files, @unchecked Sendable {
   /// How many changes still work. Nil for no limit.
   var left: Int?
   private(set) var changes = 0
+  private(set) var flushed: [String] = []
+  /// Files that exist but cannot be read now.
+  var unreadable: Set<String> = []
 
   init(_ files: any Files, left: Int? = nil) {
     self.files = files
@@ -29,7 +32,10 @@ final class FailingFiles: Files, @unchecked Sendable {
   func checkFolder(_ folder: URL) throws { try files.checkFolder(folder) }
   func list(_ folder: URL) throws -> [String] { try files.list(folder) }
   func state(_ file: URL) -> FileState? { files.state(file) }
-  func read(_ file: URL, limit: Int) throws -> Data { try files.read(file, limit: limit) }
+  func read(_ file: URL, limit: Int) throws -> Data {
+    if unreadable.contains(file.lastPathComponent) { throw Failure("Cannot read a service file") }
+    return try files.read(file, limit: limit)
+  }
   func write(
     _ data: Data, to file: URL, replacing: Bool, reached: (SaveStep) throws -> Void
   ) throws {
@@ -50,5 +56,8 @@ final class FailingFiles: Files, @unchecked Sendable {
     try change()
     try files.delete(file)
   }
-  func flush(_ item: URL) throws { try files.flush(item) }
+  func flush(_ item: URL) throws {
+    try files.flush(item)
+    flushed.append(item.lastPathComponent)
+  }
 }
