@@ -401,7 +401,8 @@ class ServiceTests: ServiceTestCase {
         }
         XCTAssertTrue(["value-new", "value-old", "value-two"].contains(values[0]))
       }
-      XCTAssertFalse(try files().contains { $0.lastPathComponent.hasPrefix(".tmp") }, "\(step)")
+      let temporary = try files().map(\.lastPathComponent).filter { $0.hasPrefix(".tmp") }
+      XCTAssertTrue(temporary.allSatisfy { $0 == PlainVault.canary }, "\(step)")
       for name in left { XCTAssertEqual(try approve(.delete(name: name)), .done) }
       now += 100
     }

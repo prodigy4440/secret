@@ -41,6 +41,9 @@ extension PlainVault {
     _ entries: [StoredEntry], keys: UserKeys, unresolved: [String], history: Data, uid: UserID
   ) throws {
     try removeAll(uid: uid)
+    // The key record comes after the mark, so that a crash here does not look like a start of v0.7.0.
+    try files.makeFolder(canary(uid).deletingLastPathComponent())
+    try markStart(uid: uid)
     try enroll(keys, uid: uid)
     for entry in entries {
       let details = try JSONDecoder().decode(StoredEntry.Details.self, from: entry.details)
@@ -53,7 +56,6 @@ extension PlainVault {
     guard found.damaged.isEmpty, found.entries.count == entries.count, try self.keys(uid: uid) == keys,
       try self.unresolved(uid: uid).sorted() == unresolved.sorted()
     else { throw Failure("The files for v0.7.0 are not complete. Nothing has changed") }
-    try files.write(Data(), to: canary(uid), replacing: true) { _ in }
     try files.write(
       JSONEncoder().encode(Prepared(digest: digest(uid: uid), history: historyDigest(uid: uid))),
       to: marker(uid), replacing: true
@@ -77,8 +79,13 @@ extension PlainVault {
 
   private func place(_ data: Data, to file: URL) throws { try files.place(data, to: file) }
 
+  /// From now on, a start of v0.7.0 is noticed.
+  func markStart(uid: UserID) throws {
+    try files.write(Data(), to: canary(uid), replacing: true) { _ in }
+  }
+
   func cancelPrepared(uid: UserID) throws {
-    for file in [marker(uid), canary(uid)] where files.exists(file) { try files.delete(file) }
+    if files.exists(marker(uid)) { try files.delete(marker(uid)) }
     try files.flush(user(uid))
   }
 
@@ -130,17 +137,30 @@ extension Vault {
   /// After a return from v0.7.0. Runs before anything else looks at a user's files.
   func settleDowngrade(_ uid: UserID) throws {
     guard sealing, plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return }
-    let vault = plain.user(uid).appendingPathComponent(Self.sealedName)
-    if try plain.hasTakenOver(uid: uid) {
-      // Its files can hold newer values, so they are converted again.
-      if plain.files.exists(vault) {
-        try plain.files.rename(vault, to: free(Self.asideName, uid))
-      }
-    } else if plain.files.exists(vault) {
-      // The user went back, and was told that this ends all access.
-      try SealedVault(folder: vault, files: plain.files, uid: uid).deleteAllGrants()
+    let folder = plain.user(uid).appendingPathComponent(Self.sealedName)
+    let vault = SealedVault(folder: folder, files: plain.files, uid: uid)
+    // Its files can hold newer values, or be all that is left, so they are converted again. Otherwise the
+    // vault goes on, and `noticeOldVersion` ends all access.
+    if try vault.exists && (plain.hasTakenOver(uid: uid) || vault.hasLostKey()) {
+      try plain.files.rename(folder, to: free(Self.asideName, uid))
     }
     try plain.cancelPrepared(uid: uid)
+  }
+
+  /// v0.7.0 has run beside this vault, for example because this version did not start any more. What it
+  /// removed cannot be told from what was never there, so access ends and the user has to know.
+  func noticeOldVersion(_ vault: SealedVault, _ uid: UserID) throws {
+    guard plain.isEnrolled(uid: uid), !plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return }
+    try vault.deleteAllGrants()
+    let known = try vault.unresolved().attempts
+    for attempt in try plain.unresolved(uid: uid) where !known.contains(attempt) {
+      try vault.remember(attempt, isNew: false)
+    }
+    let date = ISO8601DateFormatter().string(from: Date())
+    try vault.record([
+      "\(date) WARNING: v0.7.0 was started, so all agent access ended. Changes made with it are not here"
+    ])
+    try plain.markStart(uid: uid)
   }
 
   private func free(_ name: String, _ uid: UserID) -> URL {
@@ -197,21 +217,26 @@ extension Vault {
   /// changed although nothing was prepared for it.
   func namesLeftBehind(uid: UserID) throws -> [String] {
     guard let vault = try open(uid) else { return [] }
-    let changed = try changedByOldVersion(vault, uid)
+    let changed = (try? changedByOldVersion(vault, uid)) ?? []
     guard let old = aside(uid), old.isUnlocked else { return changed }
     let now = Set(try vault.all().items.map(\.details.name))
     return try Set(old.all().items.map(\.details.name).filter { !now.contains($0) } + changed).sorted()
   }
 
-  /// Every change here also removes the older copy, so a copy that differs comes from v0.7.0.
+  /// Every change here also removes the older copy, so a copy that differs comes from v0.7.0. Fails if
+  /// they cannot all be compared.
   func changedByOldVersion(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
     guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
     let all = try vault.all()
-    // Without them, a copy could only seem to differ.
-    guard !all.problems.contains(where: { $0.reason == .unreadable }) else { return [] }
-    let damaged = Set(all.problems.compactMap(\.name))
-    return try plain.all(uid: uid).entries.map(\.name).filter { name in
-      if damaged.contains(name) { return false }
+    let old = try plain.all(uid: uid)
+    // The older copy could be the only good one.
+    guard old.damaged.isEmpty,
+      !all.problems.contains(where: { problem in
+        problem.reason == .unreadable
+          || (problem.name.map { name in old.entries.contains { $0.name == name } } ?? true)
+      })
+    else { throw Failure("The older files cannot be compared") }
+    return try old.entries.map(\.name).filter { name in
       let new = all.items.first { $0.details.name == name }
       return try new.map { try vault.credential(id: $0.id).stored != plain.entry(name, uid: uid).stored }
         ?? true

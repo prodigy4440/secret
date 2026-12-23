@@ -141,15 +141,13 @@ package struct Vault: Sendable {
         }
         try arrive(uid)
       } else {
-        try? vault.clean()
-        if let changed = try? changedByOldVersion(vault, uid), !changed.isEmpty {
-          let date = ISO8601DateFormatter().string(from: Date())
-          try? vault.record([
-            "\(date) WARNING: v0.7.0 changed \(changed.count) credentials without secret service downgrade"
-          ])
-        } else {
-          forgetOldAfterAWhile(uid)
+        do { try noticeOldVersion(vault, uid) } catch {
+          // Otherwise access that ended there would go on here.
+          vault.lock()
+          throw error
         }
+        try? vault.clean()
+        if (try? changedByOldVersion(vault, uid)) == [] { forgetOldAfterAWhile(uid) }
       }
       return
     }
@@ -159,6 +157,7 @@ package struct Vault: Sendable {
   /// Makes a converted vault the real one, unless the update can still be taken back.
   private func arrive(_ uid: UserID) throws {
     guard let vault = try sealed(uid), isArriving(vault), vault.isUnlocked, !isUpdating() else { return }
+    try plain.markStart(uid: uid)
     try vault.move(to: folder(Self.sealedName, uid))
   }
 
@@ -271,9 +270,14 @@ package struct Vault: Sendable {
   func delete(id: String, uid: UserID) throws {
     guard let vault = try open(uid) else { return try plain.delete(id: id, uid: uid) }
     let file = try vault.resolve(id)
-    if let name = vault.name(of: file) { try dropOld(name, uid) }
+    let name = vault.name(of: file)
+    if let name { try dropOld(name, uid) }
     if case .old(let id) = file, plain.contains(id: id, uid: uid) { try plain.delete(id: id, uid: uid) }
     try vault.delete(file)
+    // Its older copy, if there is one, is now the only one that belongs to nothing here.
+    if name == nil, let left = try? changedByOldVersion(vault, uid) {
+      for name in left where try !vault.contains(name) { try dropOld(name, uid) }
+    }
   }
 
   /// Whether an entry, named as in `delete`, has this name.
@@ -403,7 +407,9 @@ package struct Vault: Sendable {
   /// Whether something is damaged that could be a warning about any change.
   func hasDamagedWarnings(uid: UserID) throws -> Bool {
     guard let vault = try open(uid) else { return false }
+    // Revoking all access sets aside what could have been access. Entries of v0.7.0 have longer IDs.
     return try vault.all().problems.contains { $0.name == nil }
+      || vault.oldDamagedEntries().contains { $0.id.count == 32 }
   }
 
   /// Written before a change is sent, so that a crash cannot hide it.
