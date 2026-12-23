@@ -230,6 +230,23 @@ final class NoChipTests: XCTestCase {
     XCTAssertTrue(try isLocked())
   }
 
+  /// An approval by passphrase is finished after its message was handled.
+  func testItIsWatchedAgainAfterAnApprovedDeletion() throws {
+    try setUpVault()
+    XCTAssertEqual(try approve(.limit(name: "app/key", to: Limits(mode: .open))), .done)
+    XCTAssertFalse(service.checkPresence())
+    guard case .challenge(let asked) = try send(.request(.delete(name: "app/key"))) else {
+      return XCTFail("Not asked")
+    }
+    var isWatched = false
+    service.checking = { [self] in service.watch = { isWatched = true } }
+    XCTAssertEqual(
+      try send(
+        .proof(Proof(id: asked.id, passphrase: bytes(right), keys: asked.locks.map { _ in Data() }))), .done)
+    XCTAssertTrue(isWatched)
+    XCTAssertTrue(service.checkPresence())
+  }
+
   func testDamageIsNotAWrongPassphrase() throws {
     try setUpVault()
     let good = try Disk.read(file("lock"))
@@ -298,6 +315,31 @@ final class NoChipTests: XCTestCase {
     XCTAssertEqual(try send(.unlock(bytes(right))), .done)
     let text = String(decoding: try vault.history(uid: 501), as: UTF8.self)
     XCTAssertEqual(text.components(separatedBy: "passphrase service wrong").count, 2)
+  }
+
+  /// The request was sent, so its outcome is written although the vault was locked in the meantime.
+  func testAnOutcomeAfterALockSaysHowItWasUsed() throws {
+    var web = Web()
+    web.fetch = { [self] _, _, _ in
+      _ = try send(.request(.lock), from: Peer(uid: 501, connection: UUID()))
+      return Web.Reply(status: 200, json: ["status": "ok"])
+    }
+    service = Service(vault: vault, web: web, uptime: { self.now }, computer: computer)
+    service.costs = { _ in SavedPassphrase.Cost.minimum }
+    try setUpVault()
+    XCTAssertEqual(
+      try send(
+        .request(
+          .add(name: "app/web", value: "value-web", description: "", rule: "https://a.example/me"))), .done)
+    XCTAssertEqual(try approve(.limit(name: "app/web", to: Limits(mode: .open))), .done)
+    guard case .unlock(let id, let locks, _) = try send(.request(.broker(name: "app/web"))) else {
+      return XCTFail("Asked")
+    }
+    _ = try send(.unlocked(id: id, keys: locks.map { _ in Data() }))
+    XCTAssertTrue(try isLocked())
+    XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    let last = String(decoding: try vault.history(uid: 501), as: UTF8.self).split(separator: "\n").last ?? ""
+    XCTAssertTrue(last.contains(" open app/web "), String(last))
   }
 
   func testAnotherPassphrase() throws {

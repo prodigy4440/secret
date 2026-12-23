@@ -275,6 +275,8 @@ package final class Service: @unchecked Sendable {
     let hasSlept = now - slept > 1
     if hasSlept { sleeps += 1 }
     slept = now
+    // Finding them reads the state of many files.
+    let watched = watched
     guard !watched.isEmpty else { return }
     sessions.clean(now: uptime(), computer)
     leases.clean(now: uptime())
@@ -307,12 +309,14 @@ package final class Service: @unchecked Sendable {
   /// After something was approved for a while.
   func startWatching() { if !watched.isEmpty { watch?() } }
 
+  /// Whatever a message changed, an open vault without a chip must be locked when the user leaves.
+  private func watchOpenVaults() { if !vault.openWithoutChip.isEmpty { startWatching() } }
+
   // MARK: Requests
 
   private func respond(to data: Data, from peer: Peer) throws -> Reply {
     let message = try Wire.decode(ClientMessage.self, from: data)
-    // Whatever changed, an open vault without a chip must be locked when the user leaves.
-    defer { if !vault.openWithoutChip.isEmpty { startWatching() } }
+    defer { watchOpenVaults() }
     do { return try respond(to: message, from: peer) } catch is Locked {
       return .now(.locked(try vault.locks(uid: peer.uid)))
     }
@@ -1136,6 +1140,7 @@ package final class Service: @unchecked Sendable {
         dropExpired()
         endIfAway()
         deriving.remove(uid)
+        defer { watchOpenVaults() }
         do {
           return try finish(answer.get(), wrong)
         } catch is Locked {

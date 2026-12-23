@@ -229,7 +229,8 @@ package final class ServiceClient {
       let typed: Data
       do { typed = try askPassphrase(note) } catch {
         refused = clock()
-        _ = try? exchange(.notTyped)
+        // Nobody closed a window that could not open.
+        if (error as? Denied)?.description != PassphraseWindow.noDesktop { _ = try? exchange(.notTyped) }
         throw error
       }
       reply = try exchange(.unlock(typed))
