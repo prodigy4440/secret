@@ -14,7 +14,8 @@ package final class SealedVault {
     package let stored: StoredEntry
     /// The stricter of what was saved with the value and what is in the note.
     package let limits: Limits
-    /// Nil if the note is missing, damaged or too new. The credential then asks every time.
+    /// Nil if the note is missing, damaged or too new. The credential then asks every time, and the
+    /// prompt says that its limits are unknown.
     package let note: Note?
     /// Identifies the exact file, so that an approval applies only to that file.
     package let fingerprint: Data
@@ -412,21 +413,26 @@ package final class SealedVault {
     return (items.sorted { $0.details.name < $1.details.name }, problems.sorted { $0.id < $1.id })
   }
 
-  package func credential(_ name: String) throws -> Credential {
+  package func credential(_ name: String) throws -> Credential { try credentials([name])[0] }
+
+  /// Looks through the vault only once, because a backup can have thousands.
+  func credentials(_ names: [String]) throws -> [Credential] {
+    guard !names.isEmpty else { return [] }
     let all = try all()
-    if let problem = all.problems.first(where: { $0.name == name }) {
-      switch problem.reason {
-      case .damaged: throw Failure("\(name) is damaged")
-      case .newer: throw Failure("\(name) needs a newer version of secret")
-      case .unreadable: throw Failure("\(name) cannot be read now. Try again")
-      case .settings: throw Failure("The settings of \(name) cannot be read now. Try again")
-      case .repeated: throw Failure("Two credentials have the name \(name), so neither can be used")
+    let ids = Dictionary(all.items.map { ($0.details.name, $0.id) }) { first, _ in first }
+    return try names.map { name in
+      if let problem = all.problems.first(where: { $0.name == name }) {
+        switch problem.reason {
+        case .damaged: throw Failure("\(name) is damaged")
+        case .newer: throw Failure("\(name) needs a newer version of secret")
+        case .unreadable: throw Failure("\(name) cannot be read now. Try again")
+        case .settings: throw Failure("The settings of \(name) cannot be read now. Try again")
+        case .repeated: throw Failure("Two credentials have the name \(name), so neither can be used")
+        }
       }
+      guard let id = ids[name] else { throw Failure("Unknown entry") }
+      return try credential(id: id)
     }
-    guard let item = all.items.first(where: { $0.details.name == name }) else {
-      throw Failure("Unknown entry")
-    }
-    return try credential(id: item.id)
   }
 
   package func credential(id: String) throws -> Credential {
@@ -461,27 +467,32 @@ package final class SealedVault {
       fingerprint: Data(SHA256.hash(data: data)))
   }
 
-  /// Saves a new credential, and its note after it. Without the note it would ask every time.
+  /// Saves a new credential after its note, because without the note its limits would be unknown. A note
+  /// alone means nothing.
   @discardableResult
   package func add(_ value: String, details: StoredEntry.Details, for recipient: Data) throws -> String {
     try add(entry(value, details: details, for: recipient))
   }
 
-  /// `like` is the note of the credential that this one copies under another name.
+  /// `like` is the note of the credential that this one copies under another name. If that one has none,
+  /// neither may this one, so that it does not allow more.
   @discardableResult
   func add(
-    _ entry: StoredEntry, like old: Note? = nil, limits: Limits? = nil, expires: String? = nil
+    _ entry: StoredEntry, like old: Note? = nil, limits: Limits? = nil, expires: String? = nil,
+    withNote: Bool = true
   ) throws -> String {
     let details = try decode(entry)
     // While a vault is being made, two entries cannot have one name, because their files had it.
     if !isPreparing { try checkFree(details.name) }
     let id = Record.newID()
+    if withNote {
+      var note = old ?? Note(name: details.name, limits: details.limits)
+      note.name = details.name
+      if let limits { note.limits = limits }
+      if let expires { note.expires = expires }
+      try save(note, id: id)
+    }
     try write(entry, id: id, replacing: false)
-    var note = old ?? Note(name: details.name, limits: details.limits)
-    note.name = details.name
-    if let limits { note.limits = limits }
-    if let expires { note.expires = expires }
-    try save(note, id: id)
     return id
   }
 
@@ -495,8 +506,8 @@ package final class SealedVault {
     try replace(id, with: entry(value, details: details, for: recipient), limits: limits)
   }
 
-  /// Without `limits`, those in the note stay, because the approval said nothing about them. If there
-  /// was no note, the new one asks every time.
+  /// Without `limits`, those in the note stay, because the approval said nothing about them. A
+  /// missing note stays missing, because a new one could not say which programs were allowed.
   func replace(_ id: String, with entry: StoredEntry, limits: Limits? = nil) throws {
     let details = try decode(entry)
     let old = try credential(id: id)
@@ -504,7 +515,7 @@ package final class SealedVault {
     // An agent was allowed to use the old name.
     if old.details.name != details.name { try deleteGrants(of: id) }
     try write(entry, id: id, replacing: true)
-    var note = old.note ?? Note(name: details.name, limits: .strictest)
+    guard var note = old.note ?? limits.map({ Note(name: details.name, limits: $0) }) else { return }
     note.name = details.name
     if let limits { note.limits = limits }
     try save(note, id: id)

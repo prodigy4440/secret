@@ -72,6 +72,20 @@ for start, first in (("service", "keychain"), ("keychain", "service")):
             assert ("app/two" in json.loads(store.read_text())) == (last == "keychain"), out
             assert before in value("app/two"), (start, last, step)
 
+# Allowed programs, also in a backup.
+HIDDEN = [("Backup passphrase: ", "correct horse battery\n")]
+run("edit", "app/one", "--mode", "ask")
+run("edit", "app/one", "--program", "/usr/bin/env")
+assert "can be used only by" in run("get", "app/one", ok=False)
+assert "Service prompt: let app/one also be used by" in run("edit", "app/one", "--program", "/bin/sh")
+kept = value("app/one").split("<", 1)[1].split(">")[0]
+run("backup", "all.backup", steps=HIDDEN + [("Repeat passphrase: ", "correct horse battery\n")])
+run("delete", "app/one", "--yes")
+out = run("restore", "all.backup", "--apply", steps=HIDDEN)
+assert 'app/one (isolated, ask, only with "/usr/bin/env", "/bin/sh")' in out and "Restored 1 of 1" in out, out
+assert "can be used only by" in run("get", "app/one", ok=False)
+assert kept in value("app/one")
+
 for file in vault.rglob("*"):
     if file.is_file():
         assert RIGHT.encode() not in file.read_bytes(), file

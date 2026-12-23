@@ -2,6 +2,11 @@ import Foundation
 import VaultCore
 import VaultMac
 
+extension IsolatedEntry {
+  /// Nil without the encrypted vault.
+  var limits: Limits? { mode.map { Limits(mode: $0, minutes: minutes, programs: programs) } }
+}
+
 extension Limits {
   /// As `secret edit` takes them.
   var options: String {
@@ -13,15 +18,17 @@ extension Limits {
 extension Places {
   private static let sessionMinutes = 15
 
-  /// `edit NAME --mode …` and `edit NAME --expires …`.
+  /// `edit NAME --mode …`, `edit NAME --program … [--program …] [--only]` and `edit NAME --expires …`.
   func edit(_ name: String, _ options: [String]) throws {
     guard try isIsolated(name) else {
-      throw Failure("\(name) is in the login Keychain. Only isolated credentials have modes and dates")
+      throw Failure(
+        "\(name) is in the login Keychain. Only isolated credentials have modes, programs and dates")
     }
     if options.first == "--expires", options.count == 2 {
       try change(.expire(name: name, date: options[1] == "none" ? "" : options[1]))
       return print(options[1] == "none" ? "\(name) has no expiry date" : "\(name) expires on \(options[1])")
     }
+    if options.first == "--program" { return try allow(options, for: name) }
     guard options.first == "--mode" else { throw Failure(usage) }
     let limits = try Self.limits(Array(options.dropFirst()))
     if limits.mode == .open, try entry(name)?.mode != .open {
@@ -29,6 +36,40 @@ extension Places {
     }
     try change(.limit(name: name, to: limits))
     print("\(name): \(limits.text)")
+  }
+
+  private func allow(_ options: [String], for name: String) throws {
+    var words = options
+    let only = words.last == "--only"
+    if only { words.removeLast() }
+    let pairs = stride(from: 0, to: words.count, by: 2).map { words[$0..<min($0 + 2, words.count)] }
+    guard !pairs.isEmpty, pairs.allSatisfy({ $0.count == 2 && $0.first == "--program" }) else {
+      throw Failure(usage)
+    }
+    let commands = pairs.map { $0.last! }
+    if commands == ["any"], !only {
+      try change(.allowPrograms(name: name, programs: nil, only: false))
+      return print("\(name): every program")
+    }
+    guard !commands.contains("any") else { throw Failure("Use --program any alone") }
+    // All are checked before anything changes.
+    let programs = try commands.map { try ProgramCheck($0).program }
+    try change(.allowPrograms(name: name, programs: programs, only: only))
+    print("\(name): only secret run with \(Self.list(try entry(name)?.programs ?? programs))")
+    for program in programs {
+      if !program.survivesUpdates {
+        print("Nobody known has signed \(program.quotedPath), so allow it again after every update")
+      }
+      if program.runsOthers {
+        print(
+          "\(program.quotedPath) can run any other program or script, and all of them get this credential too"
+        )
+      }
+    }
+  }
+
+  private static func list(_ programs: [Program]) -> String {
+    programs.map(\.quotedPath).joined(separator: ", ")
   }
 
   /// `vault default [MODE]`, for credentials that are added later.
@@ -79,12 +120,19 @@ extension Places {
   // MARK: Showing
 
   func showDetails(_ entry: IsolatedEntry) {
-    guard let mode = entry.mode else { return }
+    guard let limits = entry.limits else { return }
     guard let since = entry.since else {
-      print("Mode ask, because its settings are damaged. Run secret edit \(entry.name) --mode ask")
+      print(
+        "Mode ask, because its settings are damaged. Its limits and programs are unknown. Choose again, with")
+      print("secret edit \(entry.name) " + Vault.repair(entry.kind))
       return
     }
-    print("Mode", Limits(mode: mode, minutes: entry.minutes).text)
+    print("Mode", limits.text)
+    if let programs = entry.programs {
+      print(
+        "Programs",
+        programs.isEmpty ? "none. Choose with secret edit \(entry.name) --program PATH" : Self.list(programs))
+    }
     if let expires = entry.expires {
       print("Expires", expires + (expires < Self.day(Date()) ? " (this date has passed)" : ""))
     }

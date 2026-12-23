@@ -46,7 +46,7 @@ extension Places {
       var saved = BackupEntry(
         name: entry.name, value: try export(entry.name), description: entry.description,
         rule: entry.rule, isolated: true, username: entry.username)
-      saved.limits = entry.mode.map { Limits(mode: $0, minutes: entry.minutes) }
+      saved.limits = entry.limits
       if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
       saved.expires = entry.expires
       return saved
@@ -65,7 +65,8 @@ extension Places {
     }
     for entry in isolated where entry.mode != nil && entry.since == nil {
       note(
-        "The settings of \(entry.name) are damaged. After a restore it asks every time and has no expiry date"
+        "The settings of \(entry.name) are damaged. After a restore it asks every time and has no expiry date, "
+          + "and a limit to certain programs may be lost"
       )
     }
     let included = isolated.isEmpty ? "" : " (\(isolated.count) isolated)"
@@ -93,6 +94,11 @@ extension Places {
       throw Failure("Nothing was backed up. \(problem(entry))")
     }
     for entry in damaged { note("Not in this backup: \(problem(entry))") }
+    if let limited = found.first(where: { $0.programs?.isEmpty == true }) {
+      throw Failure(
+        "Nothing was backed up. \(limited.name) allows no program, because its settings do not fit together. "
+          + "Choose again, with secret edit \(limited.name) --program PATH")
+    }
     if let both = found.first(where: { login.contains($0.name) }) {
       throw Failure(
         "Nothing was backed up. \(both.name) is in both places after an unfinished move. "
@@ -156,6 +162,9 @@ extension Places {
           print("exists  \(entry.name)")
         }
         if let text = difference(saved) { print(text) }
+        for path in otherVersions(saved) {
+          print("        \(path) is another version here than in the file")
+        }
         kept.append(entry.name)
       } else if let id = (try? damagedID(entry.name)) ?? nil {
         print(
@@ -171,6 +180,9 @@ extension Places {
         unfit += 1
       } else {
         print("new     \(entry.name)\(entry.protection(toLogin: toLogin))")
+        for program in entry.limits?.programs ?? [] where program.runsOthers && !toLogin {
+          print("        \(program.quotedPath) can run any other program or script")
+        }
         new.append(entry)
       }
     }
@@ -189,6 +201,9 @@ extension Places {
     store.audit.finish("skipped")
     guard !new.isEmpty else { return print("Nothing to restore.") }
     do {
+      if toLogin, new.contains(where: { $0.limits?.programs != nil }) {
+        try Self.accept("Type yes to restore them without their limits: ")
+      }
       let open = toVault ? new.filter { $0.limits?.mode == .open }.map(\.name) : []
       if !open.isEmpty { try confirmOpen("get \(open.joined(separator: ", "))") }
       if store.biometrics {
@@ -286,7 +301,9 @@ extension Places {
 
   /// The service asks, and names the old and the new mode.
   private func loosen(_ name: String, to limits: Limits) -> Bool {
-    do { try change(.limit(name: name, to: limits)) } catch {
+    do {
+      try change(.limit(name: name, to: Limits(mode: limits.mode, minutes: limits.minutes)))
+    } catch {
       note("\(name) was restored, but asks more often than before. \(error)")
       return false
     }
@@ -305,19 +322,51 @@ extension Places {
   /// A restore may have stopped before everything was applied, or the user changed it since.
   private func difference(_ saved: BackupEntry) -> String? {
     guard saved.limits != nil, let wanted = saved.inVault(normal: .strictest).limits,
-      let live = try? entry(saved.name), let mode = live.mode
+      let live = try? entry(saved.name), let now = live.limits
     else { return nil }
-    let now = Limits(mode: mode, minutes: live.minutes)
+    let isDamaged = live.since == nil
     var commands: [String] = []
-    if wanted != now || live.since == nil { commands.append(wanted.options) }
+    // Nothing else has programs that can be changed.
+    if live.kind == .password {
+      commands = Self.programs(
+        from: isDamaged && wanted.programs != nil ? [] : now.programs, to: wanted.programs)
+    }
+    // Changing the programs also repairs damaged settings.
+    if (wanted.mode, wanted.minutes) != (now.mode, now.minutes) || (isDamaged && commands.isEmpty) {
+      commands.append(wanted.options)
+    }
     if saved.expires != live.expires { commands.append("--expires \(saved.expires ?? "none")") }
     guard !commands.isEmpty else { return nil }
     let text = { (limits: Limits, date: String?) in
-      limits.text + (date.map { ", expires \($0)" } ?? ", no expiry date")
+      limits.fullText + (date.map { ", expires \($0)" } ?? ", no expiry date")
     }
-    return "        In the file: \(text(wanted, saved.expires)). Now: \(text(now, live.expires)). "
+    return "        In the file: \(text(wanted, saved.expires)). "
+      + "Now: \(isDamaged ? "unknown, because its settings are damaged" : text(now, live.expires)). "
       + "To use the file's, run "
       + commands.map { "secret edit \(saved.name) \($0)" }.joined(separator: ", then ")
+  }
+
+  /// Options of `secret edit`, which replace the list in one step. A program that was updated since, or is
+  /// another version on this Mac, has another identity, but is the same one for the user.
+  private static func programs(from old: [Program]?, to new: [Program]?) -> [String] {
+    guard let new else { return old == nil ? [] : ["--program any"] }
+    func find(_ program: Program, in list: [Program]) -> Program? {
+      list.first { $0.identity == program.identity } ?? list.first { $0.path == program.path }
+    }
+    let here = new.map { find($0, in: old ?? []) }
+    if let old, !here.contains(nil), old.allSatisfy({ find($0, in: new) != nil }) { return [] }
+    // Without `.literal`, a quotation mark with an accent would be another character and end the text early.
+    let paths = zip(new, here).map {
+      ($1 ?? $0).path.replacingOccurrences(of: "'", with: #"'\''"#, options: .literal)
+    }
+    return [paths.map { "--program '\($0)' " }.joined() + "--only"]
+  }
+
+  private func otherVersions(_ saved: BackupEntry) -> [String] {
+    guard let live = try? entry(saved.name), live.since != nil, let now = live.programs else { return [] }
+    return (saved.limits?.programs ?? []).filter { program in
+      now.contains { $0.path == program.path } && !now.contains { $0.identity == program.identity }
+    }.map(\.quotedPath)
   }
 
   private func defaultLimits(applying: Bool) throws -> Limits {
@@ -355,17 +404,27 @@ extension Places {
       let parts = [mode, entry.expires.map { "expires \($0)" }].compactMap { $0 }
       return parts.isEmpty ? nil : "\(entry.name) (\(parts.joined(separator: ", ")))"
     }
-    guard !lost.isEmpty else { return }
-    print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
+    if !lost.isEmpty {
+      print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
+    }
+    let limited = entries.filter { $0.limits?.programs != nil }.map(\.name)
+    guard !limited.isEmpty else { return }
+    print(
+      "The login Keychain cannot limit credentials to certain programs. "
+        + "Every program can then ask for these there: \(limited.joined(separator: ", "))")
+  }
+
+  private static func accept(_ question: String) throws {
+    print(question, terminator: "")
+    fflush(stdout)
+    guard readLine() == "yes" else { throw Denied("Cancelled") }
   }
 
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
     guard !entries.isEmpty else { return }
     print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
     for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
-    print("Type yes to restore anyway: ", terminator: "")
-    fflush(stdout)
-    guard readLine() == "yes" else { throw Denied("Cancelled") }
+    try Self.accept("Type yes to restore anyway: ")
   }
 }
 

@@ -47,8 +47,12 @@ package struct BackupEntry: Equatable {
       }
     }
     if limits != nil || expires != nil {
-      guard isolated else { throw Failure("Only an isolated credential has a mode or an expiry date") }
+      guard isolated else {
+        throw Failure("Only an isolated credential has a mode, programs or an expiry date")
+      }
       try limits?.check()
+      try limits?.programs?.forEach { try $0.check() }
+      guard limits?.programs == nil || !isCode else { throw Service.codeHasNoPrograms(name) }
       if let expires {
         guard !expires.isEmpty else { throw Failure("Use a date such as 2027-03-01") }
         try Service.check(date: expires)
@@ -76,7 +80,7 @@ package struct BackupEntry: Equatable {
   package func inVault(normal: Limits) -> BackupEntry {
     var entry = self
     if production(name) || isCode {
-      entry.limits = .strictest
+      entry.limits = isCode ? .strictest : Limits(mode: .ask, programs: limits?.programs)
     } else if limits == nil {
       entry.limits = isolated || !rule.isEmpty ? .strictest : normal
     }
@@ -95,13 +99,23 @@ package struct BackupEntry: Equatable {
       case .brokerOnly: parts.append("broker only")
       case .code: parts.append("code")
       }
-      if let limits { parts.append(limits.text) }
+      if let limits { parts.append(limits.fullText) }
       if let expires { parts.append("expires \(expires)") }
       return " (\(parts.joined(separator: ", ")))"
     }
-    if EntryKind(rule: rule) != .password { return " (broker only)" }
-    if username != nil { return " (Touch ID, without its username)" }
-    return rule == "touch" || production(name) ? " (Touch ID)" : ""
+    var parts: [String] = []
+    if EntryKind(rule: rule) != .password {
+      parts.append("broker only")
+    } else if rule == "touch" || username != nil || production(name) {
+      parts.append("Touch ID")
+    }
+    if username != nil { parts.append("without its username") }
+    if let programs = limits?.programs {
+      var names: [String] = []
+      for name in programs.map({ programLabel($0.path) }) where !names.contains(name) { names.append(name) }
+      parts.append("without its limit to \(names.joined(separator: ", "))")
+    }
+    return parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
   }
 }
 
@@ -116,7 +130,8 @@ package enum Backup {
   private struct Row: Codable {
     enum Place: String, Codable { case login, service }
     static let fields: Set = [
-      "description", "expires", "kind", "minutes", "mode", "name", "place", "rule", "username", "value",
+      "description", "expires", "kind", "minutes", "mode", "name", "place", "programs", "rule", "username",
+      "value",
     ]
     let name: String
     let value: String
@@ -127,6 +142,7 @@ package enum Backup {
     var kind: Kind?
     var mode: Mode?
     var minutes: Int?
+    var programs: [Program]?
     var expires: String?
   }
   package static let unsupported = Failure("Not a supported secret backup")
@@ -163,14 +179,14 @@ package enum Backup {
   {
     try check(entries)
     let rows = try entries.map { entry in
-      if entry.limits?.programs != nil { throw newer(entry.name) }
       guard !entry.isolated || entry.limits != nil else {
         throw Failure("It is not known how \(entry.name) is opened")
       }
       return Row(
         name: entry.name, value: entry.value, description: entry.description, rule: entry.rule,
         place: entry.isolated ? .service : .login, username: entry.username, kind: Kind(rule: entry.rule),
-        mode: entry.limits?.mode, minutes: entry.limits?.minutes, expires: entry.expires)
+        mode: entry.limits?.mode, minutes: entry.limits?.minutes, programs: entry.limits?.programs,
+        expires: entry.expires)
     }
     return try encrypt(JSONEncoder().encode(["entries": rows]), passphrase: passphrase, cost: cost)
   }
@@ -267,8 +283,11 @@ package enum Backup {
     for row in rows {
       guard let name = row["name"] as? String, (try? validate(name)) != nil else { throw unsupported }
       let mode = row["mode"] as? String, kind = row["kind"] as? String
-      // `programs` is known, but cannot be kept yet. Neither can decoys.
-      guard Set(row.keys).isSubset(of: Row.fields), mode.map({ Mode(rawValue: $0) != nil }) ?? true,
+      let programs = row["programs"] as? [[String: Any]] ?? []
+      // Decoys are known, but cannot be kept yet.
+      guard Set(row.keys).isSubset(of: Row.fields),
+        programs.allSatisfy({ Set($0.keys).isSubset(of: ["identity", "path"]) }),
+        mode.map({ Mode(rawValue: $0) != nil }) ?? true,
         kind.map({ Kind(rawValue: $0) != nil && $0 != Kind.decoy.rawValue }) ?? true
       else { throw newer(name) }
       guard !row.values.contains(where: { $0 is NSNull }) else { throw unsupported }
@@ -278,12 +297,13 @@ package enum Backup {
     }
     return try found.map { row in
       guard let place = row.place, row.kind == Kind(rule: row.rule),
-        (place == .service) == (row.mode != nil), row.mode != nil || row.minutes == nil
+        (place == .service) == (row.mode != nil),
+        row.mode != nil || (row.minutes == nil && row.programs == nil)
       else { throw unsupported }
       var entry = BackupEntry(
         name: row.name, value: row.value, description: row.description, rule: row.rule,
         isolated: place == .service, username: row.username)
-      entry.limits = row.mode.map { Limits(mode: $0, minutes: row.minutes) }
+      entry.limits = row.mode.map { Limits(mode: $0, minutes: row.minutes, programs: row.programs) }
       entry.expires = row.expires
       return entry
     }

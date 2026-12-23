@@ -9,6 +9,30 @@ import VaultTesting
 /// Grants, agent requests and history in the service.
 final class SealedServiceAgentTests: ServiceAgentTests {
   override var sealing: Bool { true }
+
+  func testAnEarlierApprovalEndsWhenTheSettingsAreDamaged() throws {
+    let request = use(try grant(rule(minutes: 5)))
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let note = sealed.folder.appendingPathComponent("notes/" + entryFile("app/token").lastPathComponent)
+    let id = note.lastPathComponent
+    let saved = try sealed.note(id)
+    guard case .result = try approve(request) else { return XCTFail("Not used") }
+    guard case .unlock = try send(.request(request)) else { return XCTFail("Asked again") }
+    _ = try send(.cancel)
+    try Disk.remove(note)
+    for _ in 0..<2 {
+      now += 61
+      XCTAssertTrue(try challenge(request).text.hasPrefix("LIMITS AND PROGRAMS UNKNOWN: GET "))
+      _ = try send(.cancel)
+      guard case .result = try approve(request) else { return XCTFail("Not used") }
+    }
+    // What was approved without the note never lasts. Neither if it is lost while the earlier approval is being used.
+    try sealed.save(saved, id: id)
+    guard case .result = try approve(request) else { return XCTFail("Not used") }
+    guard case .unlock(let id, let locks, _) = try send(.request(request)) else { return XCTFail("Asked") }
+    try Disk.remove(note)
+    assertDenied(try send(.unlocked(id: id, keys: locks.map { try keys.open($0) })))
+  }
 }
 
 class ServiceAgentTests: ServiceTestCase {

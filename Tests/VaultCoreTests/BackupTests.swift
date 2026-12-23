@@ -233,6 +233,7 @@ final class BackupTests: XCTestCase {
 
   private static let cost = SavedPassphrase.Cost(memory: 65_536, passes: 3)
   private static let identity = Program(path: "/bin/made-up", identity: "made up")
+  private static let odd = Program(path: #"/opt/a "b": \é"#, identity: #"identifier "b" and anchor apple"#)
 
   private func isolated(
     _ name: String, _ limits: Limits? = .strictest, value: String = "v", rule: String = "touch",
@@ -255,6 +256,8 @@ final class BackupTests: XCTestCase {
         isolated("iso/open", Limits(mode: .open)), named,
         isolated("iso/token", Limits(mode: .session, minutes: 480), rule: "https://a.example/me"),
         isolated("site/otp", value: Self.stored, rule: "otp", expires: "2028-02-29"),
+        isolated("iso/limited", Limits(mode: .session, minutes: 15, programs: [Self.identity, Self.odd])),
+        isolated("iso/both", Limits(mode: .ask, programs: [Self.odd]), rule: "https://a.example/me"),
       ]
     let file = try seal4(entries)
     let header = String(decoding: file.prefix { $0 != 10 }, as: UTF8.self)
@@ -263,7 +266,7 @@ final class BackupTests: XCTestCase {
         of: #/{"format":"secret-backup","memory":65536,"passes":3,"salt":"[A-Za-z0-9+/]{22}==","version":4}/#),
       header)
     XCTAssertEqual(try Backup.open(file, passphrase: Self.passphrase), entries)
-    for text in ["2027-03-01", "session", "iso/open", "zoé"] {
+    for text in ["2027-03-01", "session", "iso/open", "zoé", "/bin/made-up"] {
       XCTAssertNil(file.range(of: Data(text.utf8)), text)
     }
     // Always version 4, also when an older one could hold everything.
@@ -295,7 +298,10 @@ final class BackupTests: XCTestCase {
   }
 
   func testOlderVersionsRefuseWhatTheyCannotKeep() throws {
-    for entry in [isolated("app/a"), isolated("app/a", nil, expires: "2027-03-01")] {
+    for entry in [
+      isolated("app/a"), isolated("app/a", nil, expires: "2027-03-01"),
+      isolated("app/a", Limits(mode: .ask, programs: [Self.identity])),
+    ] {
       XCTAssertEqual(
         message { _ = try Backup.seal([entry], passphrase: Self.passphrase) },
         "app/a needs a newer version of secret")
@@ -349,14 +355,14 @@ final class BackupTests: XCTestCase {
     let login: [String: Any?] = ["place": "login", "mode": none]
     for change: [String: Any?] in [
       [:], ["mode": "session", "minutes": 15], ["mode": "open"], ["expires": "2027-03-01"], login,
-      ["username": "me"],
+      ["username": "me"], ["programs": [program]], ["programs": Array(repeating: program, count: 20)],
     ] {
       XCTAssertEqual(try opened(change), "accepted", "\(change)")
     }
     // Known to a later version, or to none yet. Never left out without a word.
     for change: [String: Any?] in [
-      ["programs": [program]], ["programs": []], ["programs": NSNull()], ["kind": "decoy"],
-      ["kind": "ssh-key"], ["mode": "never"], ["sites": ["a.example"]],
+      ["programs": [program.merging(["hash": "b"]) { $1 }]], ["kind": "decoy"], ["kind": "ssh-key"],
+      ["mode": "never"], ["sites": ["a.example"]],
     ] {
       XCTAssertEqual(try opened(change), "app/a needs a newer version of secret", "\(change)")
     }
@@ -367,7 +373,16 @@ final class BackupTests: XCTestCase {
       ["mode": "session", "minutes": true], ["expires": "2027-02-29"], ["expires": ""], ["expires": 1],
       ["place": none], ["place": "other"], ["place": "login"], ["rule": ""], ["name": "../a"],
       login.merging(["minutes": 15]) { $1 }, login.merging(["expires": "2027-03-01"]) { $1 },
-      login.merging(["username": "me"]) { $1 },
+      login.merging(["username": "me"]) { $1 }, login.merging(["programs": [program]]) { $1 },
+      ["programs": []], ["programs": NSNull()], ["programs": program], ["programs": ["/bin/a"]],
+      ["programs": Array(repeating: program, count: 21)], ["programs": [["path": "/bin/a"]]],
+      ["programs": [["identity": "a"]]], ["programs": [["path": "/bin/a", "identity": 1]]],
+      ["programs": [["path": "bin/a", "identity": "a"]]], ["programs": [["path": "/bin/a", "identity": ""]]],
+      ["programs": [["path": "/bin/a\nb", "identity": "a"]]],
+      ["programs": [program], "kind": "code", "rule": "otp", "value": Self.stored],
+      ["programs": [["path": "/bin/\u{202E}a", "identity": "a"]]],
+      ["programs": [["path": "/" + String(repeating: "a", count: 1024), "identity": "a"]]],
+      ["programs": [["path": "/bin/a", "identity": String(repeating: "a", count: 2049)]]],
     ] {
       let text = try opened(change)
       XCTAssertFalse(text == "accepted" || text.contains("newer"), "\(change): \(text)")
@@ -391,6 +406,7 @@ final class BackupTests: XCTestCase {
       #"{"entries":[\#(row(#","kind":"decoy","kind":"password","mode":"ask""#))]}"#,
       #"{"entries":[\#(row(#","kind":"password","mode":"open","mode":"ask""#))]}"#,
       #"{"entries":[\#(row(#","kind":"password","mode":"open","\u006dode":"ask""#))]}"#,
+      #"{"entries":[\#(row(#","kind":"password","mode":"ask","programs":[{"path":"/a","path":"/b","identity":"i"}]"#))]}"#,
       #"{"entries":[\#(good)],"entries":[\#(decoy)]}"#, #"{"entries":[\#(decoy)],"entries":[\#(good)]}"#,
       #"{"entries":[\#(good)],"entries":[]}"#,
     ] {
@@ -417,9 +433,14 @@ final class BackupTests: XCTestCase {
   }
 
   func testWhatThisVersionCannotKeepIsNotSaved() throws {
-    let limits = Limits(mode: .ask, programs: [Self.identity])
-    XCTAssertEqual(
-      message { _ = try seal4([isolated("app/a", limits)]) }, "app/a needs a newer version of secret")
+    // An empty list allows nothing. Without it, everything would be allowed.
+    let code = isolated(
+      "app/a", Limits(mode: .ask, programs: [Self.identity]), value: Self.stored, rule: "otp")
+    XCTAssertTrue(message { _ = try seal4([code]) }.contains("code"))
+    for bad in [[], [Program(path: "a", identity: "a")]] {
+      XCTAssertNotEqual(
+        message { _ = try seal4([isolated("app/a", Limits(mode: .ask, programs: bad))]) }, "accepted")
+    }
     // How it is opened must be known.
     XCTAssertNotEqual(message { _ = try seal4([isolated("app/a", nil)]) }, "accepted")
     // The login Keychain has no modes.
@@ -443,6 +464,12 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(limits(isolated("app/a", saved)), saved)
         XCTAssertEqual(limits(isolated("app/prod/a", saved)), .strictest)
         XCTAssertEqual(limits(isolated("a/otp", saved, value: Self.stored, rule: "otp")), .strictest)
+        // The programs always stay.
+        var limited = saved
+        limited.programs = [Self.identity]
+        XCTAssertEqual(limits(isolated("app/a", limited)), limited)
+        let strict = Limits(mode: .ask, programs: [Self.identity])
+        XCTAssertEqual(limits(isolated("app/prod/a", limited)), strict)
       }
     }
     let moved = Self.entries[0].inVault(normal: session)
@@ -462,5 +489,20 @@ final class BackupTests: XCTestCase {
       isolated("a", Limits(mode: .session, minutes: 5), rule: "https://a.example/me").protection(),
       " (isolated, broker only, session, 5 minutes)")
     XCTAssertEqual(isolated("a", Limits(mode: .open)).protection(toLogin: true), " (Touch ID)")
+    XCTAssertEqual(
+      isolated("a", Limits(mode: .ask, programs: [Self.identity, Self.odd]), expires: "2027-03-01")
+        .protection(),
+      #" (isolated, ask, only with "/bin/made-up", "/opt/a \"b\": \\\u{E9}", expires 2027-03-01)"#)
+    // The login Keychain has no place for them.
+    let copy = Program(path: "/usr/bin/made-up", identity: "another")
+    let limits = Limits(mode: .ask, programs: [Self.identity, copy, Self.odd])
+    let lost = "without its limit to made-up, a+20+22b+22+3A+20+5C+E9"
+    XCTAssertEqual(isolated("a", limits).protection(toLogin: true), " (Touch ID, \(lost))")
+    XCTAssertEqual(
+      isolated("a", limits, rule: "https://a.example/me").protection(toLogin: true),
+      " (broker only, \(lost))")
+    var login = isolated("a", limits)
+    login.username = "me"
+    XCTAssertEqual(login.protection(toLogin: true), " (Touch ID, without its username, \(lost))")
   }
 }

@@ -26,12 +26,13 @@ package struct Action: Hashable {
       }
     }
     var display: String { "\(json)" }
-    /// Text for the prompt. Quotes keep a value from looking like other parts of it.
+    /// Text for the prompt. Quotes keep a value from looking like other parts of it. Without `.literal`,
+    /// a quotation mark with an accent would be another character.
     var shown: String {
       let text = display
       guard text.wholeMatch(of: #/[A-Za-z0-9_.\/@+-]+/#) == nil else { return text }
-      let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
-        .replacingOccurrences(of: "\"", with: "\\\"")
+      let escaped = text.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+        .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
       return "\"\(escaped)\""
     }
   }

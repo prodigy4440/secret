@@ -339,12 +339,16 @@ package struct Vault: Sendable {
 
   // MARK: Entries
 
-  func entry(_ name: String, uid: UserID) throws -> Entry {
-    guard let vault = try open(uid) else { return try plain.entry(name, uid: uid) }
-    let found = try vault.credential(name)
-    return Entry(
-      id: found.id, details: found.details, stored: found.stored, fingerprint: found.fingerprint,
-      limits: found.limits, isComplete: found.note != nil)
+  func entry(_ name: String, uid: UserID) throws -> Entry { try entries([name], uid: uid)[0] }
+
+  /// In the order of `names`.
+  func entries(_ names: [String], uid: UserID) throws -> [Entry] {
+    guard let vault = try open(uid) else { return try names.map { try plain.entry($0, uid: uid) } }
+    return try vault.credentials(names).map { found in
+      Entry(
+        id: found.id, details: found.details, stored: found.stored, fingerprint: found.fingerprint,
+        limits: found.limits, isComplete: found.note != nil)
+    }
   }
 
   /// Identifies the exact file, readable or not, so an approval applies only to that file. `id` is a
@@ -398,6 +402,7 @@ package struct Vault: Sendable {
         modified: details.modified, username: details.username)
       if let item = found[details.name] {
         (entry.mode, entry.minutes) = (item.limits.mode, item.limits.minutes)
+        entry.programs = item.limits.programs
         (entry.expires, entry.since) = (item.note?.expires, item.note?.since)
         (entry.used, entry.use) = (item.note?.used, item.note?.use)
       }
@@ -433,9 +438,9 @@ package struct Vault: Sendable {
       try vault.replace(id, with: entry, limits: limits)
     } else {
       let note = try old.map { try vault.credential($0).note } ?? nil
-      // A copy of a credential whose settings are lost must not be looser than it was.
-      let limits = limits ?? (old != nil && note == nil ? .strictest : nil)
-      try vault.add(entry, like: note, limits: limits, expires: expires)
+      try vault.add(
+        entry, like: note, limits: limits, expires: expires,
+        withNote: old == nil || note != nil || limits != nil)
     }
   }
 
@@ -473,13 +478,20 @@ package struct Vault: Sendable {
     try modern(uid).save(note, id: id)
   }
 
+  /// Options of `secret edit` for damaged settings. Only passwords can be limited to programs.
+  package static func repair(_ kind: EntryKind) -> String {
+    kind == .password
+      ? "--program PATH, or --mode ask, which drops any limit to certain programs" : "--mode ask"
+  }
+
   @discardableResult
   private func useNote(_ name: String, uid: UserID, _ use: (Note) -> Void) throws -> String {
     let vault = try modern(uid)
     let found = try vault.credential(name)
     guard let note = found.note else {
       throw Failure(
-        "The settings of \(name) are damaged. Choose how it is opened, with secret edit \(name) --mode ask")
+        "The settings of \(name) are damaged. Choose again, with secret edit \(name) "
+          + Self.repair(EntryKind(rule: found.details.rule)))
     }
     use(note)
     return found.id

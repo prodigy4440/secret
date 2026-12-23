@@ -105,21 +105,30 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
   let isolated = try names.filter { try places.isIsolated($0) }
   let login = names.filter { !isolated.contains($0) }
   for name in login { _ = try store.authorize(name, "run") }
+  var checked: ProgramCheck?
+  if try isolated.contains(where: { try places.entry($0)?.programs != nil }) {
+    // Without it, the service refuses and says what is allowed.
+    do { checked = try ProgramCheck(args[split + 1]) } catch { places.note("\(error)") }
+  }
   // Everything is read before anything is used, so a problem never starts the command.
-  var values = try places.read(isolated, .run(program: programLabel(args[split + 1])))
+  let purpose = ServiceRequest.Purpose.run(
+    program: programLabel(args[split + 1]), identity: checked?.program.identity)
+  var values = try places.read(isolated, purpose)
   for name in login { values[name] = try store.read(name) }
   for (key, name) in refs {
     guard let value = values[name], setenv(key, value, 1) == 0 else {
       throw Failure("Cannot set environment")
     }
   }
-  store.audit.finish("injected")
   places.mentionNotices()
   // Commands run on a thread that blocks most signals, and the new program would inherit that.
   var none = sigset_t()
   sigemptyset(&none)
   pthread_sigmask(SIG_SETMASK, &none, nil)
-  execvp(command[0]!, command)
+  // As late as possible, because the file can still be replaced until it starts.
+  try checked?.repeatCheck()
+  store.audit.finish("injected")
+  if let checked { execv(checked.program.path, command) } else { execvp(command[0]!, command) }
   throw Failure("Cannot execute command")
 }
 
