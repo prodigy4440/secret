@@ -97,13 +97,13 @@ class ServiceAgentTests: ServiceTestCase {
   }
   /// Opens the entry without a fingerprint, as a client does during a short approval.
   func reuse(_ request: ServiceRequest, from peer: Peer? = nil) throws -> ServiceMessage {
-    guard case .unlock(let id, let lock, _) = try send(.request(request), from: peer) else {
+    guard case .unlock(let id, let locks, _) = try send(.request(request), from: peer) else {
       throw Failure("Expected a short approval")
     }
-    let key = try Lock.key(keys.unlocking.publicKey, lock: lock) {
+    let key = try Lock.key(keys.unlocking.publicKey, lock: locks[0]) {
       try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
     }
-    return try send(.unlocked(id: id, key: key), from: peer)
+    return try send(.unlocked(id: id, keys: [key]), from: peer)
   }
   func grants(_ peer: Peer? = nil) throws -> [AccessRule] {
     guard case .grants(let rules, _, _) = try send(.request(.grants(after: "")), from: peer) else {
@@ -312,7 +312,7 @@ class ServiceAgentTests: ServiceTestCase {
     XCTAssertTrue(try history().contains("mcp/codex/1-2/reused app/token success\n"))
     // A signature is not needed, but the key still is.
     guard case .unlock(let id, _, _) = try send(.request(use(good))) else { return XCTFail() }
-    assertFailed(try send(.unlocked(id: id, key: Data(count: 32))))
+    assertFailed(try send(.unlocked(id: id, keys: [Data(count: 32)])))
     // That failure ended the approval.
     XCTAssertThrowsError(try reuse(use(good)))
     _ = try send(.cancel)
@@ -342,17 +342,17 @@ class ServiceAgentTests: ServiceTestCase {
     let good = try grant(rule(minutes: 5))
     _ = try approve(use(good))
     now += 290
-    guard case .unlock(let id, let lock, _) = try send(.request(use(good))) else { return XCTFail() }
-    let key = try Lock.key(keys.unlocking.publicKey, lock: lock) {
+    guard case .unlock(let id, let locks, _) = try send(.request(use(good))) else { return XCTFail() }
+    let key = try Lock.key(keys.unlocking.publicKey, lock: locks[0]) {
       try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)
     }
     // The five minutes end, but the request itself is still waiting.
     now += 20
     let sent = site.requests.count
-    assertDenied(try send(.unlocked(id: id, key: key)), "earlier approval")
+    assertDenied(try send(.unlocked(id: id, keys: [key])), "earlier approval")
     // Nor can it stand in for a fingerprint.
     let asked = try challenge(use(good))
-    assertDenied(try send(.unlocked(id: asked.id, key: key)))
+    assertDenied(try send(.unlocked(id: asked.id, keys: [key])))
     XCTAssertEqual(site.requests.count, sent)
   }
 

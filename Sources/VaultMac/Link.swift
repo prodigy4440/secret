@@ -137,6 +137,10 @@ package final class ServiceClient {
   var openVault: (VaultLock) throws -> Data = {
     try EnclaveKeys.unlock($0.lock, handle: $0.unlockingHandle, for: .index)
   }
+  /// Tells the user about something that did not stop the request.
+  package var warn: (String) -> Void = {
+    FileHandle.standardError.write(Data("secret: \($0)\n".utf8))
+  }
   /// Tab completion must not make the user wait.
   package var seconds: TimeInterval = 30
 
@@ -207,13 +211,17 @@ package final class ServiceClient {
         throw error
       }
       reply = try send(.proof(proof))
-    } else if case .unlock(let id, let lock, let handle) = reply {
-      let key: Data
-      do { key = try unlock(lock, handle) } catch {
+    } else if case .unlock(let id, let locks, let handle) = reply {
+      let keys: [Data]
+      do { keys = try locks.map { try unlock($0, handle) } } catch {
         _ = try? send(.cancel)
         throw error
       }
-      reply = try send(.unlocked(id: id, key: key))
+      reply = try send(.unlocked(id: id, keys: keys))
+    }
+    if case .warning(let text, let rest) = reply {
+      warn(text)
+      reply = rest
     }
     if case .failed(let text, let denied) = reply {
       if denied { throw Denied(text) }

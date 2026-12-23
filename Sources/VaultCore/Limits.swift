@@ -49,6 +49,18 @@ package struct Limits: Codable, Equatable {
 
   package static let strictest = Limits(mode: .ask)
 
+  /// Whether changing `old` to this allows nothing new.
+  package func tightens(_ old: Limits) -> Bool { stricter(old) == self }
+
+  /// For prompts.
+  package var text: String {
+    switch mode {
+    case .ask: return "ask"
+    case .session: return "session, \(minutes ?? 0) minutes"
+    case .open: return "open, without any approval"
+    }
+  }
+
   package func check() throws {
     guard (mode == .session) == (minutes != nil), minutes.map(Self.minutes.contains) ?? true,
       programs.map({ (1...20).contains($0.count) }) ?? true

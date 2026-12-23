@@ -22,6 +22,10 @@ package struct PlainVault {
     let details: StoredEntry.Details
     let stored: StoredEntry
     let fingerprint: Data
+    var limits = Limits.strictest
+    /// False if only the value's own copy of the limits is left, so nobody knows whether they were
+    /// tightened later.
+    var isComplete = true
 
     func open(with key: Data) throws -> String {
       do { return try stored.open(with: key) } catch { throw Failure("\(details.name) is damaged") }

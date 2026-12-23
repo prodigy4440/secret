@@ -1,0 +1,350 @@
+import XCTest
+
+@testable import VaultCore
+import VaultTesting
+
+/// How often the user is asked, and what is remembered about each credential.
+final class ModesTests: ServiceTestCase {
+  override var sealing: Bool { true }
+
+  private let session = Limits(mode: .session, minutes: 15)
+  private let open = Limits(mode: .open)
+  private let purposes: [ServiceRequest.Purpose] = [.show, .copy, .output, .run(program: "make")]
+
+  // MARK: Helpers
+
+  private func set(_ name: String, _ limits: Limits) throws {
+    let request = ServiceRequest.limit(name: name, to: limits)
+    let reply = try send(.request(request))
+    guard case .challenge(let challenge) = reply else { return XCTAssertEqual(reply, .done) }
+    XCTAssertEqual(try send(.proof(proof(challenge, request))), .done)
+  }
+  /// Uses an open credential the way the client does, without a fingerprint.
+  private func use(_ request: ServiceRequest, between: () throws -> Void = {}) throws -> ServiceMessage {
+    let reply = try send(.request(request))
+    guard case .unlock(let id, let locks, _) = reply else { throw Failure("Not open: \(reply)") }
+    try between()
+    return try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }))
+  }
+  private func listed(_ name: String) throws -> IsolatedEntry {
+    guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))),
+      let entry = entries.first(where: { $0.name == name })
+    else { throw Failure("Not listed") }
+    return entry
+  }
+  private func note(_ name: String) throws -> URL {
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    return sealed.folder.appendingPathComponent("notes/" + entryFile(name).lastPathComponent)
+  }
+  private func notices() throws -> [Notice] {
+    guard case .notices(let all) = try send(.request(.notices)) else { throw Failure("No notices") }
+    return all
+  }
+  private func history() throws -> String {
+    String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+  }
+  private func isAsked(_ request: ServiceRequest, line: UInt = #line) throws -> String {
+    defer { _ = try? send(.cancel) }
+    return try challenge(request).text
+  }
+
+  // MARK: Modes
+
+  func testEveryUseInEveryMode() throws {
+    try add("app/key")
+    try add("app/prod/key")
+    let code = ServiceRequest.add(
+      name: "app/code", value: "otp:sha1:6:30:JBSWY3DPEHPK3PXP", description: "", rule: "otp")
+    _ = try send(.request(code))
+    XCTAssertEqual(try listed("app/key").mode, .ask)
+    for limits in [.strictest, session, open] {
+      try set("app/key", limits)
+      XCTAssertEqual(try listed("app/key").mode, limits.mode)
+      XCTAssertEqual(try listed("app/key").minutes, limits.minutes)
+      for purpose in purposes {
+        let request = ServiceRequest.read(names: ["app/key"], purpose: purpose)
+        if limits.mode == .open {
+          XCTAssertEqual(try use(request), .values(["value-one"]))
+        } else {
+          _ = try isAsked(request)
+        }
+      }
+      // These always need an approval.
+      for request: ServiceRequest in [
+        .read(names: ["app/key"], purpose: .move), .compare(name: "app/key", value: "value-one"),
+        .delete(name: "app/key"), .rename(name: "app/key", to: "b"), .rotate(name: "app/key", value: "two"),
+        .describe(name: "app/key", text: "x"), .setUsername(name: "app/key", username: "x"),
+        .protect(name: "app/key", rule: "https://a.example/me"),
+        .export(login: 0, production: false, path: "/tmp/x"),
+      ] { _ = try isAsked(request) }
+    }
+  }
+
+  func testProductionAndCodesAlwaysAsk() throws {
+    try add("app/prod/key")
+    for limits in [session, open] {
+      assertDenied(try send(.request(.limit(name: "app/prod/key", to: limits))), "always")
+    }
+    XCTAssertEqual(try send(.request(.limit(name: "app/prod/key", to: .strictest))), .done)
+  }
+
+  func testABrokerOnlyEntryCanBeOpenForItsAddress() throws {
+    try add("github/token", "tok_123456", rule: "https://a.example/me")
+    try set("github/token", open)
+    guard case .unlock = try send(.request(.broker(name: "github/token"))) else {
+      return XCTFail("Was asked")
+    }
+    _ = try send(.cancel)
+    assertDenied(try send(.request(read("github/token"))), "Broker-only")
+    // Then it can be read, which is more than the address alone.
+    try approve(.protect(name: "github/token", rule: "touch"))
+    XCTAssertEqual(try listed("github/token").mode, .ask)
+  }
+
+  func testSeveralAskOnlyForThoseThatNeedIt() throws {
+    for name in ["a", "b", "c"] { try add(name, "value-" + name) }
+    try set("a", open)
+    try set("c", open)
+    let mixed = ServiceRequest.read(names: ["a", "b", "c"], purpose: .run(program: "make"))
+    let challenge = try challenge(mixed)
+    XCTAssertEqual(challenge.text, "give b to the program \"make\"")
+    XCTAssertEqual(
+      try send(.proof(proof(challenge, mixed))), .values(["value-a", "value-b", "value-c"]))
+    XCTAssertEqual(
+      try use(.read(names: ["a", "c"], purpose: .show)), .values(["value-a", "value-c"]))
+    XCTAssertTrue(try history().contains("run/make open a success"))
+    XCTAssertTrue(try history().contains("run/make b success"))
+  }
+
+  // MARK: Changing the mode
+
+  func testOnlyLooseningAsks() throws {
+    try add("app/key")
+    let hour = Limits(mode: .session, minutes: 60)
+    for (from, to, text) in [
+      (Limits.strictest, session, "change app/key from ask to session, 15 minutes"),
+      (session, hour, "change app/key from session, 15 minutes to session, 60 minutes"),
+      (hour, open, "change app/key from session, 60 minutes to open, without any approval"),
+    ] {
+      try set("app/key", from)
+      XCTAssertEqual(try isAsked(.limit(name: "app/key", to: to)), text)
+      XCTAssertEqual(try listed("app/key").mode, from.mode)
+      try set("app/key", to)
+      let saved = try Data(disk: entryFile("app/key"))
+      XCTAssertEqual(try send(.request(.limit(name: "app/key", to: from))), .done)
+      XCTAssertEqual(try listed("app/key").mode, from.mode)
+      XCTAssertEqual(try Data(disk: entryFile("app/key")), saved, "Tightening writes only the note")
+    }
+    for minutes in [4, 481, nil] {
+      assertFailed(
+        try send(.request(.limit(name: "app/key", to: Limits(mode: .session, minutes: minutes)))))
+    }
+  }
+
+  func testTighteningWhileThePromptIsOpenWins() throws {
+    try add("app/key")
+    try set("app/key", open)
+    let other = Peer(uid: alice.uid, connection: UUID())
+    let reply = try use(read("app/key")) {
+      XCTAssertEqual(
+        try send(.request(.limit(name: "app/key", to: .strictest)), from: other), .done)
+    }
+    assertDenied(reply)
+    // The same for an approval that named the earlier mode.
+    try set("app/key", session)
+    let request = ServiceRequest.limit(name: "app/key", to: open)
+    let challenge = try challenge(request)
+    XCTAssertEqual(try send(.request(.limit(name: "app/key", to: .strictest)), from: other), .done)
+    assertDenied(try send(.proof(proof(challenge, request))))
+    XCTAssertEqual(try listed("app/key").mode, .ask)
+  }
+
+  func testAnOpenAnswerWorksOnlyForAnOpenRequest() throws {
+    try add("app/key")
+    let challenge = try challenge(read("app/key"))
+    assertDenied(try send(.unlocked(id: challenge.id, keys: challenge.locks.map { try keys.open($0) })))
+  }
+
+  func testNewCredentialsGetTheDefault() throws {
+    XCTAssertEqual(try send(.request(.defaultLimits)), .limits(.strictest))
+    XCTAssertEqual(
+      try isAsked(.setDefault(session)),
+      "change the default for new credentials from ask to session, 15 minutes")
+    try add("before")
+    XCTAssertEqual(try approve(.setDefault(session)), .done)
+    XCTAssertEqual(try send(.request(.defaultLimits)), .limits(session))
+    try add("after")
+    try add("app/production/key")
+    XCTAssertEqual(try listed("before").mode, .ask)
+    XCTAssertEqual(try listed("after").mode, .session)
+    XCTAssertEqual(try listed("app/production/key").mode, .ask)
+    XCTAssertEqual(try send(.request(.setDefault(.strictest))), .done)
+    XCTAssertEqual(try listed("after").mode, .session)
+    // Bob has their own.
+    XCTAssertEqual(try send(.request(.defaultLimits), from: bob), .limits(.strictest))
+  }
+
+  func testLeavingAProductionNameNeverLoosens() throws {
+    XCTAssertEqual(try approve(.setDefault(open)), .done)
+    try add("app/prod/key")
+    try approve(.rename(name: "app/prod/key", to: "app/dev/key"))
+    XCTAssertEqual(try listed("app/dev/key").mode, .ask)
+    try set("app/dev/key", open)
+    try approve(.rename(name: "app/dev/key", to: "app/prod/key"))
+    try approve(.rename(name: "app/prod/key", to: "app/dev/key"))
+    XCTAssertEqual(try listed("app/dev/key").mode, .ask)
+  }
+
+  func testChangesKeepTheMode() throws {
+    try add("app/key")
+    try set("app/key", open)
+    try approve(.rotate(name: "app/key", value: "two"))
+    try approve(.describe(name: "app/key", text: "other"))
+    try approve(.rename(name: "app/key", to: "app/new"))
+    XCTAssertEqual(try listed("app/new").mode, .open)
+    XCTAssertEqual(try use(read("app/new")), .values(["two"]))
+  }
+
+  func testWithoutItsNoteACredentialAsksAndSaysWhy() throws {
+    try add("app/key")
+    try set("app/key", open)
+    try Data("{".utf8).save(to: note("app/key"))
+    vault = try openVault()
+    service = Service(vault: vault, uptime: { self.now })
+    XCTAssertEqual(
+      try isAsked(read("app/key")), "SETTINGS DAMAGED: show app/key in the terminal")
+    XCTAssertNil(try listed("app/key").since)
+    // Nothing that needs no approval may write a new one.
+    assertFailed(try send(.request(.expire(name: "app/key", date: "2027-03-01"))), "--mode")
+    XCTAssertTrue(try isAsked(.limit(name: "app/key", to: .strictest)).hasPrefix("SETTINGS DAMAGED"))
+    XCTAssertEqual(try approve(.limit(name: "app/key", to: .strictest)), .done)
+    XCTAssertEqual(try listed("app/key").mode, .ask)
+    XCTAssertNotNil(try listed("app/key").since)
+  }
+
+  func testAgentsAreAskedForAnOpenCredential() throws {
+    try add("app/key", rule: "https://a.example/me")
+    try set("app/key", open)
+    let rule = try Samples().grant(name: "app/key")
+    try vault.save(rule, uid: alice.uid)
+    let use = GrantUse(grant: rule.id, agent: rule.agent, workspace: rule.workspace, how: .check)
+    let reply = try send(.request(.use(use)))
+    if case .unlock = reply { XCTFail("An agent was not asked") }
+  }
+
+  func testRefusalsDoNotStopOpenCredentials() throws {
+    try add("app/key")
+    try add("app/open")
+    try set("app/open", open)
+    for _ in 0..<5 {
+      _ = try? challenge(read("app/key"))
+      _ = try send(.cancel)
+    }
+    assertDenied(try send(.request(read("app/key"))), "Too many")
+    XCTAssertEqual(try use(read("app/open")), .values(["value-one"]))
+  }
+
+  // MARK: Expiry and last use
+
+  func testExpiryDatesNeedNoApprovalAndBlockNothing() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(.expire(name: "app/key", date: "2020-02-29"))), .done)
+    XCTAssertEqual(try listed("app/key").expires, "2020-02-29")
+    XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+    for date in ["2021-02-29", "2027-3-1", "2027-13-01", "tomorrow", "2027-03-01\n", "２０２７-03-01"] {
+      assertFailed(try send(.request(.expire(name: "app/key", date: date))), "date")
+    }
+    try approve(.rotate(name: "app/key", value: "two"))
+    XCTAssertEqual(try listed("app/key").expires, "2020-02-29")
+    XCTAssertEqual(try send(.request(.expire(name: "app/key", date: ""))), .done)
+    XCTAssertNil(try listed("app/key").expires)
+  }
+
+  func testLastUse() throws {
+    try add("app/key")
+    XCTAssertNil(try listed("app/key").used)
+    XCTAssertNotNil(try listed("app/key").since)
+    for (purpose, use) in zip(purposes, ["show", "copy", "output", "run"]) {
+      _ = try isAsked(.read(names: ["app/key"], purpose: purpose))
+      XCTAssertNotEqual(try listed("app/key").use, use, "An approval that was refused is no use")
+      try approve(.read(names: ["app/key"], purpose: purpose))
+      XCTAssertEqual(try listed("app/key").use, use)
+    }
+    let used = try XCTUnwrap(listed("app/key").used)
+    XCTAssertLessThan(abs(used - StoredEntry.Details.now()), 60_000)
+    try approve(.rename(name: "app/key", to: "app/new"))
+    try approve(.rotate(name: "app/new", value: "two"))
+    XCTAssertEqual(try listed("app/new").used, used)
+    try approve(.delete(name: "app/new"))
+    try add("app/new")
+    XCTAssertNil(try listed("app/new").used)
+  }
+
+  func testAUseCountsEvenIfItCannotBeNoted() throws {
+    try add("app/key")
+    let request = read("app/key")
+    let challenge = try challenge(request)
+    let folder = try note("app/key").deletingLastPathComponent()
+    Disk.setMode(folder, 0o500)
+    defer { Disk.setMode(folder, 0o700) }
+    guard case .warning(let text, .values(["value-one"])) = try send(.proof(proof(challenge, request)))
+    else { return XCTFail("No warning") }
+    XCTAssertTrue(text.contains("app/key"), text)
+  }
+
+  // MARK: Notices
+
+  func testOnlyUsesWithoutApprovalAreNoticed() throws {
+    try add("app/key")
+    try add("app/open")
+    try set("app/open", open)
+    try approve(read("app/key"))
+    XCTAssertEqual(try notices(), [])
+    _ = try use(read("app/open"))
+    _ = try use(.read(names: ["app/open"], purpose: .run(program: "make")))
+    let notice = try XCTUnwrap(notices().first)
+    XCTAssertEqual(notice.name, "app/open")
+    XCTAssertEqual(notice.count, 2)
+    XCTAssertEqual(notice.use, "run")
+    XCTAssertEqual(notice.program, "make")
+    // Showing them clears nothing.
+    XCTAssertEqual(try notices().first?.count, 2)
+    XCTAssertEqual(try send(.request(.notices), from: bob), .notices([]))
+  }
+
+  func testClearingNeedsAnApprovalAndKeepsWhatCameLater() throws {
+    for name in ["a", "b"] {
+      try add(name)
+      try set(name, open)
+      _ = try use(read(name))
+    }
+    let challenge = try challenge(.clearNotices)
+    XCTAssertEqual(challenge.text, "clear the notices about 2 uses of open credentials")
+    let other = Peer(uid: alice.uid, connection: UUID())
+    guard case .unlock(let id, let locks, _) = try send(.request(read("b")), from: other) else {
+      return XCTFail("Not open")
+    }
+    _ = try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }), from: other)
+    XCTAssertEqual(try send(.proof(proof(challenge, .clearNotices))), .done)
+    XCTAssertEqual(try notices().map(\.name), ["b"])
+    XCTAssertEqual(try notices().first?.count, 2)
+    try approve(.clearNotices)
+    XCTAssertEqual(try notices(), [])
+    assertFailed(try send(.request(.clearNotices)), "No notices")
+  }
+}
+
+/// The files of v0.7.0 have no place for any of this.
+final class NoModesTests: ServiceTestCase {
+  func testOlderFilesRefuseThem() throws {
+    try add("app/key")
+    for request: ServiceRequest in [
+      .limit(name: "app/key", to: Limits(mode: .open)), .setDefault(Limits(mode: .open)),
+      .expire(name: "app/key", date: "2027-03-01"), .clearNotices,
+    ] { assertFailed(try send(.request(request)), "encrypted vault") }
+    XCTAssertEqual(try send(.request(.notices)), .notices([]))
+    XCTAssertEqual(try send(.request(.defaultLimits)), .limits(.strictest))
+    guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))) else { return XCTFail() }
+    XCTAssertNil(entries[0].mode)
+  }
+}
