@@ -502,9 +502,11 @@ final class SealedVaultTests: XCTestCase {
     note.use = "run"
     try vault.save(note, id: id)
     try vault.save(Samples().grant(), credential: id)
+    // Limits come only from an approval that names them. The entry's own may be older and looser.
     try vault.replace(id, value: "x", details: details("a", limits: session), for: recipient)
+    XCTAssertEqual(try vault.note(id).limits, .strictest)
     XCTAssertEqual(try vault.grants().grants.count, 1)
-    try vault.replace(id, value: "two", details: details("b", limits: session), for: recipient)
+    try vault.replace(id, value: "two", details: details("b"), for: recipient, limits: session)
     let found = try vault.credential("b")
     XCTAssertEqual(try value(found), "two")
     XCTAssertEqual(found.limits, session)
@@ -545,7 +547,7 @@ final class SealedVaultTests: XCTestCase {
         let id = try create().add("old", details: details("a", limits: before), for: recipient)
         let vault = try reopen(FailingFiles(Disk.system, left: left))
         let done =
-          (try? vault.replace(id, value: "new", details: details("b", limits: after), for: recipient)) != nil
+          (try? vault.replace(id, value: "new", details: details("b"), for: recipient, limits: after)) != nil
         let again = try reopen()
         let found = try again.credential(id: id)
         XCTAssertEqual(found.details.name, try value(found) == "new" ? "b" : "a")

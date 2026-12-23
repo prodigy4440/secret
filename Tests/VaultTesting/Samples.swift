@@ -16,10 +16,11 @@ package struct Samples {
 
   package func grant(
     kind: AccessRule.Kind = .fetch, url: String? = "https://example.invalid",
-    fields: String? = "status", minutes: Int = 0, seconds: TimeInterval = 3600
+    fields: String? = "status", minutes: Int = 0, seconds: TimeInterval = 3600,
+    name: String = "app/dev/key"
   ) throws -> AccessRule {
     AccessRule(
-      id: UUID(), agent: .codex, workspace: project, name: "app/dev/key", url: url,
+      id: UUID(), agent: .codex, workspace: project, name: name, url: url,
       minutes: minutes, kind: kind, fields: try fields.map { try FieldList($0) },
       created: start, expires: start.addingTimeInterval(seconds))
   }

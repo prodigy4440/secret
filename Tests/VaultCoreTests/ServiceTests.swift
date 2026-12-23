@@ -25,17 +25,34 @@ class ServiceTestCase: XCTestCase {
   var vault: Vault!
   var service: Service!
   var now: TimeInterval = 1000
+  /// Every test also runs with the encrypted vault, in a class that changes only this.
+  var sealing: Bool { false }
 
   override func setUpWithError() throws {
     root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    vault = try Vault(root: root)
-    try vault.enroll(keys.record, uid: alice.uid)
-    try vault.enroll(bobKeys.record, uid: bob.uid)
+    let old = try Vault(root: root)
+    try old.enroll(keys.record, uid: alice.uid)
+    try old.enroll(bobKeys.record, uid: bob.uid)
+    vault = try openVault()
     service = Service(vault: vault, uptime: { self.now })
   }
   override func tearDown() { try? Disk.remove(root) }
 
   // MARK: Helpers
+
+  /// Like a new start of the service, after each user has connected once.
+  func openVault() throws -> Vault {
+    let vault = try Vault(root: root, sealing: sealing)
+    for (keys, peer) in [(keys, alice), (bobKeys, bob)] {
+      let locks = try vault.locks(uid: peer.uid)
+      if !locks.isEmpty {
+        try vault.unlock(with: locks.map { try keys.open($0.lock, for: .index) }, uid: peer.uid)
+      }
+    }
+    return vault
+  }
+  /// For tests of the older files. The encrypted ones have their own.
+  func plainOnly() throws { try XCTSkipIf(sealing, "Only for the files of v0.7.0") }
 
   func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
     try Wire.decode(
@@ -84,11 +101,21 @@ class ServiceTestCase: XCTestCase {
     XCTAssertFalse(all.isEmpty)
     return all
   }
-  func entryFile(_ name: String) -> URL { vault.file(name, uid: alice.uid) }
-
+  func entryFile(_ name: String) -> URL {
+    if let sealed = try? vault.sealed(alice.uid), let place = try? sealed.resolve(Vault.id(name)),
+      case .record(let id) = place
+    {
+      return sealed.folder.appendingPathComponent("records/" + id)
+    }
+    return vault.file(name, uid: alice.uid)
+  }
 }
 
-final class ServiceTests: ServiceTestCase {
+final class SealedServiceTests: ServiceTests {
+  override var sealing: Bool { true }
+}
+
+class ServiceTests: ServiceTestCase {
   // MARK: Messages
 
   func testOnlyExactMessagesAreAccepted() throws {
@@ -161,6 +188,7 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testTamperedFilesAreRefusedAndOthersStillWork() throws {
+    try plainOnly()
     try add("a", "value-a")
     try add("b", "value-b")
     let original = try Data(disk: entryFile("a"))
@@ -215,6 +243,7 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testDamagedEntriesAreNamedAndCanBeDeleted() throws {
+    try plainOnly()
     try add("a")
     try add("b")
     try add("c")
@@ -248,6 +277,7 @@ final class ServiceTests: ServiceTestCase {
 
   /// The padded file would still be a correct entry, so only its size can be the reason.
   func testOversizedEntryIsDamaged() throws {
+    try plainOnly()
     try add("a", "value-a")
     let file = try Data(disk: entryFile("a"))
     func pad(to size: Int) throws {
@@ -260,6 +290,7 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testHistoryThatOthersCanReadIsRefused() throws {
+    try plainOnly()
     try add("a", "value-a")
     let log = root.appendingPathComponent("users/501/history.log")
     let before = try Data(disk: log)
@@ -271,12 +302,14 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testRotateNoticesAChangedRule() throws {
+    try plainOnly()
     try add("github/token", "tok_1", rule: "https://a.example/me")
     try changeDetails("github/token", #"https:\/\/a.example\/me"#, "touch")
     assertFailed(try approve(.rotate(name: "github/token", value: "tok_2")), "damaged")
   }
 
   func testStoredFormatStaysReadable() throws {
+    try plainOnly()
     let mine = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))
     let once = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 2, count: 32))
     let key = try Lock.key(mine.publicKey, lock: once.publicKey.x963Representation) {
@@ -324,6 +357,7 @@ final class ServiceTests: ServiceTestCase {
     Disk.setMode(root, 0o755)
     XCTAssertThrowsError(try Vault(root: root))
     Disk.setMode(root, 0o700)
+    if sealing { return }
     let log = user.appendingPathComponent("history.log")
     #if canImport(VaultMac)
       let other = root.appendingPathComponent("other")
@@ -348,7 +382,7 @@ final class ServiceTests: ServiceTestCase {
       let folder = entryFile("old").deletingLastPathComponent()
       try Data("half".utf8).save(to: folder.appendingPathComponent(".tmp-left"))
       // A fresh service, as after a restart.
-      vault = try Vault(root: root)
+      vault = try openVault()
       service = Service(vault: vault, uptime: { self.now })
       guard case .values(let values) = try approve(read("old")) else {
         return XCTFail("Entry lost after \(step)")
@@ -357,7 +391,7 @@ final class ServiceTests: ServiceTestCase {
       vault.reached = { if $0 == step { throw Crash() } }
       service = Service(vault: vault, uptime: { self.now })
       _ = try approve(.rename(name: "old", to: "moved"))
-      vault = try Vault(root: root)
+      vault = try openVault()
       service = Service(vault: vault, uptime: { self.now })
       let left = try names()
       XCTAssertTrue(left.contains("old") || left.contains("moved"), "\(step): \(left)")
@@ -655,6 +689,7 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testRootSeesHowMuchIsReadable() throws {
+    try plainOnly()
     try add("a")
     try add("b")
     try add("c", from: bob)
@@ -675,6 +710,7 @@ final class ServiceTests: ServiceTestCase {
 
   /// After a restart, nobody has opened the vault yet. An update must still see that all is there.
   func testRootCountsALockedVault() throws {
+    try plainOnly()
     try add("a")
     try add("c", from: bob)
     let folder = entryFile("a").deletingLastPathComponent().deletingLastPathComponent()
@@ -696,21 +732,21 @@ final class ServiceTests: ServiceTestCase {
         try send(.status, from: Peer(uid: 0, connection: UUID())),
         .status(version: VaultCore.version, enrolled: false, entries: number), line: line)
     }
-    // Bob's two, a key and two credentials. Alice's older folder no longer counts.
-    try check(5)
+    // Bob's two, a key, two credentials and one for the vault. Alice's older folder no longer counts.
+    try check(6)
     let file = folder.appendingPathComponent("records/\(first)")
     let good = try Disk.read(file)
     try Disk.write(Data("junk".utf8), to: file)
-    try check(4)
+    try check(5)
     // A copy of another credential is not a second one.
     try Disk.write(Disk.read(folder.appendingPathComponent("records/\(second)")), to: file)
-    try check(4)
+    try check(5)
     let newer = #"{"format":"secret-vault","id":"\#(first)","minimum":2,"type":"credential","version":2}"#
     try Disk.write(Data(newer.utf8) + [10], to: file)
-    try check(4)
+    try check(5)
     try Disk.write(good, to: file)
     try Disk.write(Data(), to: folder.appendingPathComponent("key"))
-    try check(5)
+    try check(6)
     try Disk.write(Data(), to: folder.appendingPathComponent("key.copy"))
     try check(2)
   }
@@ -721,7 +757,7 @@ final class ServiceTests: ServiceTestCase {
     try Data().save(to: file)
     _ = try Vault(root: root, cleaning: false)
     XCTAssertTrue(Disk.exists(file))
-    _ = try Vault(root: root)
+    _ = try openVault()
     XCTAssertFalse(Disk.exists(file))
   }
 
@@ -828,6 +864,7 @@ final class ServiceTests: ServiceTestCase {
       guard SecureEnclave.isAvailable, let record = try? EnclaveKeys.create() else {
         throw XCTSkip("No Secure Enclave or Touch ID")
       }
+      try plainOnly()
       try vault.enroll(record, uid: alice.uid)
       try add("a", "value-one")
       let request = read("a")
@@ -921,8 +958,12 @@ final class ServiceTests: ServiceTestCase {
       let details = StoredEntry.Details(
         uid: alice.uid, name: "app/\(index)", description: description, rule: "touch", created: 0,
         modified: 0, revision: UUID())
-      let data = try JSONEncoder().encode(
-        StoredEntry("v", details: details, for: keys.record.unlocking))
+      let entry = try StoredEntry("v", details: details, for: keys.record.unlocking)
+      if sealing {
+        try vault.write(entry, name: details.name, uid: alice.uid, replacing: false)
+        continue
+      }
+      let data = try JSONEncoder().encode(entry)
       try data.save(to: entryFile(details.name))
       Disk.setMode(entryFile(details.name), 0o600)
     }
@@ -1016,6 +1057,7 @@ final class ServiceTests: ServiceTestCase {
   }
 
   func testHistoryStaysSmall() throws {
+    try plainOnly()
     for index in 0..<200 { _ = try send(.request(read("missing/\(index)"))) }
     var lines = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self).split(separator: "\n")
     XCTAssertEqual(lines.count, 60)

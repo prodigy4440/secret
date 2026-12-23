@@ -203,8 +203,8 @@ package struct Vault: Sendable {
     return try vault.contains(name)
   }
 
-  /// Without `replacing`, an existing entry is never touched. With `old`, the entry of that name gets
-  /// this one's name.
+  /// Without `replacing`, an existing entry is never touched. `old` is the name of the entry that this
+  /// one renames, or without `replacing` copies.
   package func write(
     _ entry: StoredEntry, name: String, uid: UserID, replacing: Bool, old: String? = nil
   ) throws {
@@ -213,17 +213,14 @@ package struct Vault: Sendable {
     }
     let details = try JSONDecoder().decode(StoredEntry.Details.self, from: entry.details)
     guard details.name == name else { throw Failure("Unexpected name") }
-    if replacing || old != nil {
+    if replacing {
       let id = try vault.credential(old ?? name).id
       try dropOld(old ?? name, uid)
       try vault.replace(id, with: entry)
     } else {
-      try vault.add(entry)
+      try vault.add(entry, like: old.map { try vault.credential($0).note } ?? nil)
     }
   }
-
-  /// Whether an entry can get another name without a copy, which would be a new credential.
-  func renamesInPlace(uid: UserID) throws -> Bool { try open(uid) != nil }
 
   func delete(id: String, uid: UserID) throws {
     guard let vault = try open(uid) else { return try plain.delete(id: id, uid: uid) }
@@ -242,7 +239,13 @@ package struct Vault: Sendable {
 
   // MARK: Keys and history
 
-  package func enroll(_ keys: UserKeys, uid: UserID) throws { try plain.enroll(keys, uid: uid) }
+  package func enroll(_ keys: UserKeys, uid: UserID) throws {
+    guard !plain.files.exists(folder(Self.sealedName, uid)) else {
+      throw Failure("Entries exist. Replace only the Touch ID key")
+    }
+    try plain.enroll(keys, uid: uid)
+    known.lock.withLock { known.users[uid] = nil }
+  }
 
   /// After fingerprints change. Every entry stays readable.
   package func replaceSigning(_ key: Data, handle: Data, uid: UserID) throws {
@@ -266,7 +269,8 @@ package struct Vault: Sendable {
       }
       // One more for a vault that has replaced the files of v0.7.0. That version would only find the
       // files that are left, and its update must not accept those.
-      return count + (try vault.readable()) + (isArriving(vault) ? 0 : 1)
+      let own = try vault.readable()
+      return count + own + (isArriving(vault) || own == 0 ? 0 : 1)
     }
   }
 
@@ -306,7 +310,7 @@ package struct Vault: Sendable {
   /// a grant may only be unreadable for now.
   func grants(uid: UserID, complete: Bool = false) throws -> (rules: [AccessRule], damaged: [String]) {
     guard let vault = try open(uid) else { return try plain.grants(uid: uid, complete: complete) }
-    let all = try vault.grants()
+    let all = try vault.grants(complete: complete)
     let names = Dictionary(uniqueKeysWithValues: try vault.all().items.map { ($0.id, $0.details.name) })
     // One that a crash left behind after its credential was renamed or deleted allows nothing.
     let rules = all.grants.filter { names[$0.credential] == $0.rule.name }.map(\.rule)

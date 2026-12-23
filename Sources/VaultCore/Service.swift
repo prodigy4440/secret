@@ -663,7 +663,6 @@ package final class Service: @unchecked Sendable {
         StoredEntry(value, details: details, for: waiting.keys.unlocking), name: details.name,
         uid: uid, replacing: replacing, old: renaming ? waiting.entries[index].details.name : nil)
     }
-    let inPlace = try vault.renamesInPlace(uid: uid)
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
       .exportValue, .propose, .forgetOld:
@@ -698,29 +697,10 @@ package final class Service: @unchecked Sendable {
       let old = waiting.entries.map(\.details.name)
       let new = [Login(name: to).password, Login(name: to).code]
       let warnings = try zip(old, new).map { try vault.carryUnresolved(from: $0, to: $1, uid: uid) }
-      if inPlace {
-        for name in old { try endGrants(id: Vault.id(name), uid: uid) }
-        do {
-          for index in values.indices.reversed() {
-            try save(values[index], of: index, renaming: true) { $0.name = new[index] }
-          }
-        } catch {
-          // Only the code can have its new name already.
-          if values.count > 1, (try? vault.contains(new[1], uid: uid)) == true {
-            let code = waiting.entries[1].stored
-            do { try vault.write(code, name: old[1], uid: uid, replacing: true, old: new[1]) } catch {
-              throw Failure("Only the code was renamed. Run secret rename \(new[1]) \(old[1])")
-            }
-          }
-          throw error
-        }
-        for warning in warnings { try? vault.forget(warning, uid: uid) }
-        return .done
-      }
       // Everything is saved under the new name before anything is removed.
       do {
         for (index, value) in values.enumerated() {
-          try save(value, of: index, replacing: false) { $0.name = new[index] }
+          try save(value, of: index, replacing: false, renaming: true) { $0.name = new[index] }
         }
       } catch {
         // `checkLogin` found neither name, so whatever is there now was saved a moment ago.
@@ -742,7 +722,7 @@ package final class Service: @unchecked Sendable {
     case .rename(let name, let to):
       // Save the new name before removing the old one. A crash can leave both, never neither.
       let warnings = try vault.carryUnresolved(from: name, to: to, uid: uid)
-      if inPlace {
+      if try vault.isSealed(uid: uid) {
         try endGrants(id: Vault.id(name), uid: uid)
         try save(values[0], renaming: true) { $0.name = to }
       } else {

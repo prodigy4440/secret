@@ -154,7 +154,7 @@ package final class SealedVault {
   }
 
   /// How many credentials there are, including damaged ones. Needs no key.
-  func count() throws -> Int {
+  package func count() throws -> Int {
     let records = try ids(in: records).filter { id in
       if files.exists(notes.appendingPathComponent(id)) { return true }
       let kind = try? Record.split(read(records.appendingPathComponent(id))).line.kind
@@ -338,14 +338,17 @@ package final class SealedVault {
     try add(entry(value, details: details, for: recipient))
   }
 
+  /// `like` is the note of the credential that this one copies under another name.
   @discardableResult
-  func add(_ entry: StoredEntry) throws -> String {
+  func add(_ entry: StoredEntry, like old: Note? = nil) throws -> String {
     let details = try decode(entry)
     // While a vault is being made, two entries cannot have one name, because their files had it.
     if !isPreparing { try checkFree(details.name) }
     let id = Record.newID()
     try write(entry, id: id, replacing: false)
-    try save(Note(name: details.name, limits: details.limits), id: id)
+    var note = old ?? Note(name: details.name, limits: details.limits)
+    note.name = details.name
+    try save(note, id: id)
     return id
   }
 
@@ -433,7 +436,7 @@ package final class SealedVault {
   }
 
   private func deleteGrants(of id: String) throws {
-    for grant in try grants().grants where grant.credential == id { try deleteRecord(grant.id) }
+    for grant in try grants(complete: true).grants where grant.credential == id { try deleteRecord(grant.id) }
   }
 
   private func deleteRecord(_ id: String) throws {
@@ -542,13 +545,15 @@ package final class SealedVault {
 
   // MARK: Grants and changes with an unknown result
 
-  package func grants() throws -> (
+  /// `complete` fails instead if a grant may only be unreadable for now.
+  package func grants(complete: Bool = false) throws -> (
     grants: [(id: String, credential: String, rule: AccessRule)], damaged: [String]
   ) {
     var grants: [(id: String, credential: String, rule: AccessRule)] = []
     var damaged: [String] = []
     let key = try opened()
-    for id in try ids(of: .grant) {
+    // What has a note is a credential, whatever is left of it.
+    for id in try ids(of: .grant) where !files.exists(notes.appendingPathComponent(id)) {
       do {
         let data = try read(records.appendingPathComponent(id))
         guard try Record.split(data).line.kind == .grant else { continue }
@@ -558,7 +563,10 @@ package final class SealedVault {
           throw Damaged()
         }
         grants.append((id, saved.credential, rule))
-      } catch is Damaged { damaged.append(id) } catch is NeedsNewerVersion { damaged.append(id) }
+      } catch {
+        guard error is Damaged || error is NeedsNewerVersion || !complete else { throw error }
+        damaged.append(id)
+      }
     }
     return (grants, damaged)
   }
@@ -574,7 +582,18 @@ package final class SealedVault {
     return id
   }
 
-  package func deleteGrant(_ id: String) throws { try deleteRecord(id) }
+  /// Also ends one that cannot be read. If nothing shows that it was a grant, it could be a credential,
+  /// so it is set aside, where it allows nothing and can still be deleted by name.
+  package func deleteGrant(_ id: String) throws {
+    let file = try file(id, in: records)
+    guard files.exists(file) else { return }
+    if (try? Record.split(read(file)).line.kind) == .grant { return try deleteRecord(id) }
+    guard !files.exists(notes.appendingPathComponent(id)) else { throw Failure("Not a grant") }
+    try files.makeFolder(damagedFolder)
+    try files.rename(file, to: damagedFolder.appendingPathComponent("entry-" + id))
+    try files.flush(damagedFolder)
+    try files.flush(records)
+  }
 
   /// The oldest first. `damaged` are warnings that cannot be read, so their credential is not known.
   package func unresolved() throws -> (attempts: [String], damaged: [String]) {

@@ -5,7 +5,11 @@ import XCTest
   @testable import VaultMac
 #endif
 
-final class ServiceOTPTests: ServiceTestCase {
+final class SealedServiceOTPTests: ServiceOTPTests {
+  override var sealing: Bool { true }
+}
+
+class ServiceOTPTests: ServiceTestCase {
   private let stored =
     "otpauth://totp/secret?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30"
   private var date = Date(timeIntervalSince1970: 1_111_111_109)
