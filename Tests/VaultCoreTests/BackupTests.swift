@@ -490,5 +490,16 @@ final class BackupTests: XCTestCase {
       isolated("a", Limits(mode: .ask, programs: [Self.identity, Self.odd]), expires: "2027-03-01")
         .protection(),
       #" (isolated, ask, only with "/bin/made-up", "/opt/a \"b\": \\é", expires 2027-03-01)"#)
+    // The login Keychain has no place for them.
+    let copy = Program(path: "/usr/bin/made-up", identity: "another")
+    let limits = Limits(mode: .ask, programs: [Self.identity, copy, Self.odd])
+    let lost = "without its limit to made-up, a+20+22b+22+3A+20+5C+E9"
+    XCTAssertEqual(isolated("a", limits).protection(toLogin: true), " (Touch ID, \(lost))")
+    XCTAssertEqual(
+      isolated("a", limits, rule: "https://a.example/me").protection(toLogin: true),
+      " (broker only, \(lost))")
+    var login = isolated("a", limits)
+    login.username = "me"
+    XCTAssertEqual(login.protection(toLogin: true), " (Touch ID, without its username, \(lost))")
   }
 }

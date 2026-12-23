@@ -102,9 +102,19 @@ package struct BackupEntry: Equatable {
       if let expires { parts.append("expires \(expires)") }
       return " (\(parts.joined(separator: ", ")))"
     }
-    if EntryKind(rule: rule) != .password { return " (broker only)" }
-    if username != nil { return " (Touch ID, without its username)" }
-    return rule == "touch" || production(name) ? " (Touch ID)" : ""
+    var parts: [String] = []
+    if EntryKind(rule: rule) != .password {
+      parts.append("broker only")
+    } else if rule == "touch" || username != nil || production(name) {
+      parts.append("Touch ID")
+    }
+    if username != nil { parts.append("without its username") }
+    if let programs = limits?.programs {
+      var names: [String] = []
+      for name in programs.map({ programLabel($0.path) }) where !names.contains(name) { names.append(name) }
+      parts.append("without its limit to \(names.joined(separator: ", "))")
+    }
+    return parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
   }
 }
 

@@ -1177,12 +1177,27 @@ def backups_keep_programs():
     assert f"new     a {limited['a']}\n" in out and 'b (isolated, ask, only with "/bin/ls")' in out, out
     assert "Programs /bin/sh, /usr/bin/env\n" in run("info", "a")
 
-    # Every program could ask for it in the login Keychain.
+    # The login Keychain cannot keep the limit, so the user has to accept that.
     reset()
-    out = run(*restore, "--apply", "--keychain", steps=first)
-    for name in ("a", "b"):
-        assert f"skipped {name}. It is limited to certain programs" in out, out
-    assert set(login()) == {"c"} and "2 credentials left out" in out, out
+    keychain = [*restore, "--keychain"]
+    lost = "Every program can then ask for these there: a, b\n"
+    out = run(*keychain, steps=first)
+    assert ("new     a (Touch ID, without its limit to sh, env)\n" in out and "new     c (Touch ID)\n" in out
+            and "new     b (Touch ID, without its limit to ls)\n" in out and lost in out), out
+    assert "Type yes" not in out and login() == {}, out
+    for answer in ("no\n", "\n"):
+        out = run(*keychain, "--apply", steps=first + [("Type yes", answer)], ok=False)
+        assert lost in out and "Cancelled" in out and "rompt: " not in out and login() == {}, out
+    # Without a service that works, this is the only way to get them back.
+    for service in (str(vault), None):
+        put()
+        out = run(*keychain, "--apply", steps=first + YES, service=service)
+        assert "Restored 3 of 3" in out and set(login()) == {"a", "b", "c"} and isolated_names() == [], out
+        assert login()["a"] == ("value-a", "", "touch"), login()
+    # Nobody is asked about what exists, or without a limit.
+    put(a=("mine", "", ""), b=("mine", "", ""))
+    out = run(*keychain, "--apply", steps=first)
+    assert "Restored 1 of 1" in out and "Every program" not in out and login()["a"][0] == "mine", out
     # With only a passphrase.
     reset()
     only = {"FIXTURE_NO_TOUCH": "1", "FIXTURE_PASSPHRASE": "a made-up passphrase"}

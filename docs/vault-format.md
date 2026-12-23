@@ -342,5 +342,6 @@ A program is the same one here if its `identity` or its `path` is the same, beca
 change the identity.
 
 A credential that does not fit in the vault is skipped with the reason. With `--keychain`, modes and expiry
-dates are left out and listed. A credential with `programs` is skipped there, because every program could
-ask for it.
+dates are left out and listed, and codes are skipped. A credential with `programs` loses its limit there, so
+that a Mac that cannot use the service can still get it back. The preview shows which limit is lost. Before
+anything is written, the user must type `yes`, because every program can then ask for these credentials.

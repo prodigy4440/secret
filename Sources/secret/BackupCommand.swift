@@ -172,12 +172,6 @@ extension Places {
       } else if entry.isolated && (toLogin ? entry.isCode : !isInstalled) {
         print("skipped \(entry.name)\(entry.protection())")
         skipped.append(entry)
-      } else if toLogin, entry.limits?.programs != nil {
-        // There, every program could ask for it.
-        print(
-          "skipped \(entry.name). It is limited to certain programs, which the login Keychain cannot do. "
-            + "Restore it without --keychain")
-        unfit += 1
       } else if toVault, let reason = Self.vaultRefuses(entry) {
         print("skipped \(entry.name). \(reason)")
         unfit += 1
@@ -201,6 +195,9 @@ extension Places {
     store.audit.finish("skipped")
     guard !new.isEmpty else { return print("Nothing to restore.") }
     do {
+      if toLogin, new.contains(where: { $0.limits?.programs != nil }) {
+        try Self.accept("Type yes to restore them without their limits: ")
+      }
       let open = toVault ? new.filter { $0.limits?.mode == .open }.map(\.name) : []
       if !open.isEmpty { try confirmOpen("get \(open.joined(separator: ", "))") }
       if store.biometrics {
@@ -384,17 +381,27 @@ extension Places {
       let parts = [mode, entry.expires.map { "expires \($0)" }].compactMap { $0 }
       return parts.isEmpty ? nil : "\(entry.name) (\(parts.joined(separator: ", ")))"
     }
-    guard !lost.isEmpty else { return }
-    print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
+    if !lost.isEmpty {
+      print("The login Keychain has no modes or expiry dates. Left out: \(lost.joined(separator: ", "))")
+    }
+    let limited = entries.filter { $0.limits?.programs != nil }.map(\.name)
+    guard !limited.isEmpty else { return }
+    print(
+      "The login Keychain cannot limit credentials to certain programs. "
+        + "Every program can then ask for these there: \(limited.joined(separator: ", "))")
+  }
+
+  private static func accept(_ question: String) throws {
+    print(question, terminator: "")
+    fflush(stdout)
+    guard readLine() == "yes" else { throw Denied("Cancelled") }
   }
 
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
     guard !entries.isEmpty else { return }
     print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
     for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
-    print("Type yes to restore anyway: ", terminator: "")
-    fflush(stdout)
-    guard readLine() == "yes" else { throw Denied("Cancelled") }
+    try Self.accept("Type yes to restore anyway: ")
   }
 }
 
