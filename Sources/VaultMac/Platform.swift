@@ -20,6 +20,7 @@ package enum Platform {
   }
 
   static let web = Web()
+  package static let computer: any Computer = MacComputer()
 
   /// Nil if there is no service on this Mac.
   package static func connect(seconds: TimeInterval) throws -> ServiceClient? {

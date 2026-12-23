@@ -60,7 +60,9 @@ class ServiceAgentTests: ServiceTestCase {
     return sealed.folder.appendingPathComponent("records/" + id)
   }
   func restart() {
-    service = Service(vault: vault, web: site.web, uptime: { self.now }, date: { self.date })
+    service = Service(
+      vault: vault, web: site.web, uptime: { self.now }, date: { self.date },
+      computer: PretendComputer())
   }
 
   func rule(

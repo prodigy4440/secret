@@ -184,6 +184,7 @@ extension Service {
             name: grant.name, grant: grant.id, limits: try limits(grant, uid: uid),
             revision: entry.details.revision, connection: peer.connection, uid: uid,
             minutes: grant.minutes, changes: false, now: uptime())
+          startWatching()
         }
         work = try read(
           grant.url ?? "", token: token, fields: use.how == .fetch ? grant.fields : nil,

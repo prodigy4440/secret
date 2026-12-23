@@ -44,7 +44,7 @@ final class ConvertTests: XCTestCase {
       root: root, files: files ?? Disk.system, cleaning: true, sealing: sealing,
       isUpdating: { update.isOpen })
     vault.prepare()
-    service = Service(vault: vault, uptime: { 1000 })
+    service = Service(vault: vault, uptime: { 1000 }, computer: PretendComputer())
     return vault
   }
   private func exchange(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {

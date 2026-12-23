@@ -211,7 +211,7 @@ final class ModesTests: ServiceTestCase {
     try set("app/key", open)
     try Data("{".utf8).save(to: note("app/key"))
     vault = try openVault()
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     XCTAssertEqual(
       try isAsked(read("app/key")), "SETTINGS DAMAGED: show app/key in the terminal")
     XCTAssertNil(try listed("app/key").since)
@@ -287,7 +287,7 @@ final class ModesTests: ServiceTestCase {
     vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
     try vault.unlock(
       with: vault.locks(uid: alice.uid).map { try keys.open($0.lock, for: .index) }, uid: alice.uid)
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     let request = read("app/key")
     let challenge = try challenge(request)
     files.closed = "notes"

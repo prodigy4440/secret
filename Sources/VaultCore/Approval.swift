@@ -89,6 +89,8 @@ package struct Leases {
     return lease.limits == limits && lease.revision == revision && now < lease.deadline
   }
 
+  var users: Set<UserID> { Set(leases.values.map(\.uid)) }
+  mutating func clean(now: TimeInterval) { leases = leases.filter { now < $0.value.deadline } }
   package mutating func end(connection: UUID) { leases = leases.filter { $0.key.connection != connection } }
   package mutating func end(grant: UUID) { leases = leases.filter { $0.key.grant != grant } }
   package mutating func end(uid: UserID) { leases = leases.filter { $0.value.uid != uid } }

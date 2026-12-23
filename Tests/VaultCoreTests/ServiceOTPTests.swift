@@ -1,6 +1,7 @@
 import XCTest
 
 @testable import VaultCore
+import VaultTesting
 #if canImport(VaultMac)
   @testable import VaultMac
 #endif
@@ -16,7 +17,7 @@ class ServiceOTPTests: ServiceTestCase {
 
   override func setUpWithError() throws {
     try super.setUpWithError()
-    service = Service(vault: vault, uptime: { self.now }, date: { self.date })
+    service = Service(vault: vault, uptime: { self.now }, date: { self.date }, computer: PretendComputer())
     try add("site/otp", stored, rule: "otp")
     try add("site/password")
   }

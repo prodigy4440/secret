@@ -34,7 +34,7 @@ class ServiceTestCase: XCTestCase {
     try old.enroll(keys.record, uid: alice.uid)
     try old.enroll(bobKeys.record, uid: bob.uid)
     vault = try openVault()
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
   }
   override func tearDown() { try? Disk.remove(root) }
 
@@ -375,7 +375,7 @@ class ServiceTests: ServiceTestCase {
     for step in Vault.Step.allCases {
       try add("old", "value-old")
       vault.reached = { if $0 == step { throw Crash() } }
-      service = Service(vault: vault, uptime: { self.now })
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
       _ = try send(.request(.add(name: "new", value: "value-new", description: "", rule: "touch")))
       _ = try approve(.rotate(name: "old", value: "value-two"))
       now += 100
@@ -383,16 +383,16 @@ class ServiceTests: ServiceTestCase {
       try Data("half".utf8).save(to: folder.appendingPathComponent(".tmp-left"))
       // A fresh service, as after a restart.
       vault = try openVault()
-      service = Service(vault: vault, uptime: { self.now })
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
       guard case .values(let values) = try approve(read("old")) else {
         return XCTFail("Entry lost after \(step)")
       }
       XCTAssertTrue([["value-old"], ["value-two"]].contains(values), "\(step)")
       vault.reached = { if $0 == step { throw Crash() } }
-      service = Service(vault: vault, uptime: { self.now })
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
       _ = try approve(.rename(name: "old", to: "moved"))
       vault = try openVault()
-      service = Service(vault: vault, uptime: { self.now })
+      service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
       let left = try names()
       XCTAssertTrue(left.contains("old") || left.contains("moved"), "\(step): \(left)")
       for name in left {
@@ -1027,7 +1027,7 @@ class ServiceTests: ServiceTestCase {
   }
 
   func testEntryLimit() throws {
-    service = Service(vault: vault, uptime: { self.now }, maximumEntries: 2)
+    service = Service(vault: vault, uptime: { self.now }, maximumEntries: 2, computer: PretendComputer())
     try add("a")
     try add("b")
     assertFailed(
@@ -1115,7 +1115,7 @@ class ServiceTests: ServiceTestCase {
   func testErrorsHideInternalDetails() throws {
     struct Internal: Error, CustomStringConvertible { let description = "/private/path value-one" }
     vault.reached = { _ in throw Internal() }
-    service = Service(vault: vault, uptime: { self.now })
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
     let reply = try send(
       .request(.add(name: "a", value: "value-one", description: "", rule: "touch")))
     XCTAssertEqual(reply, .failed("The service could not finish this request", denied: false))
