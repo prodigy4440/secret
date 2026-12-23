@@ -110,6 +110,7 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
     }
   }
   store.audit.finish("injected")
+  places.mentionNotices()
   // Commands run on a thread that blocks most signals, and the new program would inherit that.
   var none = sigset_t()
   sigemptyset(&none)
@@ -155,10 +156,16 @@ struct CLI {
 
   static func execute(_ args: [String], store: Store) async throws {
     let places = Places(store)
-    if let status = try preflight(args, store: store, places: places) { exit(status) }
+    if let status = try preflight(args, store: store, places: places) {
+      places.mentionNotices()
+      exit(status)
+    }
     // Handles isolated entries. What remains is for the login Keychain.
     let (remaining, login) = try places.run(args)
-    guard let args = remaining else { return }
+    guard let args = remaining else {
+      if args.first != "notices" { places.mentionNotices() }
+      return
+    }
     let name = args.dropFirst().first ?? ""
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)

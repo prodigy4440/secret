@@ -970,6 +970,62 @@ def backing_up_logins():
     assert login() == {}
 
 
+def modes_and_notices():
+    if os.environ.get("FIXTURE_PLAIN"):
+        reset()
+        run("generate", "app/a")
+        for args in (["edit", "app/a", "--mode", "open"], ["edit", "app/a", "--expires", "2030-01-01"],
+                     ["vault", "default", "session"]):
+            assert "encrypted vault" in run(*args, steps=[("Type open", "open\n")][:"open" in args], ok=False)
+        assert "Mode" not in run("info", "app/a") and "No notices" in run("notices")
+        return
+    reset()
+    run("generate", "app/a")
+    info = run("info", "app/a")
+    assert "Mode ask\n" in info and "No use recorded since 20" in info, info
+    # Typing anything else changes nothing.
+    run("edit", "app/a", "--mode", "open", steps=[("Type open", "yes\n")], ok=False)
+    assert "Mode ask\n" in run("info", "app/a")
+    run("edit", "app/a", "--mode", "session", "--minutes", "60")
+    assert "session, 60 minutes" in run("info", "app/a") and "app/a (isolated, session)" in run("list")
+    for bad in (["session", "--minutes", "4"], ["open", "--minutes", "5"], ["never"], ["session", "--minutes"]):
+        run("edit", "app/a", "--mode", *bad, ok=False)
+    run("edit", "app/a", "--mode", "open", steps=[("Type open", "open\n")])
+    assert "open credentials" not in run("list")
+    # Nobody has to approve now, and the user is told afterwards.
+    denied = {"FIXTURE_DENY": "1"}
+    assert "2 uses of open credentials. See secret notices" in (
+        run("get", "app/a", **denied) and run("run", "--env", "V=app/a", "--", "/bin/sh", "-c", ":", **denied))
+    out = run("notices")
+    assert "app/a: 2 uses" in out and 'called "sh"' in out, out
+    assert "2 uses of open" in run("list")
+    assert "by run" in run("info", "app/a")
+    assert "open app/a success" in run("history")
+    run("notices", "--clear", ok=False, **denied)
+    run("notices", "--clear")
+    assert "No notices" in run("notices") and "open credentials" not in run("list")
+    run("edit", "app/a", "--mode", "ask", **denied)
+    run("get", "app/a", ok=False, **denied)
+    # Dates block nothing.
+    run("edit", "app/a", "--expires", "2020-02-29", **denied)
+    assert "2020-02-29 (this date has passed)" in run("info", "app/a")
+    run("get", "app/a")
+    assert "still 2020-02-29" in run("rotate", "app/a", steps=[("Enter", "made-up\n")])
+    run("edit", "app/a", "--expires", "2021-02-29", ok=False)
+    run("edit", "app/a", "--expires", "none")
+    assert "Expires" not in run("info", "app/a")
+    # The default is for new ones only.
+    assert run("vault", "default").strip() == "ask"
+    run("vault", "default", "session")
+    run("generate", "app/b")
+    run("generate", "app/prod/b")
+    assert "session, 15 minutes" in run("info", "app/b") and "Mode ask\n" in run("info", "app/a")
+    assert "Mode ask\n" in run("info", "app/prod/b")
+    assert "always asks" in run("edit", "app/prod/b", "--mode", "session", ok=False)
+    put(k=("made-up", "", ""))
+    assert "login Keychain" in run("edit", "k", "--mode", "ask", ok=False)
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
@@ -977,7 +1033,7 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
-              backing_up_logins):
+              backing_up_logins, modes_and_notices):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:

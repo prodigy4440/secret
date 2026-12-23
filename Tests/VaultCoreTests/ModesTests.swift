@@ -43,7 +43,9 @@ final class ModesTests: ServiceTestCase {
   private func history() throws -> String {
     String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
   }
-  private func isAsked(_ request: ServiceRequest, line: UInt = #line) throws -> String {
+  private func isAsked(_ request: ServiceRequest) throws -> String {
+    // Three refusals in a minute would be too many.
+    now += 61
     defer { _ = try? send(.cancel) }
     return try challenge(request).text
   }
@@ -96,9 +98,8 @@ final class ModesTests: ServiceTestCase {
     }
     _ = try send(.cancel)
     assertDenied(try send(.request(read("github/token"))), "Broker-only")
-    // Then it can be read, which is more than the address alone.
-    try approve(.protect(name: "github/token", rule: "touch"))
-    XCTAssertEqual(try listed("github/token").mode, .ask)
+    // It never becomes readable, in no mode.
+    assertDenied(try send(.request(.protect(name: "github/token", rule: "touch"))), "Broker-only")
   }
 
   func testSeveralAskOnlyForThoseThatNeedIt() throws {

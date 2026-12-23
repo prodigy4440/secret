@@ -12,6 +12,8 @@ final class Places {
   }
   let store: Store
   private let seconds: TimeInterval
+  /// Whether a command has used the service.
+  private(set) var hasAsked = false
   private var saved: (entries: [IsolatedEntry], damaged: [DamagedEntry])?
 
   init(_ store: Store, seconds: TimeInterval = 30) {
@@ -65,8 +67,9 @@ final class Places {
     guard let client = try client() else {
       throw Failure("The service is not installed. Run secret service install")
     }
+    hasAsked = true
     switch request {
-    case .list, .grants, .history: break
+    case .list, .grants, .history, .notices, .defaultLimits: break
     default: saved = nil
     }
     // A website may take up to 30 seconds.
@@ -161,6 +164,9 @@ final class Places {
 
   func checkDamage(_ name: String) throws {
     guard let id = try damagedID(name) else { return }
+    if let entry = try load().damaged.first(where: { $0.id == id }), entry.reason != nil {
+      throw Failure(problem(entry))
+    }
     throw Failure(
       "The isolated copy of \(name) is damaged. "
         + "Remove it with secret delete damaged:\(id) --yes")
@@ -185,14 +191,25 @@ final class Places {
   func label(_ name: String) -> String {
     guard isatty(STDOUT_FILENO) == 1, let entry = try? entry(name) else { return name }
     if (try? store.names().contains(name)) == true { return name + " (in both places)" }
-    return name + (entry.kind == .code ? " (isolated, code)" : " (isolated)")
+    let mode = entry.mode.flatMap { $0 == .ask ? nil : ", " + $0.rawValue } ?? ""
+    return name + (entry.kind == .code ? " (isolated, code)" : " (isolated\(mode))")
+  }
+
+  /// What is wrong with an entry, and what to do.
+  private func problem(_ entry: DamagedEntry) -> String {
+    let name = entry.name ?? "with an unreadable name"
+    switch entry.reason {
+    case .newer: return "Isolated credential \(name) needs a newer version of secret"
+    case .unreadable: return "Isolated credential \(name) cannot be read now. Try again"
+    case .repeated: return "Two isolated credentials have the name \(name), so neither can be used"
+    case nil:
+      return "Damaged isolated credential \(name). Remove it with secret delete damaged:\(entry.id) --yes"
+    }
   }
 
   func reportDamaged() {
     for entry in (try? load().damaged) ?? [] {
-      note(
-        "Damaged isolated credential \(entry.name ?? "with an unreadable name"). "
-          + "Remove it with secret delete damaged:\(entry.id) --yes")
+      note(problem(entry))
     }
   }
 
@@ -453,9 +470,11 @@ final class Places {
 
   private static let commands: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
-    "info", "login", "move", "otp", "pick", "protect", "rename", "restore", "rotate", "set", "unprotect",
+    "info", "login", "move", "notices", "otp", "pick", "protect", "rename", "restore", "rotate", "set",
+    "unprotect",
+    "vault",
   ]
-  private static let reading: Set = ["backup", "broker", "copy", "get", "info", "pick"]
+  private static let reading: Set = ["backup", "broker", "copy", "get", "info", "notices", "pick"]
   /// Whether this command holds the lock.
   private var changing = false
 
@@ -503,7 +522,12 @@ final class Places {
       Unfinished.remove(args[1])
       return (nil, false)
     }
-    if case .none = service { return (args, login) }
+    if case .none = service {
+      guard !["notices", "vault"].contains(command) else {
+        throw Failure("The service is not installed. Run secret service install")
+      }
+      return (args, login)
+    }
     let done = try handle(command, args, login: login)
     return (done.handled ? nil : done.args, login)
   }
@@ -549,6 +573,7 @@ final class Places {
       print("Stored in the isolated service")
       if entry.kind == .code { print("Kind authenticator code") } else { print("CLI policy", entry.rule) }
       if let username = entry.username { print("Username", username) }
+      showDetails(entry)
       guard inLogin else { return (true, args) }
       print("\nAlso in the login Keychain, after an unfinished move:")
     case ("generate", 2...3):
@@ -598,10 +623,20 @@ final class Places {
       guard try isIsolated(name) else { break }
       try change(.describe(name: name, text: args[3]))
       return (true, args)
+    case ("edit", 4), ("edit", 6):
+      try edit(name, Array(args.dropFirst(2)))
+      return (true, args)
+    case ("vault", 2...):
+      try vaultCommand(Array(args.dropFirst()))
+      return (true, args)
+    case ("notices", _):
+      try notices(Array(args.dropFirst()))
+      return (true, args)
     case ("rotate", 2):
       guard try isIsolated(name) else { break }
       try change(.rotate(name: name, value: isCode(name) ? setupKey().stored : hiddenValue()))
       print("Updated \(name)")
+      try remindOfDate(name)
       return (true, args)
     case ("rename", 3):
       let moving = try isIsolated(name)

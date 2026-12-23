@@ -831,10 +831,7 @@ package final class Service: @unchecked Sendable {
     // Opening the old value first proves that nobody changed the entry's rule on disk.
     case .rotate(_, let value): try save(value)
     case .describe(_, let text): try save(values[0]) { $0.description = text }
-    // Reading a value allows more than sending it to one address, so that asks again.
-    case .protect(_, let rule):
-      let widens = rule == "touch" && waiting.entries[0].details.rule != "touch"
-      try save(values[0], limits: widens ? .strictest : nil) { $0.rule = rule }
+    case .protect(_, let rule): try save(values[0]) { $0.rule = rule }
     case .setUsername(_, let username):
       try save(values[0]) { $0.username = username.isEmpty ? nil : username }
     case .deleteLogin:
