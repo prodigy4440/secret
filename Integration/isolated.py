@@ -1169,9 +1169,9 @@ def backups_keep_programs():
     run("edit", "d", "--program", str(folder / "tool"))
     run("backup", str(work / "quote.backup"), steps=twice)
     run("edit", "d", "--program", "any")
-    out = run("restore", str(work / "quote.backup"), steps=first)
-    command = next(line for line in out.splitlines() if "secret edit d " in line).split("run secret ", 1)[1]
-    assert shlex.split(command) == ["edit", "d", "--program", os.path.realpath(folder / "tool"), "--only"], command
+    shown = run("restore", str(work / "quote.backup"), steps=first)
+    command = next(line for line in shown.splitlines() if "secret edit d " in line).split("run secret ", 1)[1]
+    assert shlex.split(command) == ["edit", "d", "--program", str(folder / "tool"), "--only"], command
     run("delete", "d", "--yes")
 
     everything = "run secret edit a --program '/bin/sh' --program '/usr/bin/env' --only\n"
