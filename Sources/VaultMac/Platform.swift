@@ -42,9 +42,9 @@ package enum Platform {
 
 /// The client's side of an approval, using this Mac's Secure Enclave.
 package enum EnclaveKeys {
-  package static func create() throws -> UserKeys {
-    // Without Touch ID, a passphrase is set up right afterwards.
-    let signing = Platform.hasTouchID ? try createSigning() : (key: Data(), handle: Data())
+  /// Without Touch ID, a passphrase must be set up right afterwards.
+  package static func create(touchID: Bool = true) throws -> UserKeys {
+    let signing = touchID ? try createSigning() : (key: Data(), handle: Data())
     let unlocking = try SecureEnclave.P256.KeyAgreement.PrivateKey()
     return UserKeys(
       signing: signing.key, signingHandle: signing.handle,

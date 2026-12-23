@@ -128,8 +128,8 @@ package enum PassphraseWindow {
 }
 
 package enum EnclaveKeys {
-  package static func create() throws -> UserKeys {
-    let signing = Platform.hasTouchID ? try createSigning() : (key: Data(), handle: Data())
+  package static func create(touchID: Bool = true) throws -> UserKeys {
+    let signing = touchID ? try createSigning() : (key: Data(), handle: Data())
     let unlocking = P256.KeyAgreement.PrivateKey()
     return UserKeys(
       signing: signing.key, signingHandle: signing.handle,
