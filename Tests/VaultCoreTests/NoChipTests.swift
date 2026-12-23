@@ -68,6 +68,11 @@ final class NoChipTests: XCTestCase {
     root.appendingPathComponent("users/501/vault").appendingPathComponent(name)
   }
 
+  /// As the service writes it. It refuses files that others could read.
+  private func put(_ data: Data, _ name: String) throws {
+    try Disk.system.write(data, to: file(name), replacing: true) { _ in }
+  }
+
   func testFromSetupToUse() throws {
     XCTAssertEqual(try approve(read), .failed("The service is not set up for this user", denied: false))
     try setUpVault()
@@ -149,6 +154,43 @@ final class NoChipTests: XCTestCase {
     XCTAssertTrue(try isLocked())
   }
 
+  /// Also when something else makes the service look whether the user is there.
+  func testOpenCredentialsKeepItUnlockedAfterASession() throws {
+    try setUpVault()
+    XCTAssertEqual(
+      try send(.request(.add(name: "app/two", value: "value-two", description: "", rule: "touch"))), .done)
+    XCTAssertEqual(try approve(.limit(name: "app/key", to: Limits(mode: .open))), .done)
+    XCTAssertEqual(try approve(.limit(name: "app/two", to: Limits(mode: .session, minutes: 5))), .done)
+    XCTAssertEqual(try approve(.read(names: ["app/two"], purpose: .show)), .values(["value-two"]))
+    XCTAssertTrue(service.checkPresence(), "a session")
+    computer.present = []
+    _ = service.checkPresence()
+    computer.present = [501]
+    XCTAssertFalse(try isLocked())
+  }
+
+  /// The old passphrase must not come back because it was being checked at that moment.
+  func testAPassphraseThatChangesDuringAnUnlock() throws {
+    try setUpVault()
+    let new = "another made-up one"
+    var hasChanged = false
+    service.checking = { [self] in
+      guard !hasChanged else { return }
+      hasChanged = true
+      // As if another process had finished the change.
+      let sealed = try! vault.sealed(501)!
+      let old = try! sealed.passphraseLock()!
+      try! sealed.save(
+        PassphraseLock(
+          sealed.software!, passphrase: Passphrase.bytes(new), cost: .minimum, number: old.number + 1))
+    }
+    XCTAssertTrue(isFailure(try send(.unlock(bytes(right))), "changed"))
+    XCTAssertTrue(hasChanged)
+    try restart()
+    XCTAssertEqual(try send(.unlock(bytes(right))), .wrongPassphrase)
+    XCTAssertEqual(try send(.unlock(bytes(new))), .done)
+  }
+
   func testAnotherPassphrase() throws {
     try setUpVault()
     let before = try Disk.read(file("lock"))
@@ -159,8 +201,7 @@ final class NoChipTests: XCTestCase {
     XCTAssertEqual(try send(.unlock(bytes("another made-up one"))), .done)
     XCTAssertEqual(try approve(read, "another made-up one"), .values(["value-one"]))
     // Stopped after the first of the two files: the new one counts, and the old one is replaced.
-    try Disk.remove(file("lock.copy"))
-    try before.save(to: file("lock.copy"))
+    try put(before, "lock.copy")
     try restart()
     XCTAssertEqual(try send(.unlock(bytes(right))), .wrongPassphrase)
     XCTAssertEqual(try send(.unlock(bytes("another made-up one"))), .done)
@@ -213,8 +254,7 @@ final class NoChipTests: XCTestCase {
     try setUpVault()
     for name in ["lock", "lock.copy"] {
       let good = try Disk.read(file(name))
-      try Disk.remove(file(name))
-      try Data("damaged".utf8).save(to: file(name))
+      try put(Data("damaged".utf8), name)
       try restart()
       XCTAssertEqual(try send(.unlock(bytes(right))), .done)
       XCTAssertEqual(try Disk.read(file(name)), good)
