@@ -23,11 +23,13 @@ final class ModesTests: ServiceTestCase {
     XCTAssertEqual(try send(.proof(proof(challenge, request))), .done)
   }
   /// Uses an open credential the way the client does, without a fingerprint.
-  private func use(_ request: ServiceRequest, between: () throws -> Void = {}) throws -> ServiceMessage {
-    let reply = try send(.request(request))
+  private func use(
+    _ request: ServiceRequest, from peer: Peer? = nil, between: () throws -> Void = {}
+  ) throws -> ServiceMessage {
+    let reply = try send(.request(request), from: peer)
     guard case .unlock(let id, let locks, _) = reply else { throw Failure("Not open: \(reply)") }
     try between()
-    return try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }))
+    return try send(.unlocked(id: id, keys: locks.map { try keys.open($0) }), from: peer)
   }
   private func listed(_ name: String) throws -> IsolatedEntry {
     guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))),
@@ -279,9 +281,7 @@ final class ModesTests: ServiceTestCase {
     }
     // An approval is always written down.
     try approve(read("app/other"))
-    // Looking at it writes down what was only counted.
-    _ = try send(.request(.history(skip: 0)))
-    let text = try history()
+    let text = try shownHistory()
     let lines = text.split(separator: "\n")
     XCTAssertLessThan(lines.count - before, 1200)
     XCTAssertTrue(text.contains("show app/other success"))
@@ -294,6 +294,90 @@ final class ModesTests: ServiceTestCase {
     }
     XCTAssertEqual(uses, 1500)
     XCTAssertEqual(try notices().first?.count, 1500)
+
+    // Neither looking at it nor cancelling writes anything more.
+    for _ in 0..<200 {
+      _ = try send(.request(make))
+      _ = try send(.cancel)
+      _ = try send(.request(.history(skip: 0)))
+      assertFailed(try send(.request(.cancelDowngrade)))
+    }
+    XCTAssertLessThan(try history().split(separator: "\n").count - lines.count, 80)
+  }
+
+  func testCountedUsesKeepTheirName() throws {
+    let names = (0..<25).map { "app/n\($0)" }
+    for name in names + ["app/key"] {
+      try add(name)
+      try set(name, open)
+    }
+    for _ in 0..<1000 { _ = try use(read("app/n0")) }
+    for name in names {
+      for _ in 0..<3 {
+        _ = try send(.request(read(name)))
+        _ = try send(.cancel)
+      }
+    }
+    _ = try use(read("app/key"))
+    let shown = try shownHistory()
+    XCTAssertTrue(shown.contains("times/1 show open app/key success"), shown.suffix(900) + "")
+    XCTAssertFalse(try history().contains("times/1 show open app/key success"), "only shown")
+    // A new day, and nothing but a list.
+    now += 86_400
+    _ = try self.names()
+    XCTAssertTrue(try history().contains("times/1 show open app/key success"))
+    let again = try shownHistory().components(separatedBy: "times/1 show open app/key success")
+    XCTAssertEqual(again.count, 2, "shown once")
+  }
+  func testANewDayAlsoWritesWhatWasCountedAMomentAgo() throws {
+    try add("app/key")
+    try set("app/key", open)
+    now = 86_400 * 3 - 10
+    for _ in 0..<501 { _ = try use(read("app/key")) }
+    XCTAssertFalse(try history().contains("times/"))
+    now += 20
+    _ = try names()
+    XCTAssertTrue(try history().contains("times/1 show open app/key success"))
+  }
+
+  func testPagesOfTheHistoryFitTogether() throws {
+    try add("app/key")
+    try set("app/key", open)
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let filler = String(repeating: "x", count: 900)
+    for _ in 0..<30 { try sealed.record((0..<100).map { "2026-01-01T00:00:00Z old \(filler)\($0) success" }) }
+    for _ in 0..<501 { _ = try use(read("app/key")) }
+    let other = Peer(uid: alice.uid, connection: UUID())
+    var data = Data()
+    var pages = 0
+    while true {
+      guard case .history(let page, let more) = try send(.request(.history(skip: data.count))) else {
+        return XCTFail("No history")
+      }
+      data += page
+      pages += 1
+      // Meanwhile the hour ends, something else is written, and somebody else reads it.
+      now += 3601
+      _ = try use(read("app/key"), from: other)
+      _ = try send(.request(.history(skip: 0)), from: other)
+      guard more else { break }
+    }
+    XCTAssertGreaterThan(pages, 1)
+    let text = String(decoding: data, as: UTF8.self)
+    XCTAssertEqual(text.components(separatedBy: "times/1 show open app/key success").count, 2)
+    XCTAssertTrue(text.split(separator: "\n").allSatisfy { $0.hasPrefix("20") })
+  }
+
+  /// What the user sees, which can be several pages.
+  private func shownHistory() throws -> String {
+    var data = Data()
+    while true {
+      guard case .history(let page, let more) = try send(.request(.history(skip: data.count))) else {
+        throw Failure("No history")
+      }
+      data += page
+      guard more else { return String(decoding: data, as: UTF8.self) }
+    }
   }
 
   func testNewCredentialsCanBeStricterThanTheDefault() throws {

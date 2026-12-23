@@ -307,10 +307,12 @@ extension Service {
 
   // MARK: History
 
-  package func history(skip: Int, uid: UserID) throws -> ServiceMessage {
+  func history(skip: Int, for peer: Peer) throws -> ServiceMessage {
     guard skip >= 0 else { throw Failure("Unsupported message") }
-    let rest = try vault.history(uid: uid).dropFirst(skip)
-    return .history(Data(rest.prefix(Self.historyPart)), more: rest.count > Self.historyPart)
+    let rest = try shownHistory(skip: skip, for: peer).dropFirst(skip)
+    let more = rest.count > Self.historyPart
+    if !more { shown[peer] = nil }
+    return .history(Data(rest.prefix(Self.historyPart)), more: more)
   }
 }
 

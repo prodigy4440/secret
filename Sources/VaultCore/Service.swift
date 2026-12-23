@@ -104,14 +104,30 @@ package final class Service: @unchecked Sendable {
       let kind: String
       let name: String
       let result: String
+      var isUse: Bool { result == "success" && (kind.hasSuffix(" open") || kind.hasSuffix(" session")) }
     }
     static let maximumLines = 1000
     var day: Int
     var lines = 0
-    /// Not written yet. Kept for an hour at most, or until the user looks.
+    /// Not written yet. If the service stops, they are lost. Notices are always saved.
     var counts: [Line: Int] = [:]
     var since: TimeInterval = 0
+
+    /// A use without an approval always keeps its name. Of the rest, only the most frequent do.
+    func lines(of counts: [Line: Int]) -> [(action: String, name: String, result: String, counted: [Line])] {
+      let sorted = counts.sorted {
+        ($0.key.isUse ? 0 : 1, -$0.value, $0.key.name, $0.key.kind, $0.key.result)
+          < ($1.key.isUse ? 0 : 1, -$1.value, $1.key.name, $1.key.kind, $1.key.result)
+      }
+      let kept = sorted.prefix(max(20, sorted.filter(\.key.isUse).count)), rest = sorted.dropFirst(kept.count)
+      let lines = kept.map { ("times/\($0.value) \($0.key.kind)", $0.key.name, $0.key.result, [$0.key]) }
+      guard !rest.isEmpty else { return lines }
+      let total = rest.reduce(0) { $0 + $1.value }
+      return lines + [("times/\(total) other", "\(rest.count)-more", "counted", rest.map(\.key))]
+    }
   }
+  /// The history that a user is reading, until the last page.
+  var shown: [Peer: Data] = [:]
   private var quiet: [UserID: Quiet] = [:]
   var pending: [Peer: Pending] = [:] {
     didSet {
@@ -151,6 +167,7 @@ package final class Service: @unchecked Sendable {
     let next = lock.withLock { () -> Reply in
       dropExpired()
       endIfAway()
+      writeCounts(uid: peer.uid)
       do { return try respond(to: data, from: peer) } catch { return .now(Self.failure(error)) }
     }
     switch next {
@@ -194,6 +211,7 @@ package final class Service: @unchecked Sendable {
     moving[peer] = nil
     exporting[peer] = nil
     changes[peer] = nil
+    shown[peer] = nil
     leases.end(connection: peer.connection)
   }
 
@@ -362,11 +380,7 @@ package final class Service: @unchecked Sendable {
     switch request {
     case .list(let after): return try page(after: after, uid: peer.uid)
     case .history(let skip):
-      if skip == 0, var counted = quiet[peer.uid] {
-        defer { quiet[peer.uid] = counted }
-        try? writeCounts(&counted, all: true, uid: peer.uid)
-      }
-      return try history(skip: skip, uid: peer.uid)
+      return try history(skip: skip, for: peer)
     case .grants(let after): return try grantPage(after: after, uid: peer.uid)
     case .revoke(let filter): return try revoke(filter, uid: peer.uid)
     case .settle(let receipt):
@@ -375,11 +389,17 @@ package final class Service: @unchecked Sendable {
     case .downgradePlan: return .downgrade(try vault.downgradePlan(uid: peer.uid))
     case .leftBehind: return .names(try vault.namesLeftBehind(uid: peer.uid))
     case .cancelDowngrade:
+      try allowed(request, uid: peer.uid) {
+        guard vault.isPrepared(uid: peer.uid) else { throw Failure("Nothing was prepared") }
+      }
       return try logged(request, uid: peer.uid) {
         try vault.cancelDowngrade(uid: peer.uid)
         return .done
       }
     case .forgetOld:
+      try allowed(request, uid: peer.uid) {
+        guard try vault.isSealed(uid: peer.uid) else { throw Failure("Nothing to delete") }
+      }
       return try logged(request, uid: peer.uid) {
         try vault.forgetOld(uid: peer.uid)
         return .done
@@ -1139,9 +1159,8 @@ package final class Service: @unchecked Sendable {
   /// For what a program can repeat without anybody's approval. After many lines in one day, it counts
   /// what is the same and writes that in one line, or a program could push out the older history.
   private func recordQuietly(_ action: String, _ names: [String], _ result: String, uid: UserID) throws {
-    let day = Int(uptime() / 86_400)
-    var quiet = quiet[uid] ?? Quiet(day: day)
-    if quiet.day != day { (quiet.day, quiet.lines) = (day, 0) }
+    var quiet = quiet[uid] ?? Quiet(day: today)
+    if quiet.day != today { (quiet.day, quiet.lines) = (today, 0) }
     defer { self.quiet[uid] = quiet }
     let names = names.isEmpty ? ["service"] : names
     if quiet.lines + names.count <= Quiet.maximumLines {
@@ -1154,22 +1173,34 @@ package final class Service: @unchecked Sendable {
     let kind = ([words[0].prefix { $0 != "/" }] + words.dropFirst()).joined(separator: " ")
     if quiet.counts.isEmpty { quiet.since = uptime() }
     for name in names { quiet.counts[Quiet.Line(kind: kind, name: name, result: result), default: 0] += 1 }
-    try writeCounts(&quiet, all: uptime() - quiet.since > 3600, uid: uid)
   }
 
-  private func writeCounts(_ quiet: inout Quiet, all: Bool, uid: UserID) throws {
-    let due = quiet.counts.filter { all || $0.value >= 100 }.sorted {
-      ($1.value, $0.key.name) < ($0.value, $1.key.name)
+  private var today: Int { Int(uptime() / 86_400) }
+
+  /// Writes what was only counted, once an hour or on a new day. If that fails, the next request tries
+  /// again.
+  private func writeCounts(uid: UserID) {
+    guard var quiet = quiet[uid], !quiet.counts.isEmpty,
+      uptime() - quiet.since >= 3600 || Int(quiet.since / 86_400) != today
+    else { return }
+    defer { self.quiet[uid] = quiet }
+    // The files of a locked vault wait too.
+    for line in quiet.lines(of: quiet.counts) {
+      guard (try? vault.record(line.action, [line.name], line.result, uid: uid)) != nil else { return }
+      for counted in line.counted { quiet.counts[counted] = nil }
     }
-    for (index, (line, count)) in due.enumerated() where index < 20 {
-      try vault.record("times/\(count) \(line.kind)", [line.name], line.result, uid: uid)
-      quiet.counts[line] = nil
-    }
-    let rest = due.dropFirst(20)
-    guard !rest.isEmpty else { return }
-    try vault.record(
-      "times/\(rest.reduce(0) { $0 + $1.value }) other", ["\(rest.count)-more"], "counted", uid: uid)
-    for (line, _) in rest { quiet.counts[line] = nil }
+  }
+
+  /// The history, and after it what was only counted so far. All pages come from the same text.
+  func shownHistory(skip: Int, for peer: Peer) throws -> Data {
+    if skip > 0, let shown = shown[peer] { return shown }
+    let date = ISO8601DateFormatter().string(from: Date())
+    let quiet = quiet[peer.uid]
+    let counted = (quiet?.lines(of: quiet?.counts ?? [:]) ?? [])
+      .map { "\(date) \($0.action) \($0.name) \($0.result)\n" }.joined()
+    let text = try vault.history(uid: peer.uid) + Data(counted.utf8)
+    shown[peer] = text
+    return text
   }
 
   private func logRejected(
@@ -1337,7 +1368,7 @@ extension ServiceRequest {
   /// Needs no approval, although it writes to the history.
   var isQuiet: Bool {
     switch self {
-    case .limit, .setDefault, .expire: return true
+    case .limit, .setDefault, .expire, .cancelDowngrade, .forgetOld: return true
     default: return false
     }
   }

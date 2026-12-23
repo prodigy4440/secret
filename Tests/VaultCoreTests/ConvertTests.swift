@@ -524,8 +524,136 @@ final class ConvertTests: XCTestCase {
     XCTAssertEqual(try names(), ["a", "b", "c"])
     guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))) else { return XCTFail("") }
     XCTAssertEqual(entries[0].expires, "2030-01-01")
-    XCTAssertEqual(entries[0].mode, .open)
+    // Nobody approved that the older one is open again.
+    XCTAssertEqual(entries[0].mode, .ask)
     XCTAssertEqual(try value("c"), "new")
+  }
+
+  private func setAside(_ id: String, _ files: FailingFiles) throws {
+    files.unreadable = ["records/" + id, "damaged/entry-" + id]
+    try start(files: files)
+    XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done)
+  }
+
+  func testAccessDoesNotComeBackWithACredential() throws {
+    let rule = try Samples().grant(name: "a")
+    for isOlder in [false, true] {
+      try put("a", "one")
+      let files = FailingFiles(Disk.system)
+      let vault = try start(files: files)
+      _ = try names()
+      try vault.save(rule, uid: alice.uid)
+      let id = try record(of: "a", vault).lastPathComponent
+      let records = try Disk.list(file("vault/records"))
+      let grant = try XCTUnwrap(records.first { $0 != id })
+      let content = try Disk.read(file("vault/records/" + grant))
+      try setAside(id, files)
+      XCTAssertFalse(Disk.exists(file("vault/records/" + grant)))
+      XCTAssertEqual(try send(.request(.revoke(.all))), .revoked(0))
+      // As if the service had stopped before it was deleted.
+      if isOlder {
+        try Disk.system.write(
+          content, to: file("vault/records/" + grant), replacing: false, reached: { _ in })
+      }
+      files.unreadable = []
+      try start(files: files)
+      XCTAssertEqual(try names(), ["a"])
+      XCTAssertEqual(try send(.request(.grants(after: ""))), .grants([], damaged: [], more: false))
+      try Disk.remove(root)
+      try Vault(root: root).enroll(keys.record, uid: alice.uid)
+    }
+  }
+
+  func testOneBadFileKeepsNothingElseAway() throws {
+    for name in ["a", "b"] { try put(name, "one") }
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    let ids = try ["a", "b"].map { try record(of: $0, vault).lastPathComponent }
+    files.unreadable = Set(ids.flatMap { ["records/" + $0, "damaged/entry-" + $0] })
+    try start(files: files)
+    for id in ids { XCTAssertEqual(try approve(.deleteDamaged(id: id)), .done) }
+    XCTAssertEqual(try names(), [])
+    // The note of each in turn, because either could come first.
+    for id in ids {
+      files.unreadable = ["notes/" + id]
+      try start(files: files)
+      XCTAssertEqual(try names(), ["a", "b"])
+      XCTAssertEqual(try damaged(), [])
+      guard case .challenge = try send(.request(.read(names: ["a"], purpose: .show))) else {
+        return XCTFail("Not asked")
+      }
+      _ = try exchange(.cancel)
+      XCTAssertTrue(Disk.exists(file("vault/damaged/note-" + id)))
+      for id in ids {
+        try Disk.system.rename(
+          file("vault/records/" + id), to: file("vault/damaged/entry-" + id))
+      }
+    }
+  }
+
+  func testWarningsComeBackAndGrantsDoNot() throws {
+    try put("a", "one")
+    let vault = try start()
+    _ = try names()
+    try vault.save(Samples().grant(name: "a"), uid: alice.uid)
+    let known = try Disk.list(file("vault/records"))
+    try vault.remember("made-up", uid: alice.uid)
+    let warning = try XCTUnwrap(Disk.list(file("vault/records")).first { !known.contains($0) })
+    let credential = try record(of: "a", vault).lastPathComponent
+    let grant = try XCTUnwrap(known.first { $0 != credential })
+    try Disk.system.makeFolder(file("vault/damaged"))
+    for id in [warning, grant] {
+      try Disk.system.rename(file("vault/records/" + id), to: file("vault/damaged/entry-" + id))
+    }
+    try start()
+    XCTAssertEqual(try names(), ["a"])
+    XCTAssertEqual(try damaged(), [])
+    XCTAssertTrue(Disk.exists(file("vault/records/" + warning)))
+    XCTAssertFalse(Disk.exists(file("vault/records/" + grant)))
+    XCTAssertFalse(Disk.exists(file("vault/damaged/entry-" + grant)))
+  }
+
+  func testWhatWasSetAsideIsNamedAfterReturning() throws {
+    for name in ["a", "b", "c"] { try put(name, "one") }
+    let files = FailingFiles(Disk.system)
+    let vault = try start(files: files)
+    _ = try names()
+    try setAside(try record(of: "a", vault).lastPathComponent, files)
+    // The older files still have it, so nothing may replace them without the user.
+    assertFailed(try send(.request(.downgradePlan)), "Only the older files")
+    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try plan().left, ["a"])
+    XCTAssertEqual(try confirm(.downgrade), .done)
+    try startOld().delete(id: Vault.id("c"), uid: alice.uid)
+    let new = try start(files: files)
+    XCTAssertEqual(try names(), ["b"])
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["a", "c"]))
+    // Only the user can delete it, not the time.
+    let sealed = try XCTUnwrap(new.sealed(alice.uid))
+    var settings = try sealed.settings()
+    settings.moved = 1000
+    try sealed.save(settings)
+    try start(files: files)
+    XCTAssertEqual(try send(.request(.leftBehind)), .names(["a", "c"]))
+    XCTAssertEqual(try send(.request(.forgetOld)), .done)
+    XCTAssertEqual(try send(.request(.leftBehind)), .names([]))
+  }
+
+  func testRenamingALoginNeverOpensIt() throws {
+    try put("site/password", "word")
+    let vault = try start()
+    _ = try names()
+    XCTAssertEqual(try approve(.limit(name: "site/password", to: Limits(mode: .open))), .done)
+    XCTAssertEqual(try send(.request(.limit(name: "site/password", to: .strictest))), .done)
+    try Disk.remove(file("vault/notes/" + record(of: "site/password", vault).lastPathComponent))
+    try start()
+    guard
+      case .warning(_, .done) = try approve(.renameLogin(from: "site", to: "new", code: false))
+    else { return XCTFail("No warning") }
+    guard case .challenge = try send(.request(.read(names: ["new/password"], purpose: .show))) else {
+      return XCTFail("Not asked")
+    }
   }
 
   func testDeletingWhatWasSetAsideAlsoRemovesItsNote() throws {
