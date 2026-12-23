@@ -1034,6 +1034,118 @@ def modes_and_notices():
     assert "Mode ask\n" in run("info", "k")
 
 
+def allowed_programs():
+    if os.environ.get("FIXTURE_PLAIN"):
+        reset()
+        run("generate", "app/a")
+        for name in ("/bin/ls", "any"):
+            assert "encrypted vault" in run("edit", "app/a", "--program", name, ok=False)
+        assert "Programs" not in run("info", "app/a")
+        return
+    reset()
+    put(k=("made-up", "", ""))
+    run("set", "app/a", steps=[(HIDDEN, "made-up-a\n")])
+    denied = {"FIXTURE_SERVICE_DENY": "1"}
+    tools = work / "tools"
+    tools.mkdir()
+    tool = tools / "tool"
+
+    def build(text):
+        # In a new file, as a real update does. macOS remembers the signature of the old one.
+        new = tools / "new"
+        source = tools / "tool.c"
+        source.write_text('#include <stdio.h>\n#include <stdlib.h>\n'
+                          'int main(int c, char **v) { printf("%s %s <%s>\\n", v[0], "' + text + '", getenv("V")); }')
+        subprocess.run(["xcrun", "clang", str(source), "-o", str(new)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(new)], check=True, capture_output=True)
+        new.replace(tool)
+
+    def start_with(*command, **more):
+        return run("run", "--env", "V=app/a", "--", *command, **more)
+
+    # The first one is a limit, so nobody is asked.
+    build("one")
+    out = run("edit", "app/a", "--program", str(tool), **denied)
+    assert "app/a: only secret run with " + str(tool) in out and "again after every update" in out, out
+    assert "any other program" not in out
+    assert f"Programs {tool}\n" in run("info", "app/a")
+    out = start_with(str(tool))
+    assert f"{tool} one <made-up-a>" in out and 'to the program "tool"' in out, out
+    # Found as usual, and with the name that was typed.
+    out = start_with("tool", PATH=f"{tools}:{os.environ['PATH']}")
+    assert "tool one <made-up-a>" in out, out
+
+    # Nothing else gets it, and nobody is asked.
+    for args in (["get", "app/a"], ["copy", "app/a"], ["pick", "app/a"], ["move", "app/a", "--to", "keychain"]):
+        out = run(*args, ok=False, steps=[("Return copies", "\r")] if args[0] == "pick" else ())
+        assert "can be used only by secret run" in out and "Service prompt" not in out, out
+        assert "made-up-a" not in out
+    script = tools / "script"
+    script.write_text("#!/bin/sh\necho ran\n")
+    script.chmod(0o755)
+    for command, text in ((["/bin/sh", "-c", "echo ran"], "not allowed"), ([str(script)], "is a script"),
+                          (["/usr/bin/git", "--version"], "only starts another program"), (["no-such"], "Cannot find")):
+        out = start_with(*command, ok=False)
+        assert text in out and str(tool) in out and "Service prompt" not in out, out
+        assert "\nran" not in out and "made-up-a" not in out
+    assert "run/sh app/a denied" in run("history")
+
+    # What has no identity cannot be allowed.
+    run("edit", "app/a", "--program", str(script), ok=False)
+    run("edit", "app/a", "--program", "no-such", ok=False)
+    assert "login Keychain" in run("edit", "k", "--program", str(tool), ok=False)
+
+    # Adding one needs an approval, and says what an interpreter means.
+    run("edit", "app/a", "--program", "/bin/sh", ok=False, **denied)
+    start_with("/bin/sh", "-c", ":", ok=False)
+    out = run("edit", "app/a", "--program", "/bin/sh")
+    assert "Service prompt: let app/a also be used by the program /bin/sh and its updates" in out, out
+    assert "can run any other program or script" in out.split("only secret run with")[1], out
+    assert "<made-up-a>" in start_with("/bin/sh", "-c", 'echo "<$V>"')
+
+    # A link is only a way to the program, wherever it leads now.
+    link = tools / "link"
+    link.symlink_to(tool)
+    assert "link one <made-up-a>" in start_with(str(link))
+    link.unlink()
+    link.symlink_to("/bin/ls")
+    start_with(str(link), ok=False)
+
+    # The same file with other content is another program.
+    build("two")
+    out = start_with(str(tool), ok=False)
+    assert "If it was updated, allow it again" in out and "made-up-a" not in out, out
+    assert "changed program" in run("edit", "app/a", "--program", str(tool))
+    assert "two <made-up-a>" in start_with(str(tool))
+
+    # Replaced while the approval is open.
+    process, _ = start("run", "--env", "V=app/a", "--", str(tool), FIXTURE_PROMPT_SECONDS="3")
+    seen = ""
+    while "Service prompt" not in seen:
+        seen = process.stdout.readline()
+        assert seen or process.poll() is None
+    build("three")
+    out = process.communicate(timeout=20)[0]
+    assert process.returncode != 0 and "changed after it was checked" in out and "<" not in out, out
+
+    # Without the limit, everything works as before.
+    run("edit", "app/a", "--program", "any", ok=False, **denied)
+    out = run("edit", "app/a", "--program", "any")
+    assert "let every program use app/a, not only sh, tool" in out and "app/a: every program" in out, out
+    assert "Programs" not in run("info", "app/a")
+    assert "made-up-a" in run("get", "app/a") and "\nran" in start_with(str(script))
+
+    # With damaged settings, nobody knows any more what was allowed.
+    run("edit", "app/a", "--program", "/bin/sh")
+    for note in vault.glob("users/*/vault/notes/*"):
+        note.write_text("junk")
+    out = start_with("/bin/sh", "-c", "echo ran", ok=False)
+    assert "settings of app/a are damaged" in out and "\nran" not in out, out
+    assert "no program gets it" in run("info", "app/a")
+    assert "SETTINGS DAMAGED: let app/a be used only by" in run("edit", "app/a", "--program", "/bin/sh")
+    assert "\nran" in start_with("/bin/sh", "-c", "echo ran")
+
+
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, both_places,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
@@ -1041,7 +1153,7 @@ for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, s
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
               logins, adding_logins_carefully, logins_that_are_not,
               usernames_are_not_lost, both_names_for_the_keychain,
-              backing_up_logins, modes_and_notices):
+              backing_up_logins, modes_and_notices, allowed_programs):
     try:
         check()
     except (AssertionError, subprocess.TimeoutExpired) as error:

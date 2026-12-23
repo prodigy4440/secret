@@ -105,6 +105,31 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 `kind` must agree with `rule`: a rule that is empty or `touch` is a `password` or a `decoy`, `otp` is a
 `code`, and any other is a `broker`.
 
+A credential with `programs` can be used only by `secret run` with one of them, by `broker` and by
+agent access. Each program has:
+
+| Field | Meaning |
+|---|---|
+| `path` | Where it was when it was allowed, for people to read. At most 1,024 bytes |
+| `identity` | What the system checks, at most 2,048 bytes. Two programs are the same if this text is the same |
+
+On a Mac, `identity` is a code requirement in one of these forms:
+
+- `identifier "NAME" and anchor apple`, for a program from Apple.
+- `identifier "NAME" and anchor apple generic and certificate leaf[subject.OU] = "TEAM" and certificate
+  leaf[field.1.2.840.113635.100.6.1.13] exists`, on one line, for a program with a Developer ID.
+- `cdhash H"HASH"` for any other signed program, once for each processor type in the file, in its order
+  and joined with ` or `. After an update, it has to be allowed again.
+
+Every part of the file has to meet it. The requirement that a program brings along is never used, because
+anybody can write one. Scripts, unsigned programs, and Apple's stand-ins that only start another program,
+such as `/usr/bin/git`, have no identity.
+
+The client finds the identity before it asks for the value, and compares it again just before the start.
+The service compares it with both lists. This prevents mistakes and simple misuse. Another program of the
+same user can still replace the file in the last moment, change what the program does through its settings,
+or read what it was given.
+
 ### `note`
 
 | Field | Meaning |
@@ -119,6 +144,8 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 **The stricter of the credential and its note applies**: `ask` before `session` before `open`, the
 smaller number of minutes, and only the programs whose `identity` is in both lists. If the lists share
 none, no program is allowed. If the note is missing, damaged or too new, the credential asks every time.
+Nobody knows then which programs were allowed, so no program gets the value until the user has chosen
+again. Its `broker` address and agent access still work, with an approval.
 A name with a `prod` or `production` part and a `code` always ask, whatever the files say.
 
 ### `settings`

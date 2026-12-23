@@ -1,0 +1,345 @@
+import XCTest
+
+@testable import VaultCore
+import VaultTesting
+
+/// Which programs may get a value.
+final class ProgramTests: ServiceTestCase {
+  override var sealing: Bool { true }
+
+  private let make = Program(path: "/opt/bin/make", identity: "identifier \"make\" and anchor apple")
+  private let tool = Program(path: "/opt/bin/tool", identity: "cdhash H\"11\"")
+  private let shell = Program(path: "/bin/sh", identity: "identifier \"com.apple.sh\" and anchor apple")
+
+  // MARK: Helpers
+
+  private func allow(_ program: Program?, for name: String = "app/key") -> ServiceRequest {
+    .allowProgram(name: name, program: program)
+  }
+  private func run(_ program: Program?, _ names: String..., label: String = "make") -> ServiceRequest {
+    .read(names: names, purpose: .run(program: label, identity: program?.identity))
+  }
+  private func programs(_ name: String = "app/key") throws -> [Program]? {
+    guard case .entries(let entries, _, _) = try send(.request(.list(after: ""))),
+      let entry = entries.first(where: { $0.name == name })
+    else { throw Failure("Not listed") }
+    return entry.programs
+  }
+  /// Asked for, and then cancelled.
+  private func question(_ request: ServiceRequest) throws -> String {
+    now += 61
+    defer { _ = try? send(.cancel) }
+    return try challenge(request).text
+  }
+  private func note(_ name: String) throws -> URL {
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    return sealed.folder.appendingPathComponent("notes/" + entryFile(name).lastPathComponent)
+  }
+  private func restart() throws {
+    vault = try openVault()
+    service = Service(vault: vault, uptime: { self.now }, computer: PretendComputer())
+  }
+
+  // MARK: Using
+
+  func testOnlyAnAllowedProgramGetsTheValue() throws {
+    try add("app/key")
+    XCTAssertEqual(try approve(run(nil, "app/key")), .values(["value-one"]))
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    XCTAssertEqual(try programs(), [make])
+    XCTAssertEqual(try approve(run(make, "app/key")), .values(["value-one"]))
+    // The name says nothing. Without an identity, the caller could not tell what it starts.
+    for other in [tool, nil] {
+      assertDenied(try send(.request(run(other, "app/key"))), "/opt/bin/make")
+      now += 61
+    }
+    let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    XCTAssertTrue(history.contains("run/make app/key denied"))
+  }
+
+  func testNothingElseCanReadALimitedCredential() throws {
+    try add("app/key")
+    for limits in [Limits.strictest, Limits(mode: .session, minutes: 15), Limits(mode: .open)] {
+      now += 61
+      if limits != .strictest { try approve(.limit(name: "app/key", to: limits)) }
+      XCTAssertEqual(try send(.request(allow(make))), .done)
+      for purpose: ServiceRequest.Purpose in [.show, .copy, .output, .move] {
+        assertDenied(try send(.request(.read(names: ["app/key"], purpose: purpose))), "--program any")
+      }
+      XCTAssertEqual(try approve(allow(nil)), .done)
+    }
+  }
+
+  func testOneLimitedCredentialStopsTheWholeCommand() throws {
+    try add("app/key")
+    try add("b")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    assertDenied(try send(.request(run(tool, "app/key", "b"))), "app/key")
+    XCTAssertEqual(try approve(run(make, "app/key", "b")), .values(["value-one", "value-one"]))
+  }
+
+  func testAModeDoesNotOpenItForOtherPrograms() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    try approve(.limit(name: "app/key", to: Limits(mode: .open)))
+    XCTAssertEqual(try programs(), [make])
+    guard case .unlock = try send(.request(run(make, "app/key"))) else { return XCTFail("Asked") }
+    _ = try send(.cancel)
+    assertDenied(try send(.request(run(tool, "app/key"))), "app/key")
+    // Tightening the mode keeps them too.
+    XCTAssertEqual(try send(.request(.limit(name: "app/key", to: .strictest))), .done)
+    XCTAssertEqual(try programs(), [make])
+  }
+
+  func testBrokerAndGrantsStillWork() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    try approve(.protect(name: "app/key", rule: "https://a.example/me"))
+    XCTAssertEqual(try programs(), [make])
+    XCTAssertTrue(try question(.broker(name: "app/key")).hasPrefix("GET https://a.example/me"))
+    let start = Date()
+    let rule = AccessRule(
+      id: UUID(), agent: .codex, workspace: Samples().project, name: "app/key",
+      url: "https://a.example/me", minutes: 0, kind: .check, created: start,
+      expires: start.addingTimeInterval(3600))
+    try vault.save(rule, uid: alice.uid)
+    let use = GrantUse(grant: rule.id, agent: rule.agent, workspace: rule.workspace, how: .check)
+    XCTAssertFalse(try question(.use(use)).isEmpty)
+  }
+
+  // MARK: Changing
+
+  func testOnlyLooseningAsks() throws {
+    try add("app/key")
+    let saved = try Data(disk: entryFile("app/key"))
+    XCTAssertEqual(try send(.request(allow(nil))), .done)
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    XCTAssertEqual(try Data(disk: entryFile("app/key")), saved, "Tightening writes only the note")
+    // Allowed already, wherever it is.
+    let moved = Program(path: "/elsewhere/make", identity: make.identity)
+    XCTAssertEqual(try send(.request(allow(moved))), .done)
+    XCTAssertEqual(try programs(), [make])
+
+    XCTAssertEqual(
+      try question(allow(tool)), "let app/key also be used by the program /opt/bin/tool, exactly as it is now"
+    )
+    XCTAssertEqual(
+      try question(allow(shell)),
+      "let app/key also be used by the program /bin/sh and its updates, which can run any other program or script"
+    )
+    XCTAssertEqual(try programs(), [make])
+    XCTAssertEqual(try approve(allow(tool)), .done)
+    XCTAssertEqual(try programs(), [make, tool])
+    XCTAssertEqual(try approve(run(tool, "app/key", label: "tool")), .values(["value-one"]))
+    XCTAssertEqual(
+      try question(allow(nil)),
+      "let every program use app/key, not only make, tool")
+    XCTAssertEqual(try approve(allow(nil)), .done)
+    XCTAssertNil(try programs())
+    XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+    let history = String(decoding: try vault.history(uid: alice.uid), as: UTF8.self)
+    for line in [
+      "program/make app/key success", "program/tool app/key success", "program/any app/key success",
+    ] {
+      XCTAssertTrue(history.contains(line), line)
+    }
+  }
+
+  func testAnUpdatedProgramReplacesItsOlderVersion() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(tool))), .done)
+    let new = Program(path: tool.path, identity: "cdhash H\"22\"")
+    assertDenied(try send(.request(run(new, "app/key", label: "tool"))), "updated")
+    XCTAssertEqual(
+      try question(allow(new)),
+      "let app/key be used by the changed program /opt/bin/tool, exactly as it is now")
+    XCTAssertEqual(try approve(allow(new)), .done)
+    XCTAssertEqual(try programs(), [new])
+    now += 61
+    assertDenied(try send(.request(run(tool, "app/key", label: "tool"))))
+  }
+
+  func testChangesDuringAnApprovalWin() throws {
+    try add("app/key")
+    let other = Peer(uid: alice.uid, connection: UUID())
+    let request = run(tool, "app/key")
+    let asked = try challenge(request)
+    XCTAssertEqual(try send(.request(allow(make)), from: other), .done)
+    assertDenied(try send(.proof(proof(asked, request))), "changed")
+    // The same for an approval that would have added one.
+    let adding = try challenge(allow(tool))
+    let second = try challenge(allow(nil), from: other)
+    XCTAssertEqual(try send(.proof(proof(second, allow(nil))), from: other), .done)
+    assertDenied(try send(.proof(proof(adding, allow(tool)))))
+    XCTAssertNil(try programs())
+  }
+
+  func testChangesKeepThePrograms() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    try approve(.rotate(name: "app/key", value: "two"))
+    try approve(.describe(name: "app/key", text: "other"))
+    try approve(.rename(name: "app/key", to: "app/prod/key"))
+    try approve(.rename(name: "app/prod/key", to: "app/new"))
+    XCTAssertEqual(try programs("app/new"), [make])
+    assertDenied(try send(.request(read("app/new"))))
+    try restart()
+    XCTAssertEqual(try programs("app/new"), [make])
+  }
+
+  func testARenamedLoginKeepsThePrograms() throws {
+    try add("site/password")
+    XCTAssertEqual(try send(.request(allow(make, for: "site/password"))), .done)
+    try approve(.renameLogin(from: "site", to: "other", code: false))
+    XCTAssertEqual(try programs("other/password"), [make])
+  }
+
+  func testBadProgramsAreRefused() throws {
+    try add("app/key")
+    for bad in [
+      Program(path: "make", identity: "a"), Program(path: "", identity: "a"),
+      Program(path: "/a", identity: ""),
+      Program(path: "/a\u{202E}b", identity: "a"), Program(path: "/a\nb", identity: "a"),
+      Program(path: "/a", identity: "a\nb"),
+      Program(path: "/" + String(repeating: "a", count: 1024), identity: "a"),
+      Program(path: "/a", identity: String(repeating: "a", count: 2049)),
+    ] { assertFailed(try send(.request(allow(bad))), "program") }
+    for limits in [Limits(mode: .ask, programs: []), Limits(mode: .ask, programs: [make])] {
+      assertFailed(try send(.request(.limit(name: "app/key", to: limits))), "Unsupported")
+      assertFailed(try send(.request(.setDefault(limits))), "Unsupported")
+    }
+    XCTAssertNil(try programs())
+    try setPrograms((0..<20).map { Program(path: "/bin/p\($0)", identity: "p\($0)") })
+    assertFailed(try send(.request(allow(make))), "20")
+  }
+
+  func testOnlyPasswordsHavePrograms() throws {
+    try add("github/token", "tok_123456", rule: "https://a.example/me")
+    let code = ServiceRequest.add(
+      name: "app/code", value: "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", description: "",
+      rule: "otp")
+    _ = try send(.request(code))
+    for name in ["github/token", "app/code"] where try names().contains(name) {
+      assertDenied(try send(.request(allow(make, for: name))), "no program")
+    }
+  }
+
+  func testEveryProgramOfAFullListIsShown() throws {
+    let long = String(repeating: "n", count: 80)
+    try add(long)
+    let path = "/" + String(repeating: "p", count: 1000)
+    try setPrograms((0..<20).map { Program(path: path + "\($0)", identity: "p\($0)") }, of: long)
+    XCTAssertEqual(try programs(long)?.count, 20)
+    XCTAssertFalse(try question(allow(nil, for: long)).isEmpty)
+    assertDenied(try send(.request(read(long))))
+  }
+
+  private func setPrograms(_ programs: [Program], of name: String = "app/key") throws {
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    let id = try sealed.credential(name).id
+    var note = try sealed.note(id)
+    note.programs = programs
+    try sealed.save(note, id: id)
+  }
+
+  // MARK: Damage
+
+  /// The limit may have been only in the note, so nobody knows any more whether there was one.
+  func testWithoutItsNoteNoProgramGetsIt() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    try Data("{".utf8).save(to: note("app/key"))
+    try restart()
+    for request in [read("app/key"), run(make, "app/key"), .read(names: ["app/key"], purpose: .move)] {
+      assertDenied(try send(.request(request)), "damaged")
+    }
+    // No other change may quietly write a note that allows every program.
+    guard case .warning = try approve(.rotate(name: "app/key", value: "two")) else { return XCTFail() }
+    guard case .warning = try approve(.rename(name: "app/key", to: "site/password")) else { return XCTFail() }
+    guard case .warning = try approve(.renameLogin(from: "site", to: "other", code: false)) else {
+      return XCTFail()
+    }
+    guard case .warning = try approve(.rename(name: "other/password", to: "app/prod/key")) else {
+      return XCTFail()
+    }
+    now += 61
+    assertDenied(try send(.request(read("app/prod/key"))), "damaged")
+
+    let one = allow(make, for: "app/prod/key")
+    XCTAssertEqual(
+      try question(one),
+      "SETTINGS DAMAGED: let app/prod/key be used only by the program /opt/bin/make and its updates, "
+        + "which can run any other program or script")
+    XCTAssertEqual(try approve(one), .done)
+    XCTAssertEqual(try programs("app/prod/key"), [make])
+    XCTAssertEqual(try approve(run(make, "app/prod/key")), .values(["two"]))
+  }
+
+  func testRepairingWithAModeSaysThatEveryProgramCanUseIt() throws {
+    try add("app/key")
+    try Disk.remove(note("app/key"))
+    try restart()
+    let request = ServiceRequest.limit(name: "app/key", to: .strictest)
+    XCTAssertEqual(
+      try question(request), "SETTINGS DAMAGED: let app/key ask every time, and let every program use it")
+    XCTAssertEqual(try approve(request), .done)
+    XCTAssertEqual(try approve(read("app/key")), .values(["value-one"]))
+  }
+
+  func testListsWithoutACommonProgramAllowNone() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    XCTAssertEqual(try approve(allow(tool)), .done)
+    try setPrograms([shell])
+    XCTAssertEqual(try programs(), [])
+    for request in [read("app/key"), run(make, "app/key"), run(shell, "app/key"), run(nil, "app/key")] {
+      assertDenied(try send(.request(request)), "no program")
+      now += 61
+    }
+    assertFailed(
+      try send(.request(.limit(name: "app/key", to: Limits(mode: .session, minutes: 5)))), "no program")
+    XCTAssertEqual(try approve(allow(make)), .done)
+    XCTAssertEqual(try programs(), [make])
+  }
+
+  func testWhatWasSetAsideKeepsItsPrograms() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    try approve(.limit(name: "app/key", to: Limits(mode: .open)))
+    let sealed = try XCTUnwrap(vault.sealed(alice.uid))
+    try sealed.setAside(sealed.credential("app/key").id)
+    XCTAssertEqual(try names(), [])
+    try restart()
+    XCTAssertEqual(try programs(), [make])
+    assertDenied(try send(.request(read("app/key"))))
+  }
+
+  func testAReturnFromTheOldVersionKeepsWhatWasSavedWithTheValue() throws {
+    try add("app/key")
+    XCTAssertEqual(try send(.request(allow(make))), .done)
+    XCTAssertEqual(try approve(allow(tool)), .done)
+    let stored = try XCTUnwrap(vault.sealed(alice.uid)).credential("app/key").stored
+    // As v0.7.0 has it after `downgrade`.
+    try Disk.remove(root)
+    let old = try Vault(root: root)
+    try old.enroll(keys.record, uid: alice.uid)
+    try old.enroll(bobKeys.record, uid: bob.uid)
+    try old.write(stored, name: "app/key", uid: alice.uid, replacing: false)
+    try restart()
+    XCTAssertEqual(try programs(), [make, tool])
+  }
+}
+
+/// The files of v0.7.0 have no place for this.
+final class NoProgramsTests: ServiceTestCase {
+  func testOlderFilesRefuseThem() throws {
+    try add("app/key")
+    let program = Program(path: "/bin/a", identity: "a")
+    for request: ServiceRequest in [
+      .allowProgram(name: "app/key", program: program), .allowProgram(name: "app/key", program: nil),
+    ] { assertFailed(try send(.request(request)), "encrypted vault") }
+    let run = ServiceRequest.read(names: ["app/key"], purpose: .run(program: "make"))
+    XCTAssertFalse(String(decoding: try Wire.encode(run), as: UTF8.self).contains("identity"))
+    XCTAssertEqual(try approve(run), .values(["value-one"]))
+  }
+}

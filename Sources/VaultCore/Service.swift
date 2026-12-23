@@ -520,6 +520,20 @@ package final class Service: @unchecked Sendable {
         try vault.tighten(name, to: new, uid: peer.uid)
         return .done
       }
+    case .allowProgram(let name, let program):
+      let entry = try allowed(request, uid: peer.uid) {
+        try vault.checkModern(uid: peer.uid)
+        let entry = try vault.entry(name, uid: peer.uid)
+        try check(program, for: entry)
+        return entry
+      }
+      let new = entry.allowing(program)
+      guard entry.isComplete, new.tightens(entry.limits) else { return nil }
+      guard new != entry.limits else { return .done }
+      return try logged(request, uid: peer.uid) {
+        try vault.tighten(name, to: new, uid: peer.uid)
+        return .done
+      }
     case .expire(let name, let date):
       let old = try allowed(request, uid: peer.uid) {
         try vault.checkModern(uid: peer.uid)
@@ -608,7 +622,7 @@ package final class Service: @unchecked Sendable {
       }
       try validate(name)
     }
-    if case .read(_, .run(let program)) = request {
+    if case .read(_, .run(let program, _)) = request {
       // This text appears in the approval, so it must not be able to say anything else.
       guard program.wholeMatch(of: #/[A-Za-z0-9._+-]{1,64}/#) != nil else {
         throw Failure("Unsupported program name")
@@ -634,7 +648,8 @@ package final class Service: @unchecked Sendable {
     let rest = all.entries.filter { after.isEmpty || $0.name > after }
     for entry in rest {
       // Quotes and backslashes take twice the space.
-      let texts = [entry.name, entry.description, entry.rule, entry.username ?? ""]
+      let programs = (entry.programs ?? []).flatMap { [$0.path, $0.identity, "programs"] }
+      let texts = [entry.name, entry.description, entry.rule, entry.username ?? ""] + programs
       size += 2 * texts.reduce(0) { $0 + $1.utf8.count } + 320
       if size > Self.pageSize && !page.isEmpty { break }
       page.append(entry)
@@ -689,7 +704,7 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  /// Programs cannot be limited yet.
+  /// Programs have their own request.
   private func check(_ limits: Limits) throws {
     guard limits.programs == nil else { throw Failure("Unsupported message") }
     try limits.check()
@@ -697,6 +712,8 @@ package final class Service: @unchecked Sendable {
 
   private func check(_ limits: Limits, for entry: Vault.Entry) throws {
     try check(limits)
+    // Saved as it is, it would be damaged.
+    if entry.limits.programs?.isEmpty == true { try checkPrograms([entry]) }
     guard limits.mode != .ask else { return }
     let name = entry.details.name
     if EntryKind(rule: entry.details.rule) == .code {
@@ -804,7 +821,7 @@ package final class Service: @unchecked Sendable {
       + (problem.flatMap(Self.prompt)
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
-          limits: limits, notices: notices))
+          limits: limits, isIncomplete: isIncomplete, notices: notices))
     let addition = Self.sessionText(opening, isAll: opening.count == entries.count - free.count)
     if text.utf8.count + addition.utf8.count <= request.maximumPrompt {
       text += addition
@@ -886,7 +903,7 @@ package final class Service: @unchecked Sendable {
     case .unreadable: return "set aside \(file), which cannot be read now and could be a good credential"
     case .settings:
       return "set aside the settings of \(entry.name ?? file), which cannot be read now. "
-        + "It then asks every time"
+        + "It then asks every time, and no program gets it until you choose"
     case .setAside:
       return "delete for good \(file), which was set aside and could be a good credential"
     case .repeated:
@@ -920,12 +937,20 @@ package final class Service: @unchecked Sendable {
     }
     switch request {
     case .read(_, .move):
+      // Afterwards, every program could use it.
+      try checkPrograms(entries)
       if let code { throw Denied("\(code) is an authenticator code, which cannot leave the service") }
       // The login Keychain has no place for it.
       if let named { throw Denied(Login.leaving(named)) }
-    case .read(_, .show), .read(_, .copy), .read(_, .output), .read(_, .run): try allowOnlyPasswords()
+    case .read(_, .show), .read(_, .copy), .read(_, .output):
+      try allowOnlyPasswords()
+      try checkPrograms(entries)
+    case .read(_, .run(let program, let identity)):
+      try allowOnlyPasswords()
+      try checkPrograms(entries, running: program, identity)
     case .code(let name, _):
       guard code == name else { throw Denied("\(name) is not an authenticator code") }
+      if entries[0].limits.programs != nil { try checkPrograms(entries) }
     case .compare: try refuseCodes()
     // The only request that lets setup keys leave the service. The prompt says how many.
     case .export: break
@@ -962,6 +987,9 @@ package final class Service: @unchecked Sendable {
     case .limit(_, let limits):
       try vault.checkModern(uid: uid)
       try check(limits, for: entries[0])
+    case .allowProgram(_, let program):
+      try vault.checkModern(uid: uid)
+      try check(program, for: entries[0])
     case .setDefault: break
     case .clearNotices:
       try vault.checkModern(uid: uid)
@@ -1202,13 +1230,12 @@ package final class Service: @unchecked Sendable {
       details.followRule()
       let old = waiting.entries[index]
       var limits = limits
-      // What always asked must not start to do less because it has another name.
-      if production(old.details.name) || production(details.name) { limits = limits ?? .strictest }
-      if var new = limits, try vault.isSealed(uid: uid) {
-        new.programs = old.limits.programs
-        details.limits = new
-        limits = new
+      // What always asked must not start to do less because it has another name. Damaged settings stay
+      // damaged, because only the user can say again which programs may use it.
+      if limits == nil, old.isComplete, production(old.details.name) || production(details.name) {
+        limits = Limits(mode: .ask, programs: old.limits.programs)
       }
+      if let limits, try vault.isSealed(uid: uid) { details.limits = limits }
       try check(
         details.name, value: value, description: details.description, rule: details.rule,
         username: details.username)
@@ -1221,7 +1248,10 @@ package final class Service: @unchecked Sendable {
       .exportValue, .propose, .forgetOld, .downgradePlan, .leftBehind, .cancelDowngrade,
       .defaultLimits, .ways, .expire, .notices, .lock:
       throw Failure("Unexpected approval")
-    case .limit(_, let limits): try save(values[0], limits: limits)
+    case .limit(_, let limits):
+      let programs = waiting.entries[0].limits.programs
+      try save(values[0], limits: Limits(mode: limits.mode, minutes: limits.minutes, programs: programs))
+    case .allowProgram(_, let program): try save(values[0], limits: waiting.entries[0].allowing(program))
     case .setDefault(let limits): try vault.setDefault(limits, uid: uid)
     case .clearNotices: try vault.clear(waiting.notices, uid: uid)
     case .allow(let rule): try self.save(grant: rule, uid: uid)
@@ -1294,8 +1324,8 @@ package final class Service: @unchecked Sendable {
     let lost = waiting.entries.filter { !$0.isComplete }.map(\.details.name)
     if waiting.request.keepsSettings, !lost.isEmpty {
       return .warning(
-        "The settings of \(lost.joined(separator: ", ")) were damaged. It now asks every time, and any "
-          + "expiry date or notice is gone", .done)
+        "The settings of \(lost.joined(separator: ", ")) were damaged, and still are. No program gets it "
+          + "until you choose again, with secret edit NAME --program PATH, or --program any", .done)
     }
     return .done
   }
@@ -1462,7 +1492,7 @@ extension ServiceRequest {
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
       .compare(let name, _), .broker(let name), .exportValue(let name, _), .code(let name, _),
-      .limit(let name, _), .expire(let name, _):
+      .limit(let name, _), .allowProgram(let name, _), .expire(let name, _):
       return [name]
     }
   }
@@ -1482,22 +1512,25 @@ extension ServiceRequest {
     case .read(_, .show): return Use(kind: "show")
     case .read(_, .copy): return Use(kind: "copy")
     case .read(_, .output): return Use(kind: "output")
-    case .read(_, .run(let program)): return Use(kind: "run", program: program)
+    case .read(_, .run(let program, _)): return Use(kind: "run", program: program)
     case .broker: return Use(kind: "broker")
     case .code: return Use(kind: "code", followsMode: false)
     case .use: return Use(kind: "agent", followsMode: false)
     case .read(_, .move), .list, .history, .grants, .check, .compare, .export, .exportValue, .reopen,
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
-      .propose, .forgetOld, .cancelDowngrade, .limit, .setDefault, .defaultLimits, .ways, .expire, .notices,
+      .propose, .forgetOld, .cancelDowngrade, .limit, .allowProgram, .setDefault, .defaultLimits, .ways,
+      .expire, .notices,
       .clearNotices, .lock:
       return nil
     }
   }
 
   var dependsOnLimits: Bool {
-    if case .limit = self { return true }
-    return use?.followsMode == true
+    switch self {
+    case .limit, .allowProgram: return true
+    default: return use?.followsMode == true
+    }
   }
 
   /// Whether it changes anything that is stored, apart from the history. Lists every request, so that
@@ -1513,7 +1546,7 @@ extension ServiceRequest {
       return false
     case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
       .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld,
-      .cancelDowngrade, .limit, .setDefault, .expire, .clearNotices:
+      .cancelDowngrade, .limit, .allowProgram, .setDefault, .expire, .clearNotices:
       return true
     }
   }
@@ -1534,7 +1567,7 @@ extension ServiceRequest {
   /// Addresses and folders can be long. Those prompts put the most important part first.
   var maximumPrompt: Int {
     switch self {
-    case .allow, .broker, .use, .export: return 4096
+    case .allow, .allowProgram, .broker, .use, .export: return 4096
     default: return 200
     }
   }
@@ -1556,7 +1589,7 @@ extension ServiceRequest {
   /// Needs no approval, although it writes to the history.
   var isQuiet: Bool {
     switch self {
-    case .limit, .setDefault, .expire, .cancelDowngrade, .forgetOld: return true
+    case .limit, .allowProgram, .setDefault, .expire, .cancelDowngrade, .forgetOld: return true
     default: return false
     }
   }
@@ -1585,6 +1618,7 @@ extension ServiceRequest {
     case .downgradePlan, .leftBehind: return "list"
     case .cancelDowngrade: return "cancel-downgrade"
     case .limit(_, let limits): return "mode/\(limits.mode.rawValue)"
+    case .allowProgram(_, let program): return "program/" + (program.map { programLabel($0.path) } ?? "any")
     case .setDefault(let limits): return "default/\(limits.mode.rawValue)"
     case .defaultLimits, .ways: return "list"
     case .expire: return "expires"
@@ -1610,7 +1644,7 @@ extension ServiceRequest {
     case .read(_, .show), .read(_, .output): return "show"
     case .read(_, .copy): return "copy"
     case .read(_, .move): return "move"
-    case .read(_, .run(let program)): return "run/\(program)"
+    case .read(_, .run(let program, _)): return "run/\(program)"
     case .code(_, .copy): return "otp-copy"
     case .code: return "otp"
     case .setUsername: return "username"
@@ -1625,13 +1659,23 @@ extension ServiceRequest {
   /// Completes the sentence "secret is trying to …".
   func prompt(
     damaged: Bool, grant: AccessRule?, entries: [StoredEntry.Details], free: Set<String> = [],
-    limits: [Limits] = [], notices: [Notice] = []
+    limits: [Limits] = [], isIncomplete: Bool = false, notices: [Notice] = []
   ) -> String {
     let list = names(existing: true).filter { !free.contains($0) }.joined(separator: ", ")
     let old = limits.first?.text ?? ""
     switch self {
     case .limit(_, let new):
-      return new.text == old ? "let \(list) \(old) every time" : "change \(list) from \(old) to \(new.text)"
+      var text =
+        new.text == old ? "let \(list) \(old) every time" : "change \(list) from \(old) to \(new.text)"
+      // Nobody knows whether there was a stricter list.
+      if isIncomplete, entries.allSatisfy({ EntryKind(rule: $0.rule) == .password }) {
+        let count = limits.first?.programs?.count
+        text +=
+          ", and let " + (count.map { "\($0) program\($0 == 1 ? "" : "s")" } ?? "every program") + " use it"
+      }
+      return text
+    case .allowProgram(_, let program):
+      return Self.prompt(list, allowing: program, isIncomplete ? nil : limits.first?.programs)
     case .setDefault(let new):
       return "change the default for new credentials from \(old) to \(new.text)"
     case .clearNotices:
@@ -1662,7 +1706,7 @@ extension ServiceRequest {
     case .read(_, .output): return "give \(list) to another program or file"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"
-    case .read(_, .run(let program)): return "give \(list) to the program \"\(program)\""
+    case .read(_, .run(let program, _)): return "give \(list) to the program \"\(program)\""
     case .code(_, .show): return "show the current code for \(list) in the terminal"
     case .code(_, .copy): return "copy the current code for \(list) to the clipboard"
     case .code(_, .output): return "give the current code for \(list) to another program or file"

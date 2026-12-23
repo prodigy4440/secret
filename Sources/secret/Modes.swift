@@ -1,19 +1,22 @@
 import Foundation
 import VaultCore
+import VaultMac
 
 /// How isolated credentials are opened, and what is remembered about each one.
 extension Places {
   private static let sessionMinutes = 15
 
-  /// `edit NAME --mode …` and `edit NAME --expires …`.
+  /// `edit NAME --mode …`, `edit NAME --program …` and `edit NAME --expires …`.
   func edit(_ name: String, _ options: [String]) throws {
     guard try isIsolated(name) else {
-      throw Failure("\(name) is in the login Keychain. Only isolated credentials have modes and dates")
+      throw Failure(
+        "\(name) is in the login Keychain. Only isolated credentials have modes, programs and dates")
     }
     if options.first == "--expires", options.count == 2 {
       try change(.expire(name: name, date: options[1] == "none" ? "" : options[1]))
       return print(options[1] == "none" ? "\(name) has no expiry date" : "\(name) expires on \(options[1])")
     }
+    if options.first == "--program", options.count == 2 { return try allow(options[1], for: name) }
     guard options.first == "--mode" else { throw Failure(usage) }
     let limits = try Self.limits(Array(options.dropFirst()))
     if limits.mode == .open, try entry(name)?.mode != .open {
@@ -22,6 +25,21 @@ extension Places {
     try change(.limit(name: name, to: limits))
     print("\(name): \(limits.text)")
   }
+
+  private func allow(_ command: String, for name: String) throws {
+    let program = command == "any" ? nil : try ProgramCheck(command).program
+    try change(.allowProgram(name: name, program: program))
+    guard let program else { return print("\(name): every program") }
+    print("\(name): only secret run with \(Self.list(try entry(name)?.programs ?? [program]))")
+    if !program.survivesUpdates {
+      print("Nobody known has signed \(program.path), so allow it again after every update")
+    }
+    if program.runsOthers {
+      print("\(program.path) can run any other program or script, and all of them get this credential too")
+    }
+  }
+
+  private static func list(_ programs: [Program]) -> String { programs.map(\.path).joined(separator: ", ") }
 
   /// `vault default [MODE]`, for credentials that are added later.
   func vaultCommand(_ args: [String]) throws {
@@ -60,10 +78,16 @@ extension Places {
   func showDetails(_ entry: IsolatedEntry) {
     guard let mode = entry.mode else { return }
     guard let since = entry.since else {
-      print("Mode ask, because its settings are damaged. Run secret edit \(entry.name) --mode ask")
+      print("Mode ask, and no program gets it, because its settings are damaged. Choose again, with")
+      print("secret edit \(entry.name) --program PATH, or --program any")
       return
     }
     print("Mode", Limits(mode: mode, minutes: entry.minutes).text)
+    if let programs = entry.programs {
+      print(
+        "Programs",
+        programs.isEmpty ? "none. Choose with secret edit \(entry.name) --program PATH" : Self.list(programs))
+    }
     if let expires = entry.expires {
       print("Expires", expires + (expires < Self.day(Date()) ? " (this date has passed)" : ""))
     }

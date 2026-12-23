@@ -63,7 +63,9 @@ extension PlainVault {
     else { throw Failure("The new vault is not complete") }
     for item in all.items {
       guard let old = entries[item.details.name], old.id == item.id, item.details == old.entry.details,
-        try vault.credential(id: item.id).stored == old.entry.stored, item.limits == .strictest,
+        try vault.credential(id: item.id).stored == old.entry.stored,
+        // Programs that were saved with the value still count.
+        item.limits == Limits(mode: .ask, programs: item.details.programs),
         item.note != nil
       else { throw Failure("The new vault is not complete") }
     }

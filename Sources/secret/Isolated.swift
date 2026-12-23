@@ -209,7 +209,8 @@ final class Places {
     case .settings:
       return "The settings of the isolated credential \(name) cannot be read now. Try again, also after "
         + "restarting this Mac. If that does not help, set only the settings aside with "
-        + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time"
+        + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time. No program "
+        + "gets it until you choose again"
     case .setAside:
       return "Isolated credential \(name) was set aside, and could still be good. It comes back by itself "
         + "when it can be read again after a restart, unless another one has its name. "
@@ -828,14 +829,4 @@ enum Unfinished {
     try Data().write(to: file)
   }
   static func remove(_ name: String) { try? FileManager.default.removeItem(at: file(name)) }
-}
-
-/// The program's name as the service will show it. Unusual characters become "+" and their code.
-func programLabel(_ command: String) -> String {
-  let name = command.split(separator: "/").last.map(String.init) ?? "+"
-  let shown = name.unicodeScalars.map { scalar in
-    let plain = scalar.isASCII && String(scalar).wholeMatch(of: #/[A-Za-z0-9._+-]/#) != nil
-    return plain ? String(scalar) : "+" + String(format: "%02X", scalar.value)
-  }.joined()
-  return String(shown.prefix(64))
 }

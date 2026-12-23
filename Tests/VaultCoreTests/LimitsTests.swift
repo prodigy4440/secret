@@ -42,3 +42,25 @@ final class LimitsTests: XCTestCase {
     ] { XCTAssertNoThrow(try good.check(), "\(good)") }
   }
 }
+
+final class ProgramTextTests: XCTestCase {
+  func testProgramsThatRunOthersAreKnown() {
+    let hash = "cdhash H\"11\""
+    for name in [
+      "sh", "zsh", "python3", "python3.12", "Python", "node", "ruby", "perl5.34", "env", "xargs", "make",
+    ] {
+      XCTAssertTrue(Program(path: "/a/" + name, identity: hash).runsOthers, name)
+    }
+    for name in ["terraform", "gh", "shasum", "nodes", "ls"] {
+      XCTAssertFalse(Program(path: "/a/" + name, identity: hash).runsOthers, name)
+    }
+    // Under another name.
+    XCTAssertTrue(
+      Program(path: "/a/tool", identity: "identifier \"com.apple.sh\" and anchor apple").runsOthers)
+  }
+
+  func testLabelsAreHarmless() {
+    XCTAssertEqual(programLabel("/a/odd nameé"), "odd+20name+E9")
+    XCTAssertEqual(programLabel(String(repeating: "a", count: 100)).count, 64)
+  }
+}

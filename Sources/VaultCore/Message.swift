@@ -13,7 +13,8 @@ package enum ServiceRequest: Codable, Equatable {
     case output
     /// To the login Keychain. Afterwards `finishMove` may delete these entries.
     case move
-    case run(program: String)
+    /// `identity` is what the client found just before, for a credential that only some programs may use.
+    case run(program: String, identity: String? = nil)
   }
   /// Where a code goes. The setup key behind it never leaves the service.
   package enum CodePurpose: String, Codable { case show, copy, output }
@@ -71,7 +72,10 @@ package enum ServiceRequest: Codable, Equatable {
   case leftBehind
   /// How a credential is opened. Needs an approval if that allows more than before.
   case limit(name: String, to: Limits)
-  /// The same for credentials that are added later.
+  /// Lets one more program use a credential, or every program if it is nil. The first one is a limit, and
+  /// needs no approval.
+  case allowProgram(name: String, program: Program?)
+  /// The same as `limit`, for credentials that are added later.
   case setDefault(Limits)
   case defaultLimits
   /// Which ways to approve are set up.
@@ -200,6 +204,8 @@ package struct IsolatedEntry: Codable, Equatable {
   /// The rest is only known in the encrypted vault.
   package var mode: Mode?
   package var minutes: Int?
+  /// Nil means every program.
+  package var programs: [Program]?
   /// The last day it works.
   package var expires: String?
   /// When it came into the vault, and when and how it was last used. Without `since`, all this is

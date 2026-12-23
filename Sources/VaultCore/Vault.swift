@@ -281,6 +281,7 @@ package struct Vault: Sendable {
         modified: details.modified, username: details.username)
       if let item = found[details.name] {
         (entry.mode, entry.minutes) = (item.limits.mode, item.limits.minutes)
+        entry.programs = item.limits.programs
         (entry.expires, entry.since) = (item.note?.expires, item.note?.since)
         (entry.used, entry.use) = (item.note?.used, item.note?.use)
       }
@@ -316,9 +317,7 @@ package struct Vault: Sendable {
       try vault.replace(id, with: entry, limits: limits)
     } else {
       let note = try old.map { try vault.credential($0).note } ?? nil
-      // A copy of a credential whose settings are lost must not be looser than it was.
-      let limits = limits ?? (old != nil && note == nil ? .strictest : nil)
-      try vault.add(entry, like: note, limits: limits)
+      try vault.add(entry, like: note, limits: limits, withNote: old == nil || note != nil || limits != nil)
     }
   }
 
@@ -362,7 +361,7 @@ package struct Vault: Sendable {
     let found = try vault.credential(name)
     guard let note = found.note else {
       throw Failure(
-        "The settings of \(name) are damaged. Choose how it is opened, with secret edit \(name) --mode ask")
+        "The settings of \(name) are damaged. Choose again, with secret edit \(name) --mode ask")
     }
     use(note)
     return found.id
