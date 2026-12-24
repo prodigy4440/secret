@@ -126,6 +126,18 @@ final class ControllingTerminalTests: XCTestCase {
     XCTAssertThrowsError(try person.terminal.line("Answer: "))
   }
 
+  /// A new terminal can get the number of one that was just closed, whose reader may only be starting.
+  func testAPretendTerminalReadsNoOther() throws {
+    for _ in 0..<300 {
+      _ = try PretendTerminal()
+      let person = try PretendTerminal()
+      person.type("made-up\n", after: "Answer: ")
+      let terminal = person.terminal
+      defer { close(terminal.file) }
+      XCTAssertEqual(try terminal.line("Answer: "), "made-up")
+    }
+  }
+
   func testNotFromTheBackground() throws {
     // This program has no terminal of its own, or is not in front in this one.
     var ends: (Int32, Int32) = (-1, -1)
