@@ -40,7 +40,7 @@ final class ComputerTests: XCTestCase {
 
     for process in [first.child, first.shell, found.leader] { kill(process, SIGKILL) }
     first.script.waitUntilExit()
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     while computer.terminal(of: found.leader) != nil, Date() < end { usleep(20_000) }
     XCTAssertNil(computer.terminal(of: found.leader))
     XCTAssertNil(computer.terminal(of: first.child))

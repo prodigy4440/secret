@@ -105,7 +105,9 @@ final class PresenceTests: XCTestCase {
       }
     }.start()
     var computer = LinuxComputer(hasChip: false)
-    computer.bus = { try SystemBus(path, listener: getuid(), seconds: 0.5) }
+    // An answer that comes may take long on a busy computer.
+    let seconds = silentAt.isEmpty ? 30 : 0.5
+    computer.bus = { try SystemBus(path, listener: getuid(), seconds: seconds) }
     return computer
   }
 

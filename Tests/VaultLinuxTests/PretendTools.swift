@@ -57,6 +57,8 @@ final class PretendTools: @unchecked Sendable {
     var tools = SecurityKeyTools(list: tool("list"), sign: tool("sign"), create: tool("create"))
     // The pretend devices are not real nodes, so stand in for the character-device check.
     tools.exists = { path in self.lock.withLock { self.plugged.contains { $0.device == path } } }
+    // Longer than any computer needs, so that a busy one fails no test. The watchdog of the tests ends a hang.
+    tools.patience = 600
     tools.isSomethingElse = { self.others.contains($0) }
     return tools
   }

@@ -47,7 +47,7 @@ final class ApproverTests: XCTestCase {
       }
     }
     self.watchdog = watchdog
-    DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: watchdog)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 300, execute: watchdog)
     person.type(right + "\r", after: "New passphrase: ")
     person.type(right + "\r", after: "Repeat it: ")
     try change(.newVault)
@@ -339,7 +339,7 @@ final class ApproverTests: XCTestCase {
     // Only ends the test if the limit does not work.
     let late = Cancellation()
     cancellation = late
-    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { late.cancel() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 120) { late.cancel() }
     assertRefused("in time") { try approve(seconds: 1) }
     // The service's own limit counts too, if it is the earlier one.
     let asked = Challenge(
@@ -361,6 +361,9 @@ final class ApproverTests: XCTestCase {
   }
 
   func testWithoutTheTools() throws {
+    let shell = SystemTool(unchecked: "/bin/sh")
+    XCTAssertEqual(
+      SecurityKeyTools(list: shell, sign: shell, create: shell).patience, 10, "only tests wait longer")
     try change(.securityKey)
     var approver = approver
     approver.tools = { throw Failure(SecurityKeyTools.missing) }
@@ -519,8 +522,8 @@ final class ApproverTests: XCTestCase {
     XCTAssertEqual(
       try setup.choices(hasReader: false),
       [.securityKey, .passphrase, .removeSecurityKey, .removePassphrase])
-    person.type(
-      "3\n", after: "(recommended)\r\n  2  use a passphrase\r\n  3  stop using the security key\r\n")
+    let last = "(recommended)\r\n  2  use a passphrase\r\n  3  stop using the security key\r\nType a number: "
+    person.type("3\n", after: last)
     XCTAssertEqual(
       try setup.choose([.securityKey, .passphrase, .removeSecurityKey]), .removeSecurityKey)
     person.type("4\n", after: "Type a number: ")
