@@ -118,8 +118,11 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no such signature**, and these programs are usually in the user's own folder, where any program can change them.
 
 - An agent rule therefore names the folder and the credential, but cannot prove which agent is asking. The command and every prompt say "agent not verified".
-- Everything else stays: fixed addresses, chosen fields, expiry, approval, and no tool that returns a password.
+- **An agent cannot use a credential through the MCP server yet.** Every use by an agent needs an approval, also of an `open` credential. The server has only the terminal of the agent, which could answer there, read along or show another text. So it never asks there. It can show names, and says why it refuses the rest. `secret access allow` refuses a use too, because a rule without an effect could get one with an update.
+- **Proposed, for the user to decide:** `secret approve`. The agent's request waits in the service. The user runs `secret approve` in a terminal of their own, sees the full text from the service there, and approves it with any way they have set up. No rule gets weaker. What stays as for every approval: another program of the user could start the command in a hidden terminal and catch a touch, so the touch does not prove that the user read the text.
+- With that, everything else stays: fixed addresses, chosen fields, expiry, approval, and no tool that returns a password.
 - An allowed program is recorded by its full path and the hash of its content. An update to it needs a new approval, unless it belongs to `root` in a folder only `root` can change.
+- A script is refused as an allowed program, because the program that runs it could run anything. `secret run` checks the file again right before the start. A program of the user could still replace it in the moment after that, and then get the value.
 
 ### Installing
 
