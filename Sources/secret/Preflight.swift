@@ -19,10 +19,16 @@ struct Diagnostics: Encodable {
   let keychain: Bool?
   let biometrics: Bool
   let skills: [String: Bool]
+  /// Why the vault cannot be used, where credentials are nowhere else.
+  let vaultProblem: String?
 
-  init(store: Store) {
+  init(store: Store, places: Places) {
     keychain = hasLoginKeychain ? (try? store.names()) != nil : nil
     biometrics = Platform.hasBiometrics
+    do {
+      if !hasLoginKeychain { _ = try places.entries() }
+      vaultProblem = nil
+    } catch { vaultProblem = "\(error)" }
     skills = Dictionary(
       uniqueKeysWithValues: Agents().status().filter { $0.name != "orca" }.map {
         ($0.name, $0.skill == "present")
@@ -74,7 +80,7 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
     if json { try emitJSON(review) } else { print(review.lines().joined(separator: "\n")) }
     return review.unreadable.isEmpty ? 0 : 1
   case ("doctor", 0):
-    let report = Diagnostics(store: store)
+    let report = Diagnostics(store: store, places: places)
     if json {
       try emitJSON(report)
     } else {
@@ -87,9 +93,13 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
       for key in report.skills.keys.sorted() {
         print("\(key) global skill:", report.skills[key] == true ? "found" : "missing")
       }
-      if Platform.sealing { places.recommendVault() }
+      if let problem = report.vaultProblem {
+        print("Vault: \(problem)")
+      } else if Platform.sealing {
+        places.recommendVault()
+      }
     }
-    return report.keychain == false ? 1 : 0
+    return report.keychain == false || report.vaultProblem != nil ? 1 : 0
   case ("list", 0...1), ("search", 1):
     let term = args.first ?? ""
     let entries = try places.allNames().filter {

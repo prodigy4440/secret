@@ -91,6 +91,7 @@ if shutil.which("pwsh"):
     result = subprocess.run(["pwsh", "-NoProfile", "-File", test], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
 else:
+    assert not os.environ.get("CI"), "PowerShell is missing"
     print("PowerShell is not installed, so its completion was not tried")
 assert subprocess.run(["./secret", "history"], capture_output=True).stdout == before
 print("Completion checks passed")

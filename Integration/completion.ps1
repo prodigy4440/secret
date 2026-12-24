@@ -21,6 +21,12 @@ $cases = @(
   # Only what is before the cursor counts, and only the command it is in.
   @('Get-Date; secret get fixture/d', 'Get-Date; secret get fixture/dev')
 )
+# Right after `--` there is no word at all, which must not be an error.
+$Error.Clear()
+$line = 'secret run --env A=fixture/dev -- '
+$null = TabExpansion2 -inputScript $line -cursorColumn $line.Length
+if ($Error.Count) { throw "after --: $($Error[0])" }
+
 # Older versions pass an empty word to a program in another way, which this setting brings back.
 foreach ($passing in 'Standard', 'Legacy') {
   $global:PSNativeCommandArgumentPassing = $passing

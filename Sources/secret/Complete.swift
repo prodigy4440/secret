@@ -252,8 +252,9 @@ func completions(_ shell: String) throws -> String {
         $split = [array]::IndexOf($words, '--')
         if ($split -ge 0) {
           $start = $typed[$split].Extent.EndOffset + 1
-          $line = $command.Extent.Text.Substring($start - $command.Extent.StartOffset)
-          $line = $line.PadRight($cursor - $start)
+          # Spaces at the end are not part of the command.
+          $line = $command.Extent.Text.PadRight($cursor - $command.Extent.StartOffset)
+          $line = $line.Substring($start - $command.Extent.StartOffset)
           return [System.Management.Automation.CommandCompletion]::CompleteInput(
             $line, $cursor - $start, $null).CompletionMatches
         }

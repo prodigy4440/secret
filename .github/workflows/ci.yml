@@ -100,7 +100,12 @@ jobs:
           "$secret" --help | grep -q '^secret run '
           "$secret" completions bash | bash -n
           # Until Linux has its own service, everything else must refuse.
-          if "$secret" list; then exit 1; fi
+          status=0
+          "$secret" list 2> refused || status=$?
+          [[ $status == 1 ]] && grep -q 'cannot keep credentials on Linux yet' refused
+          status=0
+          "$secret" doctor > doctor || status=$?
+          [[ $status == 1 ]] && grep -q 'cannot keep credentials on Linux yet' doctor
           python3 Integration/hidden.py "$secret"
         working-directory: .
       - run: ../build-again.sh swift build -c release

@@ -2,7 +2,8 @@
 # Runs a build, and starts it again if it hangs. build-again.sh COMMAND...
 # Swift on Windows sometimes does nothing more after "Pre-planning". A healthy build is never silent for
 # much longer than two minutes. An error is not tried again.
-set -uo pipefail
+# Each build is a group of processes, so that all of it can be stopped.
+set -muo pipefail
 limit=${SILENT_SECONDS:-240}
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
@@ -25,7 +26,7 @@ for try in 1 2 3; do
   if [[ ${RUNNER_OS:-} == Windows ]]; then
     taskkill //F //T //IM swift-build.exe || true
   fi
-  kill -9 "$build" 2>/dev/null
+  kill -9 -- "-$build" 2>/dev/null
   wait "$build" 2>/dev/null
   rm -rf .build
 done
