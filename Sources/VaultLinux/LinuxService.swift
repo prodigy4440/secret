@@ -23,6 +23,13 @@ package enum LinuxService {
   /// What systemd gave.
   static func given(_ name: String) -> String? { Launch.value(of: name).map { String(cString: $0) } }
 
+  /// With the key of a security chip, the service opens entries itself.
+  static func vault(_ root: URL, key: ServiceKey?) throws -> Vault {
+    try Vault(
+      root: root, files: DiskFiles(), cleaning: true, sealing: true,
+      entryKey: key.map { key in { @Sendable in try key.derive($0, uid: $1) } })
+  }
+
   /// Runs until systemd ends it.
   package static func serve(web: Web) throws -> Never {
     // Values are in its memory while it works.
@@ -35,7 +42,7 @@ package enum LinuxService {
     let listener: Int32 = 3
     guard secret_close_on_exec(listener) == 0 else { throw Failure("Cannot use the socket") }
     let key = try ServiceKey.given(given("CREDENTIALS_DIRECTORY"))
-    let vault = try Vault(root: URL(fileURLWithPath: folder), sealing: true)
+    let vault = try self.vault(URL(fileURLWithPath: folder), key: key)
     vault.prepare()
     let service = Service(
       vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,

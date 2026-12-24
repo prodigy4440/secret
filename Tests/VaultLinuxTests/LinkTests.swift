@@ -36,7 +36,7 @@ final class LinkTests: XCTestCase {
     let refusing = Web(
       fetch: { _, _, _ in throw Failure("No network") }, send: { _, _, _, _ in throw Failure("No network") })
     service = Service(
-      vault: try Vault(root: root.appendingPathComponent("vault"), sealing: true), web: refusing,
+      vault: try LinuxService.vault(root.appendingPathComponent("vault"), key: key), web: refusing,
       clock: Service.clock, date: Date.init, maximumEntries: 100, computer: computer)
     host = ServiceHost(
       service: service, listener: try Connection.listen(path), group: nil, key: key, setting: file)
@@ -321,20 +321,47 @@ final class LinkTests: XCTestCase {
     return found
   }
 
+  /// On a Mac, the chip of the user makes the key of every credential. Here only the service can.
+  func testTheServiceOpensWhatWasApproved() throws {
+    let key = ServiceKey(secret: Data(repeating: 7, count: 32))
+    try start(key: key)
+    try key.enroll(getuid(), in: Vault(root: root.appendingPathComponent("vault"), sealing: true))
+    let right = Data("a made-up passphrase".utf8)
+    let client = try client()
+    client.seconds = 60
+    let reply = try client.send(.request(.propose(.passphrase(right))))
+    guard case .proposed(let code) = reply else { return XCTFail("\(reply)") }
+    try confirm(code)
+    func ask(_ request: ServiceRequest) throws -> ServiceMessage {
+      try client.perform(
+        request,
+        prove: { challenge, _ in
+          Proof(id: challenge.id, passphrase: right, keys: challenge.locks.map { _ in Data() })
+        }, unlock: { _, _ in Data() })
+    }
+    let new = ServiceRequest.add(name: "app/key", value: "value-one", description: "", rule: "touch")
+    XCTAssertEqual(try ask(new), .done)
+    XCTAssertEqual(try ask(.verify(name: "app/key", value: "value-one", key: Data())), .done)
+    XCTAssertEqual(try ask(.read(names: ["app/key"], purpose: .show)), .values(["value-one"]))
+  }
+
+  private func confirm(_ code: String) throws {
+    let admin = Peer(uid: 0, connection: UUID())
+    func send(_ message: ClientMessage) throws -> ServiceMessage {
+      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: admin))
+    }
+    _ = try send(.proposal(uid: getuid(), code: code))
+    XCTAssertEqual(try send(.confirm(uid: getuid(), code: code)), .done)
+  }
+
   /// Without a chip, the shared passphrase lock does everything.
   func testWithoutAChipThePassphraseOpensTheVault() throws {
     let right = Data("a made-up passphrase".utf8)
     let client = try client()
     client.seconds = 60
-    guard case .proposed(let code) = try client.send(.request(.propose(.create(right)))) else {
-      return XCTFail("Not proposed")
-    }
-    let admin = Peer(uid: 0, connection: UUID())
-    func confirm(_ message: ClientMessage) throws -> ServiceMessage {
-      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: admin))
-    }
-    _ = try confirm(.proposal(uid: getuid(), code: code))
-    XCTAssertEqual(try confirm(.confirm(uid: getuid(), code: code)), .done)
+    let reply = try client.send(.request(.propose(.create(right))))
+    guard case .proposed(let code) = reply else { return XCTFail("\(reply)") }
+    try confirm(code)
     var notes: [String?] = []
     client.askPassphrase = {
       notes.append($0)
