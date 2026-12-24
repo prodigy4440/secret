@@ -189,7 +189,10 @@ extension Places {
   /// could start `secret` only to use it up.
   func mentionNotices() {
     defer { mentionAlerts() }
-    guard hasAsked, Console.showsErrors, let all = try? allNotices(), !all.isEmpty else { return }
+    guard hasAsked, Console.showsErrors else { return }
+    // Otherwise `secret lock` would ask for the passphrase of the vault that it has just locked.
+    (try? client())?.asks = false
+    guard let all = try? allNotices(), !all.isEmpty else { return }
     let count = all.reduce(0) { $0 + $1.count }
     note("\(Self.uses(count)) of open credentials. See secret notices")
   }
