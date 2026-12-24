@@ -173,6 +173,15 @@ case "ask" where arguments.count == 2:
     default: print(try client.send(.request(.list(after: ""))))
     }
   }
+case "confirm" where arguments.count == 3:
+  // The administrator's half of a new vault with a passphrase, which `ask create` has proposed.
+  attempt {
+    try Platform.prepare()
+    guard let client = try Platform.connect(seconds: 60) else { return }
+    let user = UserID(arguments[1])!, code = arguments[2]
+    print(try client.send(.proposal(uid: user, code: code)))
+    print("confirmed", try client.send(.confirm(uid: user, code: code)))
+  }
 case "web" where arguments.count == 3:
   // What the service does for a request to a website. Swift has too few threads to wait here on one.
   Task {

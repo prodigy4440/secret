@@ -65,6 +65,10 @@
       print(
         "Other programs of yours can usually read the keyring of the desktop without asking you. "
           + "An encrypted backup is safer: secret backup FILE")
+      // The arguments of secret-tool, which has no other way to take them.
+      print(
+        "While they are copied, other users of this computer can see their names and usernames, but not "
+          + "their values.")
       _ = try request(
         .export(login: 0, production: false, path: ServiceRequest.desktopKeyring))
       let released = try entries.map(release)

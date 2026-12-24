@@ -37,18 +37,13 @@ for program in "${programs[@]}"; do
 done
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "None of the programs runs here" >&2; exit 1; }
 
-release() { # folder, program
-  mkdir -p "$1/units"
-  install -m 755 "$2" "$1/secret"
-  install -m 644 Linux/*.service Linux/*.socket Linux/*.rules "$1/units/"
-}
 
 for program in "${programs[@]}"; do
   machine=$(machine "$program")
   case $machine in x86_64) debian=amd64 ;; aarch64) debian=arm64 ;; esac
 
   name=secret-$version-linux-$machine
-  release "$work/tar/$name" "$program"
+  install -D -m 755 "$program" "$work/tar/$name/secret"
   mkdir -p "$work/tar/$name/skills/secret"
   cp -R "$work/completions" LICENSE README.md "$work/tar/$name/"
   cp skills/secret/SKILL.md "$work/tar/$name/skills/secret/"
@@ -59,7 +54,7 @@ for program in "${programs[@]}"; do
 
   # What both packages have.
   tree=$work/$machine/common
-  release "$tree/usr/libexec/secret/package" "$program"
+  install -D -m 755 "$program" "$tree/usr/libexec/secret/package/secret"
   mkdir -p "$tree/usr/bin" "$tree/usr/share/fish/vendor_completions.d"
   ln -s ../libexec/secret/secret "$tree/usr/bin/secret"
   install -D -m 644 "$work/completions/bash" "$tree/usr/share/bash-completion/completions/secret"
