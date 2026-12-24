@@ -380,6 +380,26 @@ final class ApproverTests: XCTestCase {
     XCTAssertEqual(ControllingTerminal.safe(text), "read?[2J ?yek/ppa? a??b ?31m ?ä 鍵")
   }
 
+  /// Names of entries, folders and accounts can come from somebody else.
+  func testEveryPromptIsSafe() throws {
+    let bad = "a\u{1b}[2J\u{202e}b"
+    let asked = Challenge(
+      id: UUID(), text: bad, nonce: Data(), expires: Service.clock() + 60, signingHandle: Data(),
+      takesPassphrase: true, unlockingHandle: Data(), locks: []
+    ).asked(again: bad)
+    person.type(right + "\r", after: "Passphrase: ")
+    _ = try approver.prove(asked, request: Data())
+    person.type(right + "\r", after: "Passphrase: ")
+    _ = try approver.askPassphrase(bad)
+    person.type("no\n", after: "Type yes to continue: ")
+    let setup = ApprovalSetup(for: user.uid, name: bad, approver: approver) { message, _ in
+      self.service.handle(message, from: self.admin)
+    }
+    XCTAssertThrowsError(try setup.enroll(.securityKey))
+    XCTAssertEqual(person.shown.components(separatedBy: "a?[2J?b").count - 1, 4, person.shown)
+    XCTAssertFalse(person.shown.contains("\u{1b}[2J"))
+  }
+
   func testWithoutATerminal() throws {
     XCTAssertThrowsError(try ControllingTerminal("/dev/null")) {
       XCTAssertEqual(($0 as? Denied)?.description, ServiceClient.noTerminal)
@@ -480,6 +500,7 @@ final class ApproverTests: XCTestCase {
     person.type("4\n", after: "Type a number: ")
     XCTAssertThrowsError(try setup.choose([.securityKey, .passphrase, .removeSecurityKey]))
     try change(.removeSecurityKey)
+    XCTAssertTrue(person.shown.contains("the security key will no longer approve requests"), person.shown)
     XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
     XCTAssertThrowsError(try setup.enroll(.removePassphrase))
   }

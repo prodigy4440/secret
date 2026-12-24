@@ -132,7 +132,11 @@ package struct ApprovalSetup {
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard case .change(let change) = reply, change.code == code else { throw Self.unexpected }
     terminal.show("\nFor \(ControllingTerminal.safe(name)) (user \(user)):")
-    terminal.show(ControllingTerminal.safe(change.summary))
+    // A finger can stay too, which the text for a Mac does not know.
+    terminal.show(
+      change.action == .removeKey
+        ? "After this, the security key will no longer approve requests."
+        : ControllingTerminal.safe(change.summary))
     guard try terminal.line("Type yes to continue: ") == "yes" else { throw Denied("Nothing was changed") }
     var answer = try client.send(.confirm(uid: user, code: code))
     if case .warning(let text, let rest) = answer {

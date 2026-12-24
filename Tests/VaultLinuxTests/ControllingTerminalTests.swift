@@ -76,10 +76,14 @@ final class ControllingTerminalTests: XCTestCase {
         let group = tcgetpgrp(person)
         XCTAssertGreaterThan(group, 1)
         guard group > 1 else { return }
-        // Stopping it would leave a terminal without echo.
-        kill(group, SIGTSTP)
-        usleep(100_000)
-        XCTAssertTrue(process.isRunning)
+        // Stopping it would leave a terminal without echo. The system never stops this helper with these,
+        // because nobody could continue it, so the test asks what it does with them.
+        let status = try String(contentsOfFile: "/proc/\(group)/status", encoding: .utf8)
+        let line = try XCTUnwrap(status.split(separator: "\n").first { $0.hasPrefix("SigIgn:") })
+        let ignored = try XCTUnwrap(UInt64(line.dropFirst(7).trimmingCharacters(in: .whitespaces), radix: 16))
+        for stop in [SIGTSTP, SIGTTIN, SIGTTOU] {
+          XCTAssertNotEqual(ignored & (1 << UInt64(stop - 1)), 0, "\(stop)")
+        }
         // This stop cannot be ignored. What is typed stays hidden afterwards.
         kill(group, SIGSTOP)
         usleep(50_000)
@@ -95,6 +99,27 @@ final class ControllingTerminalTests: XCTestCase {
         close(terminal)
       }
     }
+  }
+
+  /// As a tool does that is stopped while it reads a PIN.
+  func testAChangedTerminalIsPutBack() throws {
+    let person = try PretendTerminal(), terminal = person.terminal
+    XCTAssertThrowsError(
+      try terminal.restoring {
+        var mode = termios()
+        XCTAssertEqual(tcgetattr(terminal.file, &mode), 0)
+        mode.c_lflag &= ~tcflag_t(ECHO)
+        XCTAssertEqual(tcsetattr(terminal.file, TCSANOW, &mode), 0)
+        XCTAssertFalse(person.isNormal)
+        throw Denied("Stopped")
+      })
+    XCTAssertTrue(person.isNormal)
+  }
+
+  func testALongLineIsNotAnAnswer() throws {
+    let person = try PretendTerminal()
+    person.type(String(repeating: "y", count: 200) + "\n", after: "Answer: ")
+    XCTAssertThrowsError(try person.terminal.line("Answer: "))
   }
 
   func testNotFromTheBackground() throws {
