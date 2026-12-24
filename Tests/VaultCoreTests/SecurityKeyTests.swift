@@ -42,7 +42,12 @@ final class SecurityKeyTests: XCTestCase {
     XCTAssertEqual(found.credential, key.credential)
     XCTAssertNil(SecurityKey.created(Data()))
     XCTAssertNil(SecurityKey.created(good.dropLast()))
+    // Bytes after the end are refused, so nothing can be hidden behind a credential.
     XCTAssertNil(SecurityKey.created(good + [0]))
+    // Without the user-presence (touched) bit, no credential is made, even if all else fits.
+    var notTouched = good
+    notTouched[32] &= ~0x01
+    XCTAssertNil(SecurityKey.created(notTouched))
     let model = 37..<53, point = (good.count - 67)..<(good.count - 35), end = (good.count - 32)..<good.count
     for index in good.indices where !model.contains(index) && !(33..<37).contains(index) {
       var bad = good
