@@ -450,6 +450,14 @@ fi
 root pkill -KILL -u "$user" -x secret || true
 expect "without a chip, it says so" "the passphrase locks each vault" "$(lines)"
 expect "a passphrase can be prepared there" "proposed(" "$(ask create)"
+# Preparing one takes a moment, and the service is asked to end in the middle of it.
+ask create >"$work/last" 2>&1 &
+last=$!
+sleep 0.15
+root systemctl stop secret.socket secret.service
+wait $last || true
+expect "it finishes that before it ends" "proposed(" "$(cat "$work/last")"
+start
 expect "a copy cannot even connect" "without the permission" "$(run "$copy" ask status)"
 root chmod 666 /run/secret.socket
 expect "and is refused if it could" "refused: " "$(run "$copy" raw /run/secret.socket "$number")"
