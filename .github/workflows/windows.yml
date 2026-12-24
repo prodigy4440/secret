@@ -1,0 +1,52 @@
+# Checks the Windows part while it is being built. Goes away once ci.yml covers it.
+name: Windows
+on:
+  push:
+    branches: [feature/windows-service]
+
+permissions:
+  contents: read
+
+concurrency: windows-service
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Build
+        id: build
+        # Swift on Windows sometimes hangs here and does nothing more. Only that is tried again, not an error.
+        run: |
+          for try in 1 2; do
+            status=0
+            timeout -k 10 720 swift build --build-tests -c release -Xswiftc -enable-testing || status=$?
+            if [[ $status != 124 && $status != 137 ]]; then exit "$status"; fi
+            echo "::warning::The build hung (try $try)"
+            taskkill //F //T //IM swift-build.exe || true
+            rm -rf .build
+          done
+          exit 1
+      - name: Test the Windows part
+        run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
+        timeout-minutes: 5
+      - name: Attack the service as another user
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File Integration/windows.ps1 \
+            -Program "$(cygpath -w "$(swift build -c release --show-bin-path)")\\windows-check.exe"
+        timeout-minutes: 8
+      - name: Test the shared part with real files
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
+        timeout-minutes: 12
