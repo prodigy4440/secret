@@ -12,6 +12,7 @@ concurrency: windows-service
 jobs:
   # Small programs that answer a question before anything is built on it.
   trials:
+    if: contains(github.event.head_commit.message, '[trial]')
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +49,7 @@ jobs:
       fail-fast: false
       matrix:
         # The shared part takes long, because each file is really put on the disk.
-        part: [service, vault]
+        part: [service, vault, sabotage]
     runs-on: windows-2022
     timeout-minutes: 35
     defaults:
@@ -62,6 +63,10 @@ jobs:
         with:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
+      # Only for one run: without the limit, its test has to fail.
+      - name: Take away the limit on silent connections
+        if: matrix.part == 'sabotage'
+        run: sed -i 's/unknown.count > Self.maximumUnknown/false/' Sources/VaultWindows/PipeHost.swift && git diff --stat --exit-code && exit 1 || true
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
@@ -71,7 +76,7 @@ jobs:
         shell: pwsh
         run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
       - name: Test the Windows part
-        if: matrix.part == 'service'
+        if: matrix.part != 'vault'
         shell: pwsh
         run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
         timeout-minutes: 5
