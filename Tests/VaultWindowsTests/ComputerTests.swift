@@ -1,0 +1,61 @@
+import Foundation
+import VaultCore
+import XCTest
+
+@testable import VaultWindows
+
+final class ComputerTests: XCTestCase {
+  private let computer = WindowsComputer(keys: ChipKeys())
+
+  /// A shell that runs a program for a while.
+  private func shell() throws -> (shell: Process, child: Int32) {
+    let shell = Process()
+    shell.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe")
+    shell.arguments = ["/c", "ping -n 60 127.0.0.1 >nul"]
+    try shell.run()
+    var child: Int32?
+    _ = wait {
+      child = WindowsComputer.processes().values.first {
+        $0.parent == UInt32(shell.processIdentifier)
+      }.map { Int32($0.number) }
+      return child != nil
+    }
+    return (shell, try XCTUnwrap(child))
+  }
+
+  func testASessionBelongsToTheShell() throws {
+    let first = try shell(), second = try shell()
+    defer {
+      for one in [first, second] {
+        one.shell.terminate()
+        _ = try? windows("taskkill", "/F", "/PID", "\(one.child)")
+      }
+    }
+    let found = try XCTUnwrap(computer.terminal(of: first.child))
+    XCTAssertEqual(found.leader, first.shell.processIdentifier)
+    // `Sessions` asks about the shell itself.
+    XCTAssertEqual(computer.terminal(of: found.leader), found)
+    XCTAssertEqual(computer.terminal(of: first.child), found)
+    XCTAssertNotEqual(computer.terminal(of: second.child), found)
+
+    first.shell.terminate()
+    first.shell.waitUntilExit()
+    XCTAssertTrue(wait { computer.terminal(of: found.leader) == nil })
+    XCTAssertNil(computer.terminal(of: first.child), "its shell is gone")
+  }
+
+  func testNoShell() {
+    for process in [Int32(0), -1, 99_999_999] { XCTAssertNil(computer.terminal(of: process)) }
+    XCTAssertNil(computer.isPresent(1000))
+  }
+
+  func testTimeAsleep() {
+    let before = computer.secondsAsleep()
+    XCTAssertGreaterThanOrEqual(before, 0)
+    Thread.sleep(forTimeInterval: 1.5)
+    XCTAssertLessThan(abs(computer.secondsAsleep() - before), 0.5, "this computer did not sleep")
+    let clock = Service.clock()
+    Thread.sleep(forTimeInterval: 0.2)
+    XCTAssertGreaterThan(Service.clock(), clock)
+  }
+}

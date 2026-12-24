@@ -23,8 +23,25 @@ import PackageDescription
       revision: "df01f95c89b1e93435419ed15ffd51c9d98293db")
   ]
   let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
-  let system: [Target] = []
-  let macTests: [Target.Dependency] = []
+  #if os(Windows)
+    let system: [Target] = [
+      .target(
+        name: "WindowsCalls",
+        linkerSettings: ["advapi32", "kernel32", "ncrypt"].map { .linkedLibrary($0) }),
+      // The isolated service, its connection, files and keys.
+      .target(name: "VaultWindows", dependencies: ["VaultCore", "WindowsCalls"] + crypto),
+      // Stands in for the commands in Integration/windows.ps1.
+      .executableTarget(
+        name: "windows-check", dependencies: ["VaultCore", "VaultWindows", "WindowsCalls"],
+        path: "Integration/windows"),
+      .testTarget(
+        name: "VaultWindowsTests", dependencies: ["VaultCore", "VaultWindows", "VaultTesting"] + crypto),
+    ]
+    let macTests: [Target.Dependency] = ["VaultWindows"]
+  #else
+    let system: [Target] = []
+    let macTests: [Target.Dependency] = []
+  #endif
 #endif
 
 // Spelled out one by one, because older compilers give up on one large expression.
