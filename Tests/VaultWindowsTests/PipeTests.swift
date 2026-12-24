@@ -172,10 +172,12 @@ final class PipeTests: HostTestCase {
     host.seconds = 60
     var silent: [VaultWindows.Pipe] = []
     for _ in 0..<50 { silent.append(try raw()) }
-    XCTAssertEqual(host.silent, 8)
-    XCTAssertThrowsError(try silent.last!.receive(limit: 10, seconds: 5)) {
-      XCTAssertEqual(($0 as? VaultWindows.Pipe.Broken)?.code, 109)
+    for pipe in silent[8...] {
+      XCTAssertThrowsError(try pipe.receive(limit: 10, seconds: 5)) {
+        XCTAssertEqual(($0 as? VaultWindows.Pipe.Broken)?.code, 109)
+      }
     }
+    XCTAssertEqual(host.silent, 8)
     // The earlier ones stay, and once one of them is used there is room again.
     try silent[0].send(Wire.encode(list), seconds: 1)
     _ = try silent[0].receive(limit: 10_000, seconds: 5)

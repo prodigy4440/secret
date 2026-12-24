@@ -160,6 +160,8 @@ final class QuestionTests: HostTestCase {
   }
 
   func testNothingChangesWithoutTheLastConfirmation() throws {
+    // Opens the vault.
+    XCTAssertEqual(names(try client().send(list)), [])
     let before = try vault.ways(uid: 1000)
     screen.answer = {
       if $0.ways.contains(.confirm) { throw Denied("Cancelled") }

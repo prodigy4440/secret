@@ -134,7 +134,8 @@ Remove-Item "$folder\key-log.txt"
 $one = Setup 'security-key'
 $first = Person 'question'
 Picture 'setup'
-Result 'setup says for whom, and warns' ($first -match "Setup of secret for .*\\$env:USERNAME" -and $first -match 'is an administrator') $first
+$name = [regex]::Escape([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+Result 'setup says for whom, and warns' ($first -match "Setup of secret for $name" -and $first -match 'is an administrator') "$first; $name"
 $reply = Person 'helper'
 Result 'the screen has almost no rights' ($reply -eq 'helper: 1 privileges, administrator 0, job 1') $reply
 $reply = Finish (Setup 'passphrase')
@@ -222,8 +223,12 @@ Ask 'a wrong passphrase is asked for again, and the right one approves' '^values
   $null = Person "click $use"
   Start-Sleep 2
   Person 'question'
+  Person 'focus'
   $null = Person "type $words"
+  Person 'count 102'
   $null = Person 'press 13'
+  Start-Sleep 2
+  Person 'shown'
 }
 Result 'the screen said so' ($seen -match 'note: ') $seen
 Ask 'the last way stays' 'only way' { 'nobody is asked' } "setup $me remove-passphrase"
@@ -262,6 +267,11 @@ $reply = Finish (Start-One "$installed\attack.exe" 'limited search') 120
 $reply
 Result 'the search finds what a normal program holds' ($reply -match 'found in attack.exe') ''
 Result 'what is signed is in no program of the user' ($reply -match 'searched \d+ programs, found 1$') ''
+# Here the user is an administrator without UAC, so Windows' own programs run above the limited attacker.
+# Elsewhere they run at the same level, and only this search says what is true there.
+$reply = Finish (Start-One "$installed\attack.exe" 'search same-level') 120
+$reply
+Result 'nor for a program at the level of Windows'' own window' ($reply -match 'CredentialUIBroker.exe: can be read' -and $reply -match 'searched \d+ programs, found 1$') ''
 $holding.Kill()
 Get-Process attack -ErrorAction SilentlyContinue | Stop-Process -Force
 Result 'the question is still open' (-not $one.HasExited) ''
@@ -279,7 +289,9 @@ $one = Request
 $null = Person 'question'
 Small-Stops
 $reply = Finish $one
-Result 'stopping it ends its screen' ($reply -match 'Cancelled' -and (Person 'shown') -eq 'Default') $reply
+Start-Sleep 1
+$shown = Person 'shown'
+Result 'stopping it ends its screen, and the normal desktop comes back' ($reply -match 'Cancelled' -and $shown -eq 'Default') "$reply, $shown"
 $null = Small-Starts
 
 Write-Output '--- Attacks from the same session'

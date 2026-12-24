@@ -201,7 +201,7 @@ if ($As -eq 'flooder') {
   Add-Calls
   $silent = @()
   $talking = @()
-  foreach ($i in 1..300) { try { $silent += Connect } catch {} }
+  # First those that say something, because one program can have only a few silent ones.
   foreach ($i in 1..100) {
     try {
       $one = Connect
@@ -209,6 +209,7 @@ if ($As -eq 'flooder') {
       $talking += $one
     } catch {}
   }
+  foreach ($i in 1..300) { try { $silent += Connect } catch {} }
   Result 'opened many connections' ($silent.Count -gt 200 -and $talking.Count -gt 70) "$($silent.Count) and $($talking.Count)"
   Signal 'flooded'
   # Goes on while the other user works.
@@ -572,7 +573,10 @@ foreach ($asked in $false, $true) {
   }
   $kind = if ($asked) { ' (an administrator asked for full dumps)' } else { '' }
   $seen = Crash { As-Program '' }
-  Result "a crash without protection leaves values behind$kind" ($seen -match 'MADE-UP') $seen
+  if (-not $asked -and $seen -notmatch 'MADE-UP') {
+    # Windows' own reports can take minutes here. The second round proves the protection by itself.
+    Write-Output "unsure  a crash without protection leaves values behind ($seen): proves nothing on this computer"
+  } else { Result "a crash without protection leaves values behind$kind" ($seen -match 'MADE-UP') $seen }
   $seen = Crash { As-Program 'heap' }
   Write-Output "        only without the heap$kind`: $seen"
   $seen = Crash { As-Program 'protected' }

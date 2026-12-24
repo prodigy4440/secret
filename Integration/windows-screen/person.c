@@ -15,6 +15,7 @@
 static FILE *out;
 static volatile LONG typed, nudged, closed;
 static HANDLE ending;
+static HDESK first;
 
 static HWND find(wchar_t *desktop) {
   HDESK now = OpenInputDesktop(0, FALSE, GENERIC_ALL);
@@ -22,8 +23,10 @@ static HWND find(wchar_t *desktop) {
   desktop[0] = 0;
   if (!now) return NULL;
   GetUserObjectInformationW(now, UOI_NAME, desktop, 64 * sizeof(wchar_t), &size);
-  // Commands run in their own thread, which has no window yet.
-  SetThreadDesktop(now);
+  // Commands run in their own thread, which has no window yet. The one before is closed, because an open one
+  // would keep the separate screen alive after its program ended.
+  HDESK before = GetThreadDesktop(GetCurrentThreadId());
+  if (SetThreadDesktop(now) && before != first) CloseDesktop(before);
   return FindWindowW(L"secret-question", NULL);
 }
 
@@ -115,7 +118,7 @@ static void picture(void) {
   fprintf(out, "%d x %d\n", width, height);
 }
 
-static DWORD WINAPI carry_out(void *line) {
+static void one_command(wchar_t *line) {
   wchar_t *command = line, *rest = wcschr(command, L' '), desktop[64];
   if (rest) *rest++ = 0;
   if (!wcscmp(command, L"question")) {
@@ -169,6 +172,11 @@ static DWORD WINAPI carry_out(void *line) {
       press(VK_F13, 1);
     }
     fprintf(out, "%d of 20 keys\n", down);
+  } else if (!wcscmp(command, L"focus")) {
+    HWND window = find(desktop);
+    GUITHREADINFO now = {.cbSize = sizeof now};
+    GetGUIThreadInfo(GetWindowThreadProcessId(window, NULL), &now);
+    fprintf(out, "focus %d, active %d\n", now.hwndFocus ? GetDlgCtrlID(now.hwndFocus) : -1, window && now.hwndActive == window);
   } else if (!wcscmp(command, L"front")) {
     // Windows itself hides what is typed into a window with more rights, so for the control the keys go to
     // a window of the attacker's own level, such as a browser would have.
@@ -230,11 +238,19 @@ static DWORD WINAPI carry_out(void *line) {
     }
   } else if (!wcscmp(command, L"picture")) picture();
   else fprintf(out, "unknown command\n");
+}
+
+static DWORD WINAPI carry_out(void *line) {
+  one_command(line);
+  // Not the one that the whole program began with.
+  HDESK last = GetThreadDesktop(GetCurrentThreadId());
+  if (last != first && SetThreadDesktop(first)) CloseDesktop(last);
   return 0;
 }
 
 static int here(void) {
   ending = CreateEventW(NULL, TRUE, FALSE, NULL);
+  first = GetThreadDesktop(GetCurrentThreadId());
   for (int number = 1;; number++) {
     wchar_t path[100], done[100], line[2000] = L"";
     char bytes[2000] = "";
@@ -246,7 +262,9 @@ static int here(void) {
     MultiByteToWideChar(CP_UTF8, 0, bytes, -1, line, 2000);
     if (!wcscmp(line, L"end")) return 0;
     out = _wfopen(done, L"wb");
-    WaitForSingleObject(CreateThread(NULL, 0, carry_out, line, 0, NULL), INFINITE);
+    HANDLE thread = CreateThread(NULL, 0, carry_out, line, 0, NULL);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
     fclose(out);
     swprintf(path, 100, FOLDER L"%d.done", number);
     MoveFileW(done, path);

@@ -48,6 +48,7 @@ class HostTestCase: XCTestCase {
     let computer = PretendComputer()
     (computer.usesTouchID, computer.securityKeys) = (false, [.windowsHello, .securityKey])
     computer.hasChip = hasChip
+    computer.present = [1000, 1001]
     service = Service(
       vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,
       computer: computer)
