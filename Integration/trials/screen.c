@@ -3,7 +3,9 @@
 //
 //   screen service           the tiny service, which only starts the helper in the user's session
 //   screen helper            the window, first on the normal desktop as a control and then on its own one
-//   screen attack PHASE      a normal user in the same session
+//   screen attack PHASE      a program in the same session, of the session's own user or of another one
+//   screen limited WORDS     starts itself with WORDS as this user, but without an administrator's rights, as
+//                            every program that a user starts from the desktop
 //   screen facts             sessions, and who may open the window station and the normal desktop
 #define COBJMACROS
 #include <windows.h>
@@ -417,7 +419,85 @@ static BOOL CALLBACK count_window(HWND window, LPARAM wanted) {
   return TRUE;
 }
 
+/// Which user this program belongs to, compared with the one whose session this is.
+static void who_am_i(void) {
+  HANDLE token;
+  BYTE buffer[1024];
+  DWORD size, session = 0, elevated = 0;
+  wchar_t *user = NULL, own[200] = L"";
+  DWORD length = 200;
+  ProcessIdToSessionId(GetCurrentProcessId(), &session);
+  WTSQuerySessionInformationW(NULL, session, WTSUserName, &user, &size);
+  GetUserNameW(own, &length);
+  OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
+  BYTE administrators[SECURITY_MAX_SID_SIZE];
+  size = sizeof administrators;
+  CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, administrators, &size);
+  BOOL is_administrator = TRUE;
+  CheckTokenMembership(NULL, administrators, &is_administrator);
+  GetTokenInformation(token, TokenElevation, &elevated, sizeof elevated, &size);
+  GetTokenInformation(token, TokenIntegrityLevel, buffer, sizeof buffer, &size);
+  PSID level = ((TOKEN_MANDATORY_LABEL *)buffer)->Label.Sid;
+  printf("        the attacker is %s, administrator %d, integrity %lx\n",
+    user && !_wcsicmp(user, own) ? "the user of this session" : "another user", is_administrator,
+    *GetSidSubAuthority(level, 0));
+}
+
+/// Windows lets a user's programs change the window station that they share.
+static void open_station(void) {
+  HWINSTA station = OpenWindowStationW(L"WinSta0", FALSE, WRITE_DAC | READ_CONTROL);
+  printf("        change who may use the window station: %s, error %lu\n", station ? "allowed" : "no", station ? 0 : GetLastError());
+  PSECURITY_DESCRIPTOR all = NULL;
+  ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &all, NULL);
+  SECURITY_INFORMATION what = DACL_SECURITY_INFORMATION;
+  if (station && !SetUserObjectSecurity(station, &what, all)) printf("        did not work, error %lu\n", GetLastError());
+}
+
+static int limited(int count, wchar_t **words) {
+  HANDLE own, weak;
+  BYTE group[SECURITY_MAX_SID_SIZE], user[256];
+  DWORD size = sizeof group;
+  CreateWellKnownSid(WinMediumLabelSid, NULL, group, &size);
+  TOKEN_MANDATORY_LABEL label = {{group, SE_GROUP_INTEGRITY}};
+  OpenProcessToken(GetCurrentProcess(), MAXIMUM_ALLOWED, &own);
+  GetTokenInformation(own, TokenUser, user, sizeof user, &size);
+  // Otherwise everything it makes would belong to the administrators, and not to itself.
+  TOKEN_OWNER owner = {((TOKEN_USER *)user)->User.Sid};
+  wchar_t *text, access[300];
+  ConvertSidToStringSidW(owner.Owner, &text);
+  swprintf(access, 300, L"D:(A;;GA;;;SY)(A;;GA;;;%ls)", text);
+  PSECURITY_DESCRIPTOR all;
+  BOOL has, usual;
+  TOKEN_DEFAULT_DACL list;
+  ConvertStringSecurityDescriptorToSecurityDescriptorW(access, SDDL_REVISION_1, &all, NULL);
+  GetSecurityDescriptorDacl(all, &has, &list.DefaultDacl, &usual);
+  if (!CreateRestrictedToken(own, LUA_TOKEN, 0, NULL, 0, NULL, 0, NULL, &weak)
+    || !SetTokenInformation(weak, TokenIntegrityLevel, &label, sizeof label)
+    || !SetTokenInformation(weak, TokenOwner, &owner, sizeof owner)
+    || !SetTokenInformation(weak, TokenDefaultDacl, &list, sizeof list)) {
+    printf("FAILED  limited token (error %lu)\n", GetLastError());
+    return 1;
+  }
+  wchar_t program[MAX_PATH], command[MAX_PATH + 100];
+  GetModuleFileNameW(NULL, program, MAX_PATH);
+  swprintf(command, MAX_PATH + 100, L"\"%ls\" %ls %ls", program, words[2], count > 3 ? words[3] : L"");
+  STARTUPINFOW how = {.cb = sizeof how, .dwFlags = STARTF_USESTDHANDLES, .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE),
+    .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
+  SetHandleInformation(how.hStdOutput, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+  SetHandleInformation(how.hStdError, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+  PROCESS_INFORMATION made;
+  if (!CreateProcessAsUserW(weak, program, command, NULL, NULL, TRUE, 0, NULL, NULL, &how, &made)) {
+    printf("FAILED  start (error %lu)\n", GetLastError());
+    return 1;
+  }
+  DWORD code = 1;
+  WaitForSingleObject(made.hProcess, INFINITE);
+  GetExitCodeProcess(made.hProcess, &code);
+  return (int)code;
+}
+
 static int attack(const wchar_t *phase) {
+  who_am_i();
   int own = !wcscmp(phase, L"own");
   wchar_t path[MAX_PATH], desktop[64] = L"";
   unsigned long process = 0, thread = 0;
@@ -468,6 +548,15 @@ static int attack(const wchar_t *phase) {
   // Pictures
   HDC all_dc = GetDC(NULL);
   int points = seen(all_dc);
+  HWND top = WindowFromPoint((POINT){100, 100});
+  if (!own) {
+    wchar_t kind[60] = L"";
+    unsigned long covering = 0;
+    GetClassNameW(top, kind, 60);
+    GetWindowThreadProcessId(top, &covering);
+    printf("        on top: %s, %ls of process %lu, colour %lx\n", top == window ? "the window" : "another one", kind, covering,
+      GetPixel(all_dc, 100, 100));
+  }
   result("copy the screen", own ? points <= 0 : points > 50, "%d of 100 points", points);
   HDC display = CreateDCW(L"DISPLAY", NULL, NULL, NULL);
   points = seen(display);
@@ -495,6 +584,7 @@ static int attack(const wchar_t *phase) {
 
   // The desktop
   if (own) {
+    open_station();
     struct { const char *what; DWORD access; } rights[] = {
       {"read", DESKTOP_READOBJECTS}, {"write", DESKTOP_WRITEOBJECTS}, {"add a window", DESKTOP_CREATEWINDOW},
       {"add a menu", DESKTOP_CREATEMENU}, {"hook", DESKTOP_HOOKCONTROL}, {"record", DESKTOP_JOURNALRECORD},
@@ -603,6 +693,7 @@ int wmain(int count, wchar_t **words) {
   if (count > 1 && !wcscmp(words[1], L"facts")) return facts();
   if (count > 1 && !wcscmp(words[1], L"helper")) return helper();
   if (count > 2 && !wcscmp(words[1], L"attack")) return attack(words[2]);
+  if (count > 2 && !wcscmp(words[1], L"limited")) return limited(count, words);
   if (count > 1 && !wcscmp(words[1], L"service")) {
     SERVICE_TABLE_ENTRYW table[] = {{(wchar_t *)name, service_main}, {NULL, NULL}};
     return !StartServiceCtrlDispatcherW(table);

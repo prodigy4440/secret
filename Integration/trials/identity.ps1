@@ -1,4 +1,5 @@
-# Only on a disposable Windows computer. identity.c says what it tries.
+# Only on a disposable Windows computer. identity.c says what it tries. Only prints what
+# happened, so a green run says nothing by itself.
 param([string]$Program)
 . "$PSScriptRoot\users.ps1"
 $root = 'C:\IdentityTrial'

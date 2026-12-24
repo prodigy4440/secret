@@ -1,4 +1,5 @@
-# Trial B on GitHub's computers, which have no Hello and no security key: Windows still asks for one.
+# Trial B on GitHub's computers, which have no Hello and no security key: Windows still asks for one. Only prints what
+# happened, so a green run says nothing by itself.
 . "$PSScriptRoot\users.ps1"
 $root = 'C:\HelloTrial'
 New-Item -ItemType Directory $root, "$root-out" | Out-Null
