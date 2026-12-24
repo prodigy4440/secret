@@ -3,17 +3,16 @@ import VaultCore
 
 /// For the parts of the help about the login Keychain and the files of v0.7.0, which only a Mac has.
 private func mac(_ line: String) -> String { hasLoginKeychain ? line + "\n" : "" }
-/// Everywhere else, an administrator sets up how to approve, and no agent can use a credential yet.
+/// Everywhere else, an administrator sets up how to approve, and the user approves each use of an agent.
 private func notMac(_ line: String) -> String { hasLoginKeychain ? "" : line + "\n" }
 
 let usage = """
   secret mcp                            Run the local stdio server
   secret access list | revoke UUID      Manage MCP workspace rules
   secret access revoke --all | --agent AGENT | --workspace FOLDER
-  \(mac("secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]"))\
-  \(mac("                    [--minutes 0..15] [--expires 1h..90d]"))\
-  \(notMac("secret access allow AGENT NAME [--expires 1h..90d]"))\
-  \(notMac("                                       Let an agent see this name. It cannot use a credential here"))\
+  secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
+                      \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
+  \(notMac("secret approve                         Read what an agent asks for, and approve or refuse this one use"))\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
@@ -217,6 +216,7 @@ struct CLI {
     // Only started by itself. See `MCPServer.startAgain`.
     case ("mcp", 3) where !store.native && name == "--continue":
       try await MCPServer(store: store).serve(continuing: args[2])
+    case ("approve", 1) where Platform.agentsWait: try Platform.approveForAgent()
     case ("access", _) where !store.native: try AccessFile().manage(Array(args.dropFirst()), store: store)
     case ("init", _):
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))

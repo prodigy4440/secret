@@ -99,7 +99,7 @@ final class Places {
         let key = try Platform.unlock(lock, handle: handle)
         try ready()
         return key
-      })
+      }, isWanted: { !call.isCancelled }, ready: ready)
   }
 
   /// False once the service has dropped the approval, for example after a revocation.
@@ -338,8 +338,6 @@ final class Places {
         throw Denied(
           "\(request.name) is an authenticator code. Use --otp, or no option to show only its name")
       }
-      // Nothing that has no effect yet is stored, because an update could give it one.
-      guard Platform.asksForAgents || request.kind == .metadata else { throw Denied(ServiceClient.noAgent) }
       var rule = try request.rule(workspace: workspace, policy: entry.rule)
       if rule.action != nil {
         try store.review(rule.reviewText)

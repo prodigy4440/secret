@@ -32,13 +32,15 @@ package struct Approver {
 
   /// Where the user is asked, for a program that was started like this.
   static func terminal(for arguments: [String]) -> () throws -> ControllingTerminal {
-    guard arguments.first != "mcp" else { return { throw Denied(ServiceClient.noAgent) } }
+    guard arguments.first != "mcp" else { return { throw Denied(ServiceClient.lockedForAgent) } }
     return { try ControllingTerminal() }
   }
 
-  /// Shows what the service sent, and nothing that the request itself contains.
+  /// Shows what the service sent, and nothing that the request itself contains. `isShown` if the user has just
+  /// read that.
   package func prove(
-    _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil
+    _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil,
+    isShown: Bool = false
   ) throws -> Proof {
     let terminal = try terminal()
     let end = min(Service.clock() + seconds, challenge.expires)
@@ -46,7 +48,9 @@ package struct Approver {
       if cancellation?.isCancelled == true { throw Denied("Cancelled") }
       guard Service.clock() < end else { throw Denied("Nobody approved this in time") }
     }
-    terminal.show("\nsecret asks for your approval:\n  " + ControllingTerminal.safe(challenge.text))
+    if !isShown {
+      terminal.show("\nsecret asks for your approval:\n  " + ControllingTerminal.safe(challenge.text))
+    }
     if let note = challenge.note { terminal.show(ControllingTerminal.safe(note)) }
 
     var ways: [Way] = []

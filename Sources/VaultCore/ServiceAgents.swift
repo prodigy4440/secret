@@ -32,6 +32,9 @@ extension Service {
     guard let created = rule.created, abs(created.timeIntervalSince(date())) < 120 else {
       throw Failure("New grants must start now and expire")
     }
+    guard rule.minutes == 0 || !computer.usesTerminal else {
+      throw Failure("Here, every use by an agent needs its own approval, so leave out --minutes")
+    }
     guard rule.kind != .otp || EntryKind(rule: entry.rule) == .code else {
       throw Failure("\(rule.name) is not an authenticator code")
     }
@@ -157,6 +160,44 @@ extension Service {
     return leases.isActive(
       grant: grant.id, limits: limits, revision: entry.details.revision,
       connection: peer.connection, now: uptime())
+  }
+
+  // MARK: Where an agent cannot ask
+
+  /// What the user can decide about now. It has no values, only what the user reads and signs.
+  func agentRequests(uid: UserID) throws -> ServiceMessage {
+    guard computer.usesTerminal else { throw Failure("Unsupported message") }
+    // Without a chip, this is how the user opens the vault, so that agents can ask at all.
+    _ = try vault.keys(uid: uid)
+    let waiting = pending.filter {
+      $0.key.uid == uid && $0.value.isUndecided && isAllowed($0.value, uid: uid)
+    }
+    return .agentRequests(
+      waiting.values.sorted { $0.challenge.expires < $1.challenge.expires }
+        .map { AgentRequest(challenge: $0.challenge, request: $0.request) })
+  }
+
+  /// What the user says on a connection of their own. The answer never has the result, only whether this
+  /// worked, or the same question again after a wrong passphrase.
+  func decide(_ id: UUID, _ message: ClientMessage, from peer: Peer) throws -> Reply {
+    guard computer.usesTerminal else { throw Failure("Unsupported message") }
+    switch message {
+    case .waiting, .cancel, .proof: break
+    default: throw Failure("Unsupported message")
+    }
+    let found = pending.first {
+      $0.key.uid == peer.uid && $0.key != peer && $0.value.isUndecided && $0.value.challenge.id == id
+    }
+    guard let (agent, waiting) = found, isAllowed(waiting, uid: peer.uid) else {
+      throw Denied("The agent does not wait for this any more")
+    }
+    pending[agent]?.reader = peer
+    switch message {
+    case .proof(let proof): return try approve(proof, from: agent)
+    case .cancel: refuse(agent)
+    default: break
+    }
+    return .now(.done)
   }
 
   // MARK: Web requests

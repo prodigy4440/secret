@@ -110,6 +110,8 @@ final class CompleteTests: XCTestCase {
   }
 
   func testAccess() {
+    // Elsewhere, no approval covers a later use.
+    let minutes = hasLoginKeychain ? ["--minutes"] : []
     XCTAssertEqual(complete("access "), ["allow", "list", "revoke"])
     XCTAssertEqual(complete("access revoke 5"), [id])
     XCTAssertEqual(complete("access revoke --agent c"), ["claude", "codex"])
@@ -118,11 +120,11 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("access allow codex git"), ["github/token"])
     XCTAssertEqual(
       complete("access allow codex a "),
-      ["--action", "--broker", "--expires", "--fetch", "--minutes", "--otp"])
+      ["--action", "--broker", "--expires", "--fetch"] + minutes + ["--otp"])
     XCTAssertEqual(complete("access allow codex a --otp "), ["--expires"])
     XCTAssertEqual(complete("access allow codex a --action "), [])
     XCTAssertEqual(complete("access allow codex a --action f "), ["--expires"])
-    XCTAssertEqual(complete("access allow codex a --broker "), ["--expires", "--minutes"])
+    XCTAssertEqual(complete("access allow codex a --broker "), ["--expires"] + minutes)
     XCTAssertEqual(complete("access allow codex a --minutes 5 "), ["--broker", "--expires", "--fetch"])
   }
 

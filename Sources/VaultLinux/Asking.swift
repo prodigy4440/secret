@@ -17,8 +17,13 @@ extension Platform {
     approver.terminal = Approver.terminal(for: Array(CommandLine.arguments.dropFirst()))
     return approver
   }
-  /// Whether an agent can use something that needs an approval. Its server has no terminal of its own.
-  package static let asksForAgents = false
+  /// Whether a request of an agent waits until the user runs `secret approve`. The server of an agent has no
+  /// terminal of its own.
+  package static let agentsWait = true
+  package static func approveForAgent() throws {
+    guard let client = try connect(seconds: 30) else { throw Connection.NotRunning() }
+    try AgentApproval(client: client, approver: approver).run()
+  }
 
   package static func prove(
     _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil

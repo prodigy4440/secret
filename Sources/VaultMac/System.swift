@@ -22,7 +22,8 @@ extension Platform {
   }
 
   /// Touch ID and the passphrase have windows that no agent can answer.
-  package static let asksForAgents = true
+  package static let agentsWait = false
+  package static func approveForAgent() throws { throw Failure("Touch ID asks by itself on a Mac") }
 
   /// Shows the service's text to the user, and returns what proves their approval to the service.
   package static func prove(

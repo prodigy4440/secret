@@ -195,6 +195,12 @@ package enum ClientMessage: Codable, Equatable {
   /// From an administrator who sets up how this user approves. Never on a Mac, and only for the few messages
   /// that this takes. The user's own programs cannot send it, so none of them can offer its own key.
   indirect case asUser(UserID, ClientMessage)
+  /// The rest is only for a system that asks in a terminal. What agents wait for, with this user.
+  case agentRequests
+  /// What the user says about the request of an agent with this challenge: `waiting`, `proof` or `cancel`.
+  indirect case forAgent(UUID, ClientMessage)
+  /// From the agent's side, after `waiting` has said that the user approved. Does it, once.
+  case carryOut
 }
 
 package indirect enum ServiceMessage: Codable, Equatable {
@@ -237,8 +243,17 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case result(text: String, audit: String, receipt: UUID?)
   case lock(Data, unlockingHandle: Data)
   case status(version: String, enrolled: Bool, entries: Int)
+  case agentRequests([AgentRequest])
+  /// The user has not decided about the agent's request.
+  case notYet
   case done
   case failed(String, denied: Bool)
+}
+
+/// What an agent asks for, and what has to be signed to approve it.
+package struct AgentRequest: Codable, Equatable {
+  package let challenge: Challenge
+  package let request: ServiceRequest
 }
 
 package struct IsolatedEntry: Codable, Equatable {

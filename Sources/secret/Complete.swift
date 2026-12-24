@@ -36,8 +36,7 @@ struct Completion {
     case ("access", 1) where args[0] == "allow": return agents
     case ("access", 2) where args[0] == "allow": return try safeNames()
     case ("access", 3...) where args[0] == "allow":
-      return Platform.asksForAgents
-        ? grantOptions(Array(args.dropFirst(3))) : args.count == 3 ? ["--expires"] : []
+      return grantOptions(Array(args.dropFirst(3))).filter { $0 != "--minutes" || !Platform.agentsWait }
     case ("agents", 0): return ["install", "list", "verify"]
     case ("agents", 1) where args[0] == "list": return ["--json"]
     case ("agents", 1...) where args[0] == "install": return agents.filter { !args.contains($0) }

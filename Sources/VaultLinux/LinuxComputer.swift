@@ -9,6 +9,7 @@ package struct LinuxComputer: Computer {
   package let staysOpenIfUnknown = true
   /// Another service has to answer.
   package let takesLongToAsk = true
+  package let usesTerminal = true
   package let securityKeys: Set = [SecurityKey.Kind.securityKey]
   /// Nil if the tools for it are not installed. They can come at any time.
   package var fingerReader: (any FingerReader)? {

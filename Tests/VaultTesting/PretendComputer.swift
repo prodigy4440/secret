@@ -12,6 +12,7 @@ package final class PretendComputer: Computer, @unchecked Sendable {
   /// Runs before each answer about a user.
   package var whenAsked: (UserID) -> Void = { _ in }
   package var usesTouchID = true
+  package var usesTerminal = false
   package var securityKeys: Set<SecurityKey.Kind> = []
   package var fingerReader: (any FingerReader)?
 
