@@ -84,7 +84,13 @@ final class CompleteTests: XCTestCase {
   }
 
   func testRunArguments() {
-    XCTAssertEqual(complete("run "), ["--env", "ci-1", "dev"])
+    XCTAssertEqual(complete("run "), ["--clean-env", "--env", "ci-1", "dev"])
+    XCTAssertEqual(complete("run --clean-env "), ["--env", "--keep", "ci-1", "dev"])
+    XCTAssertTrue(complete("run --clean-env --keep HOM").contains("HOME"))
+    XCTAssertFalse(complete("run --clean-env --keep HOME --keep HOM").contains("HOME"))
+    XCTAssertEqual(complete("run --clean-env --keep HOME "), ["--env", "--keep", "ci-1", "dev"])
+    XCTAssertEqual(complete("run --clean-env --env A=app/dev/key "), ["--", "--env"])
+    XCTAssertEqual(complete("run --clean-env dev "), ["--"])
     XCTAssertEqual(complete("run --env "), [])
     XCTAssertEqual(complete("run --env KEY=app/d"), ["KEY=app/dev/key"])
     XCTAssertEqual(
