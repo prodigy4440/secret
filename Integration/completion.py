@@ -3,6 +3,7 @@ import os
 import pathlib
 import pty
 import select
+import shutil
 import subprocess
 import time
 
@@ -85,5 +86,11 @@ for shell, (command, setup) in SHELLS.items():
     os.write(fd, b"exit\n")
     os.close(fd)
     os.waitpid(pid, 0)
+if shutil.which("pwsh"):
+    test = pathlib.Path(__file__).with_name("completion.ps1")
+    result = subprocess.run(["pwsh", "-NoProfile", "-File", test], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+else:
+    print("PowerShell is not installed, so its completion was not tried")
 assert subprocess.run(["./secret", "history"], capture_output=True).stdout == before
 print("Completion checks passed")

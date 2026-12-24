@@ -542,7 +542,7 @@ Your account's history has local events from ~/.local/state/secret/audit.log. Ne
 
 ### Shell completion
 
-For zsh, run `autoload -Uz compinit && compinit` if needed, then `eval "$(secret completions zsh)"`. Bash uses `eval "$(secret completions bash)"`. Fish uses `secret completions fish | source`. Completion covers commands, options, credential names, `.secret.toml` profiles, agents and grant IDs. It reads names only, never prompts and is not logged.
+For zsh, run `autoload -Uz compinit && compinit` if needed, then `eval "$(secret completions zsh)"`. Bash uses `eval "$(secret completions bash)"`. Fish uses `secret completions fish | source`. PowerShell uses `secret completions powershell | Out-String | Invoke-Expression`. Completion covers commands, options, credential names, `.secret.toml` profiles, agents and grant IDs. It reads names only, never prompts and is not logged.
 
 ## Back up and restore
 

@@ -133,7 +133,7 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("validate "), ["ci-1", "dev"])
     XCTAssertEqual(complete("validate dev "), ["--json"])
     XCTAssertEqual(complete("doctor "), ["--json"])
-    XCTAssertEqual(complete("completions "), ["bash", "fish", "zsh"])
+    XCTAssertEqual(complete("completions "), ["bash", "fish", "powershell", "zsh"])
     XCTAssertEqual(complete("history --agent c"), ["claude", "codex"])
     XCTAssertEqual(complete("agents "), ["install", "list", "verify"])
     XCTAssertEqual(complete("agents install o"), ["omp"])

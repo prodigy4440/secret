@@ -39,7 +39,7 @@ struct Completion {
     case ("agents", 0): return ["install", "list", "verify"]
     case ("agents", 1) where args[0] == "list": return ["--json"]
     case ("agents", 1...) where args[0] == "install": return agents.filter { !args.contains($0) }
-    case ("completions", 0): return ["bash", "fish", "zsh"]
+    case ("completions", 0): return ["bash", "fish", "powershell", "zsh"]
     case ("history", 0): return ["--agent"]
     case ("history", 1): return agents
     case ("import", 2): return ["--apply"]
@@ -242,6 +242,31 @@ func completions(_ shell: String) throws -> String {
       end
       complete -c secret -f -a '(__secret_complete)'
       """#
-  default: throw Failure("Choose zsh, bash or fish")
+  case "powershell":
+    // Also for Windows PowerShell 5.1. Without a candidate, PowerShell itself offers files.
+    return #"""
+      Register-ArgumentCompleter -Native -CommandName secret -ScriptBlock {
+        param($current, $command, $cursor)
+        $typed = @($command.CommandElements | Select-Object -Skip 1 |
+            Where-Object { $_.Extent.EndOffset -lt $cursor })
+        $words = @($typed | ForEach-Object { $_.Extent.Text.Trim('"', "'") })
+        $split = [array]::IndexOf($words, '--')
+        if ($split -ge 0) {
+          $start = $typed[$split].Extent.EndOffset + 1
+          $line = $command.Extent.Text.Substring($start - $command.Extent.StartOffset)
+          $line = $line.PadRight($cursor - $start)
+          return [System.Management.Automation.CommandCompletion]::CompleteInput(
+            $line, $cursor - $start, $null).CompletionMatches
+        }
+        $words += "$current".Trim('"', "'")
+        # Older versions leave out an empty word unless it has quotation marks.
+        if (-not $words[-1] -and $PSNativeCommandArgumentPassing -in $null, 'Legacy') { $words[-1] = '""' }
+        $secret = Get-Command secret -CommandType Application | Select-Object -First 1
+        & $secret __complete @words 2>$null | ForEach-Object {
+          [System.Management.Automation.CompletionResult]::new($_)
+        }
+      }
+      """#
+  default: throw Failure("Choose zsh, bash, fish or powershell")
   }
 }

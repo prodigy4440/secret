@@ -58,7 +58,7 @@ let usage = """
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
-  secret completions zsh|bash|fish
+  secret completions zsh|bash|fish|powershell
   secret list [PREFIX] [--json]   List names
   secret search TEXT [--json]     Find names
   secret get NAME                 Print the value
