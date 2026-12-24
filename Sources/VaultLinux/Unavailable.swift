@@ -23,16 +23,6 @@ package enum Platform {
   }
 }
 
-package final class ServiceClient {
-  package var seconds: TimeInterval = 30
-  package var asks = true
-  package func send(_ message: ClientMessage) throws -> ServiceMessage { throw unavailable }
-  package func perform(
-    _ request: ServiceRequest, prove: (Challenge, Data) throws -> Proof,
-    unlock: (_ lock: Data, _ handle: Data) throws -> Data
-  ) throws -> ServiceMessage { throw unavailable }
-}
-
 package enum ServiceCommand {
   package static func run(
     _ args: [String], setUpVault: @escaping () throws -> Void, offerImport: @escaping () throws -> Void
