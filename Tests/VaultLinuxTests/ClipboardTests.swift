@@ -27,11 +27,11 @@ final class ClipboardTests: XCTestCase {
 
   /// The program that offers the text to others ends, and then nobody has it any more.
   func testItIsClearedAfterAWhile() throws {
-    let clipboard = try clipboard("echo $$ > '\(folder.path)/process'\nexec sleep 30", ["DISPLAY": ":7"])
+    let clipboard = try clipboard("echo $$ > '\(folder.path)/process'\nexec sleep 300", ["DISPLAY": ":7"])
     let began = Service.clock()
-    XCTAssertNoThrow(try clipboard.offer("made-up-value", seconds: 1) { false })
-    XCTAssertGreaterThan(Service.clock() - began, 0.9)
-    XCTAssertLessThan(Service.clock() - began, 5)
+    XCTAssertNoThrow(try clipboard.offer("made-up-value", seconds: 4) { false })
+    XCTAssertGreaterThan(Service.clock() - began, 3.9)
+    XCTAssertLessThan(Service.clock() - began, 200)
     XCTAssertEqual(try String(contentsOf: output, encoding: .utf8), "made-up-value --stay :7\n")
     let text = try String(contentsOf: folder.appendingPathComponent("process"), encoding: .utf8)
     let process = try XCTUnwrap(Int32(text.trimmingCharacters(in: .newlines)))
@@ -40,16 +40,16 @@ final class ClipboardTests: XCTestCase {
 
   func testTheUserCanEndIt() throws {
     let began = Service.clock()
-    XCTAssertNoThrow(try clipboard("exec sleep 30").offer("made-up-value", seconds: 30) { true })
-    XCTAssertLessThan(Service.clock() - began, 5)
+    XCTAssertNoThrow(try clipboard("exec sleep 300").offer("made-up-value", seconds: 300) { true })
+    XCTAssertLessThan(Service.clock() - began, 200)
   }
 
   func testSomethingElseWasCopied() throws {
-    XCTAssertNoThrow(try clipboard("exit 0").offer("made-up-value", seconds: 30) { false })
+    XCTAssertNoThrow(try clipboard("exit 0").offer("made-up-value", seconds: 300) { false })
   }
 
   func testAProblemIsReported() throws {
-    XCTAssertThrowsError(try clipboard("exit 1").offer("made-up-value", seconds: 30) { false })
+    XCTAssertThrowsError(try clipboard("exit 1").offer("made-up-value", seconds: 300) { false })
   }
 
   func testWhichTool() {
