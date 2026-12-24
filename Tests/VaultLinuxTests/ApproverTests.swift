@@ -161,6 +161,21 @@ final class ApproverTests: XCTestCase {
       return ""
     }
     try assertApproved()
+    // A broken one does not get in the way.
+    tools.plug([other, key])
+    tools.instead = { arguments, _ in arguments.last == "/dev/hidraw3" ? (1, "", "FIDO_ERR_INTERNAL\n") : nil
+    }
+    try assertApproved()
+    // A name with a line break adds a device that is not there.
+    tools.instead = { arguments, input in
+      guard arguments[0] == "list" else { return nil }
+      let lines =
+        "/dev/hidraw9: vendor=0x1, product=0x1 (\u{1b}[2J\n../../etc: vendor=\n/dev/hidraw12/../x: vendor=\n"
+      return (0, lines + self.tools.answer(arguments, input).output, "")
+    }
+    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw9", "/dev/hidraw3", "/dev/hidraw4"])
+    try assertApproved()
+    XCTAssertFalse(person.shown.contains("\u{1b}"))
     // Two that say nothing without a touch.
     tools.plug([other, key])
     tools.instead = { arguments, _ in

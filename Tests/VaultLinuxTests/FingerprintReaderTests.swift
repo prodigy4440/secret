@@ -4,7 +4,7 @@ import XCTest
 @testable import VaultCore
 @testable import VaultLinux
 
-/// With a stand-in for fprintd's tool. Integration/fingerprint.sh uses the real one.
+/// With a stand-in for fprintd's tool. Integration/linux-approval/test.sh uses the real one.
 final class FingerprintReaderTests: XCTestCase {
   private var folder: URL!
 

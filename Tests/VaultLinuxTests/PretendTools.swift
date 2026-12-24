@@ -4,7 +4,7 @@ import VaultTesting
 @testable import VaultCore
 @testable import VaultLinux
 
-/// Stands in for the tools of libfido2 and the keys that they find. Integration/security-key.sh uses the real
+/// Stands in for the tools of libfido2 and the keys that they find. Integration/linux-approval/test.sh uses the real
 /// ones.
 final class PretendTools: @unchecked Sendable {
   typealias Answer = (status: Int32, output: String, errors: String)

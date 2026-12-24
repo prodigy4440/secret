@@ -26,7 +26,8 @@ struct SecurityKeyTools: Sendable {
   }
 
   /// The keys that are plugged in, such as /dev/hidraw3. What else the tool prints comes from the key and can
-  /// contain anything, so it is not shown.
+  /// contain anything, so it is not shown. A false key could add a line for a device that does not exist. That
+  /// holds up only the setup, and only while it is plugged in.
   func devices(meanwhile: () throws -> Void = {}) throws -> [String] {
     let result = try list.run(["-L"], seconds: 10, meanwhile: meanwhile)
     guard result.status == 0 else { throw Self.problem(result.errors) }
@@ -49,7 +50,12 @@ struct SecurityKeyTools: Sendable {
       _ = try answer(
         Data(count: 32), credential, ["-t", "up=false"], device, seconds: 10, meanwhile: meanwhile)
       return true
-    } catch let problem as Problem { return problem == .otherKey ? false : nil }
+    } catch let problem as Problem {
+      return problem == .otherKey ? false : nil
+    } catch is Failure {
+      // A broken one does not keep the user from another.
+      return nil
+    }
   }
 
   /// Waits for the touch. With `withPIN`, the tool itself asks for the PIN in the terminal.
