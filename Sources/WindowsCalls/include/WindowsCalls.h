@@ -38,7 +38,6 @@ typedef enum {
   win_new,     // must not exist yet
   win_place,   // may exist, and is not emptied
   win_append,
-  win_remove,
   win_flush,   // a file or a folder
 } win_purpose;
 
@@ -67,8 +66,7 @@ uint32_t win_read_some(win_handle file, void *data, uint32_t count, uint32_t *re
 uint32_t win_write_all(win_handle file, const void *data, uint32_t count);
 uint32_t win_empty(win_handle file);
 uint32_t win_flush_now(win_handle file);
-/// The name is free at once, even while another program still reads the file.
-uint32_t win_delete(win_handle file);
+uint32_t win_delete(win_text path);
 /// Returns only when the new name is on the disk.
 uint32_t win_move(win_text from, win_text to, int replacing);
 uint32_t win_make_folder(win_text path, win_text sddl);

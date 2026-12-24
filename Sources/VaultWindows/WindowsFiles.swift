@@ -60,6 +60,9 @@ package struct WindowsFiles: Files {
   private static func isInUse(_ error: UInt32) -> Bool {
     [win_in_use, win_locked_part].contains(Int(error))
   }
+  private static func isMissing(_ error: UInt32) -> Bool {
+    [win_missing, win_no_folder].contains(Int(error))
+  }
   private static func exists(_ error: UInt32) -> Bool {
     [win_file_exists, win_already_exists].contains(Int(error))
   }
@@ -75,11 +78,15 @@ package struct WindowsFiles: Files {
     return error
   }
 
-  private func open(_ file: URL, _ purpose: win_purpose, changing: Bool = false) throws -> Handle? {
+  private func open(_ file: URL, _ purpose: win_purpose) throws -> Handle? {
+    try tryOpen(file, purpose).handle
+  }
+
+  private func tryOpen(_ file: URL, _ purpose: win_purpose) throws -> (error: UInt32, handle: Handle?) {
     let path = wide(try Self.path(file)), access = wide(fileAccess)
     var handle: win_handle?
-    let error = again(changing: changing) { win_open(path, purpose, access, &handle) }
-    return error == 0 ? handle.map(Handle.init) : nil
+    let error = again { win_open(path, purpose, access, &handle) }
+    return (error, error == 0 ? handle.map(Handle.init) : nil)
   }
 
   /// A question that Windows cannot answer now says nothing about the file, so it is not `Damaged`.
@@ -175,9 +182,12 @@ package struct WindowsFiles: Files {
   }
 
   package func state(_ file: URL) -> FileState? {
-    guard let handle = try? open(file, win_look), let info = try? describe(handle),
-      (try? hasName(handle, of: file)) == true
-    else { return nil }
+    guard let (error, handle) = try? tryOpen(file, win_look), !Self.isMissing(error) else { return nil }
+    guard let handle, let info = try? describe(handle), let hasName = try? hasName(handle, of: file) else {
+      // Something is there, although Windows does not say what. It must not look like nothing.
+      return FileState(file: 0, mode: 0, links: 0, owner: 0, size: 0, modified: [0, 0], changed: [0, 0])
+    }
+    guard hasName else { return nil }
     func time(_ time: Int64) -> [Int] {
       // Seconds between 1601 and 1970.
       [Int(time / 10_000_000) - 11_644_473_600, Int(time % 10_000_000) * 100]
@@ -263,9 +273,11 @@ package struct WindowsFiles: Files {
   }
 
   package func delete(_ file: URL) throws {
-    guard let handle = try open(file, win_remove, changing: true), try describe(handle).is_folder == 0,
-      handle.use(win_delete) == 0
-    else { throw Failure("Cannot delete a service file") }
+    let path = wide(try Self.path(file))
+    // Windows would also delete a file whose name differs only in upper and lower case.
+    guard state(file) != nil, again(changing: true, { win_delete(path) }) == 0 else {
+      throw Failure("Cannot delete a service file")
+    }
   }
 
   package func removeFolder(_ folder: URL) throws {

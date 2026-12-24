@@ -125,6 +125,7 @@ final class FilesTests: XCTestCase {
     assertDamaged(try files.place(new, to: upper))
     XCTAssertThrowsError(try write(new, upper))
     XCTAssertThrowsError(try write(new, upper, replacing: false))
+    XCTAssertThrowsError(try files.delete(upper))
     XCTAssertThrowsError(try files.checkFolder(URL(fileURLWithPath: native(root).uppercased() + "x")))
     XCTAssertEqual(try read(lower), old)
     XCTAssertEqual(try files.list(root), ["one.json"])
@@ -196,6 +197,17 @@ final class FilesTests: XCTestCase {
     try windows("icacls", native(root), "/grant", "*S-1-5-32-545:R")
     assertFailure(try files.checkFolder(root))
     assertFailure(try files.makeFolder(root))
+  }
+
+  func testAFileThatNobodyMayOpenIsStillThere() throws {
+    let one = file("one")
+    try write(old, one)
+    try windows("icacls", native(one), "/reset")
+    try windows("icacls", native(one), "/inheritance:r")
+    XCTAssertNotNil(files.state(one))
+    assertFailure(try read(one), "it may be good")
+    try files.delete(one)
+    XCTAssertNil(files.state(one))
   }
 
   func testNewFilesAreOnlyForTheService() throws {

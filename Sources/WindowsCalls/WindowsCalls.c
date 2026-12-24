@@ -126,7 +126,6 @@ uint32_t win_open(win_text path, win_purpose purpose, win_text sddl, win_handle 
   case win_place: access |= FILE_WRITE_DATA; create = OPEN_ALWAYS; break;
   // Without FILE_WRITE_DATA, everything goes to the end.
   case win_append: access |= FILE_APPEND_DATA; create = OPEN_ALWAYS; break;
-  case win_remove: access = DELETE | FILE_READ_ATTRIBUTES; break;
   case win_flush: access |= FILE_WRITE_DATA | FILE_APPEND_DATA; break;
   }
   SECURITY_ATTRIBUTES attributes;
@@ -226,10 +225,8 @@ uint32_t win_empty(win_handle file) {
 
 uint32_t win_flush_now(win_handle file) { return FlushFileBuffers(file) ? 0 : failed(); }
 
-uint32_t win_delete(win_handle file) {
-  FILE_DISPOSITION_INFO_EX how = {FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS};
-  return SetFileInformationByHandle(file, FileDispositionInfoEx, &how, sizeof how) ? 0 : failed();
-}
+// Works also for a file that nobody may open, because the folder allows it. A link goes itself.
+uint32_t win_delete(win_text path) { return DeleteFileW(TEXT16(path)) ? 0 : failed(); }
 
 /// Replaces a file also while another program has it open, if that one lets it be deleted.
 static uint32_t replace(win_text from, win_text to) {
