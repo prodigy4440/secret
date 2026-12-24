@@ -2,8 +2,9 @@
 # Checks what the design for Linux relies on: that no other program of the user can become the real
 # `secret`. Makes accounts and files, so it only runs on a computer that is thrown away afterwards.
 # Also starts the service as systemd would, and tries its keys.
-# Usage: linux.sh --disposable. Needs root or sudo without a password, swift and clang.
-# SWIFT_SDK names an installed static Linux SDK, which makes a program that cannot load any library.
+# Usage: linux.sh --disposable. Needs root or sudo without a password, and clang.
+# It tests the programs in the folder PROGRAMS. Without that, it builds them, and needs Swift with its
+# static SDK for Linux. Integration/linux/Dockerfile has both.
 # If SKIPS is set, only the checks named there may be left out, such as "chip user-namespace".
 set -euo pipefail
 # Some computers start with a mask that lets everybody write.
@@ -16,7 +17,6 @@ cd "$(dirname "$0")/.."
 root() {
   if [[ $(id -u) = 0 ]]; then "$@"; else sudo --preserve-env=SYSTEMD_TPM2_DEVICE,TPM2TOOLS_TCTI "$@"; fi
 }
-scratch=${SCRATCH:-.build}
 work=$(mktemp -d)
 installed=/usr/lib/secret
 user="secret-check-user"
@@ -30,8 +30,9 @@ started=()
 # shellcheck disable=SC2329
 cleanup() {
   for pid in ${started[@]+"${started[@]}"}; do root kill -KILL "$pid" 2>/dev/null || true; done
-  root systemctl stop secret.socket secret.service 2>/dev/null || true
-  root rm -rf "$units/secret.service" "$units/secret.socket" "$key" /var/lib/secret
+  root systemctl stop secret.socket secret.service secret-web.socket 'secret-web@*' 2>/dev/null || true
+  [[ ! ${authority:-} ]] || { root rm -f "$authority"; root update-ca-certificates >/dev/null 2>&1; }
+  root rm -rf "$units/secret.service" "$units/secret-web.socket" "$units/secret-web@.service" "$units/secret.socket" "$key" /var/lib/secret
   root systemctl daemon-reload 2>/dev/null || true
   [[ ! ${chip:-} ]] || root pkill -x swtpm || true
   root pkill -KILL -u "$user,$other,$service" 2>/dev/null || true
@@ -80,19 +81,13 @@ setting /proc/sys/kernel/yama/ptrace_scope 0 || true
 setting /proc/sys/kernel/apparmor_restrict_unprivileged_userns 0 || true
 setting /proc/sys/kernel/core_pattern core || true
 
-echo "Building"
-build=(--scratch-path "$scratch" -c release)
-if [[ ${SWIFT_SDK:-} ]]; then
-  build+=(--swift-sdk "$SWIFT_SDK")
-else
-  # The linker cannot remove unused parts of the C library.
-  build+=(--static-swift-stdlib --disable-dead-strip -Xswiftc -static-executable)
+programs=${PROGRAMS:-}
+if [[ ! $programs ]]; then
+  echo "Building"
+  build=(--scratch-path "${SCRATCH:-.build}" -c release --swift-sdk "$(uname -m)-swift-linux-musl")
+  for product in secret linux-check; do swift build "${build[@]}" --product "$product"; done
+  programs=$(swift build "${build[@]}" --show-bin-path)
 fi
-# The linker warns about functions that could load a library. None of them is used here.
-for product in secret linux-check; do
-  swift build "${build[@]}" --product "$product" 2>&1 | grep -v "warning: \(Using\|the use of\)"
-done
-programs=$(swift build "${build[@]}" --show-bin-path)
 clang -Wall -Werror -o "$work/attack" Integration/linux/attack.c
 clang -shared -fPIC -o "$work/evil.so" Integration/linux/evil.c
 chmod 755 "$work"
@@ -348,7 +343,7 @@ expect "but not after an update, which takes the group from the old file first" 
 }
 
 echo "The service"
-root cp Linux/secret.service Linux/secret.socket $units
+root cp Linux/* $units
 root systemctl daemon-reload
 start() { # stops the service and forgets earlier failures, as after a new start of the computer
   root systemctl stop secret.socket secret.service 2>/dev/null || true
@@ -376,7 +371,7 @@ if [[ $(run env "${loaders[@]}" "$secret" service status) = "The service is runn
 else
   bad "loader variables do nothing to secret"
 fi
-: >"$work/user/backup"
+as "$user" touch "$work/user/backup"
 sleep 60 | as "$user" script -qc "$secret restore $work/user/backup" /dev/null >/dev/null 2>&1 &
 started+=($!)
 sleep 1
@@ -413,6 +408,113 @@ root systemctl kill --signal=KILL secret.service
 sleep 0.5
 expect "it starts again after a crash" "enrolled: false" "$(ask status)"
 echo "        $(systemd-analyze security --no-pager secret.service 2>/dev/null | tail -1)"
+
+echo "Who is there"
+# With everything that the unit of the service forbids. It also hides /tmp.
+root cp "$work/plain" "$installed/plain"
+mapfile -t limits < <(sed -n '/^NoNewPrivileges/,$p' Linux/secret.service | grep -v '^#' | sed 's/^/--property=/')
+present() {
+  root systemd-run --quiet --wait --pipe --collect --property=User="$service" "${limits[@]}" \
+    "$installed/plain" present "$(id -u "$user")" 2>&1
+}
+if systemctl is-active --quiet systemd-logind; then
+  session() { # name, type, desktop, seat
+    root systemd-run --quiet --collect --unit="secret-check-$1" --uid="$user" -p PAMName=login \
+      -E XDG_SESSION_TYPE="$2" -E XDG_SESSION_DESKTOP="$3" -E XDG_SEAT="$4" -E XDG_SESSION_CLASS=user sleep 600
+    sleep 1
+  }
+  lock() { # true or false, as a screen lock does it
+    root busctl call org.freedesktop.login1 \
+      "$(root busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
+        ListSessions | grep -oE "$(id -u "$user") \"$user\" \"[^\"]*\" \"[^\"]*\"" | tail -1 | cut -d'"' -f6)" \
+      org.freedesktop.login1.Session SetLockedHint b "$1"
+  }
+  expect "nobody is logged in" away "$(present)"
+  session text tty "" ""
+  expect "without a desktop" unknown "$(present)"
+  root systemctl stop secret-check-text
+  sleep 1
+  session desktop wayland gnome seat0
+  echo "        $(loginctl show-session "$(loginctl list-sessions --no-legend | awk -v u="$user" '$3 == u {print $1; exit}')" \
+    -p State -p Type -p Class -p Desktop -p Remote -p Seat -p LockedHint | tr '\n' ' ')"
+  expect "at an unlocked GNOME" here "$(present)"
+  lock true
+  expect "at a locked one" away "$(present)"
+  lock false
+  expect "and unlocked again" here "$(present)"
+  root systemctl stop secret-check-desktop
+  sleep 1
+  session other wayland sway seat0
+  expect "at a desktop that may not say so" unknown "$(present)"
+  lock true
+  expect "unless it does" away "$(present)"
+  root systemctl stop secret-check-other
+  sleep 1
+  expect "and nobody is there afterwards" away "$(present)"
+else
+  skip logind "it does not run here"
+fi
+
+echo "The helper for websites"
+root systemctl start secret-web.socket
+if [[ $(systemd-analyze verify $units/secret-web@.service 2>&1) ]]; then
+  bad "the unit: $(systemd-analyze verify $units/secret-web@.service 2>&1)"
+else
+  ok "the unit"
+fi
+authority=/usr/local/share/ca-certificates/secret-check.crt
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+  -keyout "$work/site.key" -out "$work/site.crt" 2>/dev/null
+root cp "$work/site.crt" $authority
+root update-ca-certificates >/dev/null 2>&1
+python3 -I Integration/linux/website.py "$work/site.crt" "$work/site.key" >"$work/site" &
+started+=($!)
+until grep -q ^port "$work/site"; do sleep 0.1; done
+site=https://localhost:$(sed -n 's/^port //p' "$work/site")
+web() { as "$service" timeout 90 "$work/plain" web "$@" 2>&1 || true; }
+expect "it reads" "fetched 200" "$(web GET "$site/")"
+expect "it changes" "POST" "$(web POST "$site/")"
+expect "it refuses a website that nobody vouches for" "refused: " "$(web GET "https://127.0.0.1:${site##*:}/")"
+expect "another user cannot use it" "refused: " "$(run "$work/plain" web GET "$site/")"
+requests=$(wc -l <"$work/site")
+expect "nor can root" "refused: " "$(root "$work/plain" web GET "$site/" 2>&1)"
+if [[ $(wc -l <"$work/site") = "$requests" ]]; then ok "and nothing is sent for them"; else
+  bad "and nothing is sent for them"
+fi
+expect "a redirect to a harmful address is a failure" "refused: " "$(web GET "$site/crash")"
+expect "and unknown after a change" "unknown(" "$(web POST "$site/crash")"
+expect "it really was sent" "POST /crash" "$(cat "$work/site")"
+web POST "$site/endless" >"$work/endless" &
+endless=$!
+sleep 3
+find_helper() {
+  systemctl show -P MainPID \
+    "$(systemctl list-units --plain --no-legend 'secret-web@*' | cut -d' ' -f1 | head -1)"
+}
+helper=$(find_helper)
+account=$(root sed -n 's/^Uid:\t\([0-9]*\).*/\1/p' "/proc/$helper/status")
+if ((account != number && account > 0)); then ok "it has an account of its own"; else
+  bad "it has an account of its own: $account"
+fi
+expect "which cannot open the vault" "Permission denied" \
+  "$(root nsenter -t "$helper" -m setpriv --reuid "$account" --regid "$account" --clear-groups ls /var/lib/secret 2>&1)"
+expect "it starts with no variables of others" "" "$(root cat "/proc/$helper/environ" | tr '\0' '\n' | grep -i proxy)"
+began=$(date +%s%N)
+expect "the service still answers during an endless redirect" "enrolled: false" "$(ask status)"
+if (($(date +%s%N) - began < 2000000000)); then ok "and quickly"; else bad "and quickly"; fi
+wait $endless || true
+expect "whose outcome is unknown" "unknown(" "$(cat "$work/endless")"
+web POST "$site/endless" >"$work/endless" &
+endless=$!
+sleep 1
+root kill -SEGV "$(find_helper)"
+wait $endless || true
+expect "also if the helper crashes" "unknown(status: nil)" "$(cat "$work/endless")"
+sleep 1
+expect "no helper stays" "0 left" "$(systemctl list-units --plain --no-legend 'secret-web@*' | wc -l) left"
+expect "nothing about it was written down" "no lines" \
+  "$(root journalctl --no-pager -o cat -u 'secret-web@*' | grep -E "localhost|token|endless" || echo no lines)"
+echo "        $(systemd-analyze security --no-pager secret-web@.service 2>/dev/null | tail -1)"
 
 echo "Keys"
 enroll() { # account, number of entries

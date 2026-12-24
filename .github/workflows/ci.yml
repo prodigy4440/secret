@@ -122,11 +122,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # With the same Swift and its static SDK as in the container, which the computer does not have.
+      - name: Build
+        if: matrix.where == 'computer'
+        run: |
+          docker build -q -t secret-linux-check Integration/linux
+          docker run --rm -v "$PWD:/src" secret-linux-check bash -c '
+            build="swift build -c release --swift-sdk $(uname -m)-swift-linux-musl"
+            $build --product secret && $build --product linux-check &&
+            mkdir programs && cp $($build --show-bin-path)/{secret,linux-check} programs'
       - name: Attack the connection and start the service on this disposable computer
         if: matrix.where == 'computer'
         run: |
           sudo apt-get install -y strace
-          SKIPS="chip" Integration/linux.sh --disposable
+          PROGRAMS=$PWD/programs SKIPS="chip" Integration/linux.sh --disposable
       - name: The same in a container with a security chip
         if: matrix.where == 'container'
         run: |
