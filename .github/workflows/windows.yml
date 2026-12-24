@@ -26,17 +26,7 @@ jobs:
           swift-build: 6.4.4-RELEASE
       - name: Build
         id: build
-        # Swift on Windows sometimes hangs here and does nothing more. Only that is tried again, not an error.
-        run: |
-          for try in 1 2; do
-            status=0
-            timeout -k 10 720 swift build --build-tests -c release -Xswiftc -enable-testing || status=$?
-            if [[ $status != 124 && $status != 137 ]]; then exit "$status"; fi
-            echo "::warning::The build hung (try $try)"
-            taskkill //F //T //IM swift-build.exe || true
-            rm -rf .build
-          done
-          exit 1
+        run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
       - name: Test the Windows part
         run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
         timeout-minutes: 5
