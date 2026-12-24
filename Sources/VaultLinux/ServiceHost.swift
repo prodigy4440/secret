@@ -5,7 +5,7 @@ import VaultCore
 /// Accepts connections for the service, and recognises each caller before it reads anything from them.
 package final class ServiceHost: @unchecked Sendable {
   /// Of all users together. Linux/secret.service allows enough threads and open files for them.
-  static let maximumTotal = 1024
+  var maximumTotal = 1024
   /// How long the content of a message may take, once it has begun, and an answer until it is read.
   var messageSeconds: TimeInterval = 10
 
@@ -65,7 +65,7 @@ package final class ServiceHost: @unchecked Sendable {
         let caller = try? VerifiedCaller(socket, group: group)
       else { continue }
       let peer = Peer(uid: caller.uid, connection: UUID(), process: caller.process)
-      guard lock.withLock({ !isStopped && !isEnding && total < Self.maximumTotal }),
+      guard lock.withLock({ !isStopped && !isEnding && total < maximumTotal }),
         connections.admit(peer, close: { connection.shut() })
       else { continue }
       lock.withLock { total += 1 }

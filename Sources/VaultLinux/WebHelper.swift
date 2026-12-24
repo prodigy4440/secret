@@ -143,6 +143,8 @@ extension Web {
       },
       send: { url, method, body, token in
         await wait { WebHelper.send(url, method, body, token, open: open) }
-      })
+      },
+      // Linux/secret-web.socket allows 64 helpers for all users together.
+      maximum: 4)
   }
 }

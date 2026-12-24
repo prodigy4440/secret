@@ -2,6 +2,7 @@
 import http.server
 import ssl
 import sys
+import time
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -12,6 +13,9 @@ class Site(http.server.BaseHTTPRequestHandler):
         known = self.headers.get("Authorization") == "Bearer made-up-token"
         if self.path == "/crash":
             self.answer(302, b"", {"Location": "//[::1]:99999/x"})
+        elif self.path == "/slow":
+            time.sleep(10)
+            self.answer(200, b"{}", {})
         elif self.path == "/endless":
             self.send_response(302)
             self.send_header("Location", "https://localhost/other")

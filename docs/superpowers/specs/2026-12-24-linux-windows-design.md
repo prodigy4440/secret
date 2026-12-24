@@ -95,6 +95,7 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 - **With a security chip (TPM 2.0) and systemd 250 or newer:** the system encrypts the index key with the chip and gives it only to the service at start. The service itself needs no access to the chip. The key is not tied to a certain system version, because updates would then lock the user out.
 - **Without a chip:** the passphrase locks the vault, exactly as on a Mac without one. A security key can approve requests there, but does not open the vault.
 - There, the vault locks again when the screen locks. Where that is not known, it stays open for at most 15 minutes after the passphrase, and less if the computer sleeps or `secret lock` runs. Every use still needs its approval.
+- **While there is an `open` entry, only `secret lock` or a new start of the service locks it**, as on a Mac. Neither the screen, sleep nor the 15 minutes do. Any program of the user that starts the real `secret` can then read the values of `open` entries, and see the names and other listed details of every entry, agent access and the history, without an approval. Values of other entries still need theirs.
 - A chip can be cleared, and a virtual machine can lose its own when it is moved. Setup asks for an encrypted backup.
 - The chip does not help if somebody steals the whole computer and its disk is not encrypted.
 
@@ -103,7 +104,7 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 - A systemd service with its own account, started when something connects. Its folder can be read only by that account. It has no network access and as few rights as possible. A small helper with its own account, which cannot read the vault, sends the requests for broker-only entries.
 - **Sessions** use the first process of the terminal and its start time, as on a Mac.
 - **Sleep** is noticed from the difference between two system clocks.
-- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Where the state is not known, including over SSH, `session` entries ask every time.
+- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Another user can fill the system's bus with messages, so that the service gets no answer in time. Somebody who was away then still counts as away. For everybody else the state is not known. Where the state is not known, including over SSH, `session` entries ask every time.
 - Systems without systemd are refused in v0.8.2.
 
 ### Agent access and allowed programs

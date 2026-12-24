@@ -7,11 +7,17 @@ package struct LinuxComputer: Computer {
   package let hasChip: Bool
   /// Few systems say whether the screen is locked, and none does over SSH.
   package let staysOpenIfUnknown = true
+  /// Another service has to answer.
+  package let takesLongToAsk = true
 
-  package init(hasChip: Bool) { self.hasChip = hasChip }
+  /// Only tests change how long the system may take to say who is there.
+  package init(hasChip: Bool, seconds: TimeInterval = 0.5) {
+    self.hasChip = hasChip
+    bus = { try SystemBus(seconds: seconds) }
+  }
 
   // Only tests replace these two.
-  var bus: @Sendable () throws -> SystemBus = { try SystemBus(seconds: 0.5) }
+  var bus: @Sendable () throws -> SystemBus
   var clock: @Sendable (clockid_t) -> Double = Service.seconds
 
   /// The first process of the caller's session decides, because every program in the terminal has it.
@@ -40,9 +46,27 @@ package struct LinuxComputer: Computer {
     return (leader, device, String(fields[19]))
   }
 
+  /// The users who were away when that could last be asked.
+  private final class Away: @unchecked Sendable {
+    private let lock = NSLock()
+    private var users: Set<UserID> = []
+    func contains(_ uid: UserID) -> Bool { lock.withLock { users.contains(uid) } }
+    func set(_ uid: UserID, _ isAway: Bool) {
+      lock.withLock { _ = isAway ? users.insert(uid).inserted : users.remove(uid) != nil }
+    }
+  }
+  private let away = Away()
+
+  /// Another user can fill the bus with messages, so that no answer comes in time. Then somebody who was
+  /// away still is. For everybody else nobody can tell, which ends sessions and limits the time that a vault
+  /// without a chip stays open.
   package func isPresent(_ uid: UserID) -> Bool? {
-    guard let sessions = try? Presence.sessions(of: uid, bus()) else { return nil }
-    return Presence.isPresent(sessions)
+    guard let sessions = try? Presence.sessions(of: uid, bus()) else {
+      return away.contains(uid) ? false : nil
+    }
+    let isPresent = Presence.isPresent(sessions)
+    away.set(uid, isPresent == false)
+    return isPresent
   }
 
   package func secondsAsleep() -> Double {

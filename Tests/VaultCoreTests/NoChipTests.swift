@@ -9,35 +9,54 @@ import XCTest
 @testable import VaultCore
 import VaultTesting
 
+/// The same where another program has to say who is there, as on Linux.
+final class SlowNoChipTests: NoChipTests {
+  override var takesLongToAsk: Bool { true }
+
+  /// Checking a passphrase takes a while, in which the user can leave. Outside a Mac, the tests of the class
+  /// below only run here because this class has one of its own.
+  func testTheUserIsLookedForAgainAfterThePassphrase() throws {
+    try setUpVault()
+    try restart()
+    var asked = 0
+    computer.whenAsked = { _ in asked += 1 }
+    service.checking = { asked = 0 }
+    XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    XCTAssertEqual(asked, 1)
+  }
+}
+
 /// A computer without a security chip. The passphrase locks the vault itself.
-final class NoChipTests: XCTestCase {
-  private let right = "a made-up passphrase"
+class NoChipTests: XCTestCase {
+  var takesLongToAsk: Bool { false }
+  fileprivate let right = "a made-up passphrase"
   private let user = Peer(uid: 501, connection: UUID(), process: 101)
   private let admin = Peer(uid: 0, connection: UUID())
-  private let computer = PretendComputer()
+  fileprivate let computer = PretendComputer()
   private var root: URL!
   private var vault: Vault!
-  private var service: Service!
+  fileprivate var service: Service!
   private var now: TimeInterval = 1000
 
   override func setUpWithError() throws {
     root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     computer.hasChip = false
+    computer.takesLongToAsk = takesLongToAsk
     computer.terminals = [101: .init(leader: 100, started: "1", device: 7)]
     computer.terminals[100] = computer.terminals[101]
     try restart()
   }
   override func tearDown() { try? Disk.remove(root) }
 
-  private func restart(_ files: any Files = Disk.system) throws {
+  fileprivate func restart(_ files: any Files = Disk.system) throws {
     vault = try Vault(root: root, files: files, cleaning: true, sealing: true, isUpdating: { false })
     service = Service(vault: vault, uptime: { self.now }, computer: computer)
     service.costs = { _ in SavedPassphrase.Cost.minimum }
   }
-  private func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
+  fileprivate func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
     try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: peer ?? user))
   }
-  private func bytes(_ text: String) -> Data { Data(text.utf8) }
+  fileprivate func bytes(_ text: String) -> Data { Data(text.utf8) }
   @discardableResult
   private func change(_ proposal: Proposal) throws -> ServiceMessage {
     let reply = try send(.request(.propose(proposal)))
@@ -52,7 +71,7 @@ final class NoChipTests: XCTestCase {
     if case .locked = try send(.request(.list(after: ""))) { return true }
     return false
   }
-  private func setUpVault() throws {
+  fileprivate func setUpVault() throws {
     XCTAssertEqual(try change(.create(bytes(right))), .done)
     XCTAssertTrue(try isLocked(), "the user types it once more")
     XCTAssertEqual(try send(.unlock(bytes(right))), .done)
@@ -183,6 +202,8 @@ final class NoChipTests: XCTestCase {
     now += 3600
     XCTAssertFalse(try isLocked())
     computer.present = nil
+    // Where asking takes long, a list may use an answer from two seconds ago.
+    now += 3
     XCTAssertTrue(try isLocked())
   }
 

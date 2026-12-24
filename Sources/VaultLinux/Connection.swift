@@ -112,6 +112,8 @@ package final class Connection: @unchecked Sendable {
     // In parts, so that a promised length alone takes no memory.
     var part = [UInt8](repeating: 0, count: min(count, 65536))
     while data.count < count {
+      // Also if there is always something to read.
+      guard Service.clock() < end else { throw TooSlow() }
       let got = recv(socket, &part, min(count - data.count, part.count), Int32(MSG_DONTWAIT))
       if got > 0 {
         data += part[..<got]
@@ -124,6 +126,12 @@ package final class Connection: @unchecked Sendable {
       }
     }
     return data
+  }
+
+  /// Reads this much without keeping it.
+  func skip(_ count: Int, until end: TimeInterval) throws {
+    var rest = count
+    while rest > 0 { rest -= try read(min(rest, 65536), until: end).count }
   }
 
   private func wait(for event: Int32, until end: TimeInterval?) throws {

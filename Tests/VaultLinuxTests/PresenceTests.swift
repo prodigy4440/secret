@@ -55,11 +55,18 @@ final class PresenceTests: XCTestCase {
     try? FileManager.default.removeItem(at: folder)
   }
 
+  /// What other users can send in between.
+  private struct Others: @unchecked Sendable {
+    var messages: [Data] = []
+    /// Whether they never stop, so that nothing else comes through.
+    var isFlood: () -> Bool = { false }
+  }
+
   /// Answers everybody with these sessions, or with nothing at some point.
-  private func start(_ sessions: [(uid: UInt32, class: String, session: Session)], silentAt: String = "")
-    throws
-    -> LinuxComputer
-  {
+  private func start(
+    _ sessions: [(uid: UInt32, class: String, session: Session)], silentAt: String = "",
+    others: Others = Others()
+  ) throws -> LinuxComputer {
     let path = folder.appendingPathComponent("bus").path
     listener = try Connection.listen(path)
     let listener = listener
@@ -67,7 +74,8 @@ final class PresenceTests: XCTestCase {
       while true {
         let socket = secret_accept(listener)
         guard socket >= 0 else { return _ = close(listener) }
-        try? Self.serve(Connection(socket), sessions, silentAt)
+        let connection = Connection(socket)
+        Thread { try? Self.serve(connection, sessions, silentAt, others) }.start()
       }
     }.start()
     var computer = LinuxComputer(hasChip: false)
@@ -76,7 +84,9 @@ final class PresenceTests: XCTestCase {
   }
 
   private static func serve(
-    _ connection: Connection, _ sessions: [(uid: UInt32, class: String, session: Session)], _ silentAt: String
+    _ connection: Connection, _ sessions: [(uid: UInt32, class: String, session: Session)],
+    _ silentAt: String,
+    _ others: Others
   ) throws {
     let end = Service.clock() + 5
     func line() throws -> String {
@@ -95,9 +105,9 @@ final class PresenceTests: XCTestCase {
       _ = try connection.read((Int(try start.number()) + 7) / 8 * 8, until: end)
       let body = try connection.read(size, until: end)
       var reader = SystemBus.Reader(body), answer = SystemBus.Writer(), signature = "v"
-      if size == 0, serial == 1 {
+      if serial <= 2 {
         signature = "s"
-        answer.text(":1.7")
+        answer.text(serial == 1 ? ":1.7" : login)
       } else if size == 0 {
         signature = "a(susso)"
         var items = SystemBus.Writer()
@@ -133,16 +143,23 @@ final class PresenceTests: XCTestCase {
         default: bool(one.session.isLocked)
         }
       }
-      // A signal comes first, which is not the answer.
-      try send(4, 0, "s", SystemBus.Writer(), connection, end)
-      try send(2, serial, signature, answer, connection, end)
+      while others.isFlood(), serial > 1 {
+        for message in others.messages { try connection.write(message, until: end) }
+      }
+      for message in others.messages { try connection.write(message, until: end) }
+      let sender = serial <= 2 ? "org.freedesktop.DBus" : login
+      try connection.write(message(2, serial, signature, answer.data, from: sender), until: end)
     }
   }
 
-  private static func send(
-    _ type: UInt8, _ serial: UInt32, _ signature: String, _ body: SystemBus.Writer, _ connection: Connection,
-    _ end: TimeInterval
-  ) throws {
+  /// The connection of logind.
+  private static let login = ":1.4"
+
+  /// `extra` is one more field, of a type that no answer has.
+  private static func message(
+    _ type: UInt8, _ serial: UInt32, _ signature: String, _ body: Data, from sender: String,
+    extra: Data = Data()
+  ) -> Data {
     var fields = SystemBus.Writer()
     fields.data = Data([5])
     fields.signature("u")
@@ -151,14 +168,134 @@ final class PresenceTests: XCTestCase {
     fields.data += [8]
     fields.signature("g")
     fields.signature(signature)
+    fields.align(8)
+    fields.data += [7]
+    fields.signature("s")
+    fields.text(sender)
+    if !extra.isEmpty {
+      fields.align(8)
+      fields.data += extra
+    }
     var message = SystemBus.Writer()
     message.data = Data([UInt8(ascii: "l"), type, 0, 1])
-    message.number(UInt32(body.data.count))
+    message.number(UInt32(body.count))
     message.number(99)
     message.number(UInt32(fields.data.count))
     message.data += fields.data
     message.align(8)
-    try connection.write(message.data + body.data, until: end)
+    return message.data + body
+  }
+
+  /// The numbers in the other order, as a sender may choose. `answer` must not be able to read more.
+  private static func swapped(_ message: Data) -> Data {
+    var bytes = [UInt8](message)
+    bytes[0] = UInt8(ascii: "B")
+    for start in [4, 8, 12] { bytes[start..<start + 4].reverse() }
+    return Data(bytes)
+  }
+
+  /// Everything that another user could try, for every call that is made.
+  private static func strange() -> [Data] {
+    var no = SystemBus.Writer()
+    no.signature("b")
+    no.number(0)
+    // A field that nobody knows, with a list of numbers.
+    let unknown = Data([200, 2]) + Data("ai".utf8) + [0, 0, 0, 0, 0, 0, 0, 0]
+    var all = [
+      message(4, 0, "s", Data(), from: ":1.9"), message(4, 0, "s", Data(), from: ":1.9", extra: unknown),
+    ]
+    all += [Data(count: 3 << 20), Data(count: 200)].flatMap {
+      [message(4, 0, "ay", $0, from: ":1.9"), swapped(message(4, 0, "ay", $0, from: ":1.9"))]
+    }
+    for serial in UInt32(1)...12 {
+      // The first is a signal that looks like an answer. The bus lets nobody send the others.
+      all.append(message(4, serial, "v", no.data, from: ":1.9"))
+      for sender in [":1.9", "org.freedesktop.login1"] {
+        all += [2, 3].map { message($0, serial, "v", no.data, from: sender) }
+      }
+      all.append(message(2, serial, "v", no.data, from: ":1.9", extra: unknown))
+      all.append(message(3, serial, "v", Data(count: 2 << 20), from: ":1.9"))
+    }
+    return all
+  }
+
+  func testMessagesOfOtherUsersChangeNothing() throws {
+    let locked = Session(desktop: "gnome", isLocked: true)
+    for (session, expected) in [(Session(desktop: "gnome"), true), (locked, false)] {
+      var computer = try start([(1000, "user", session)], others: Others(messages: Self.strange()))
+      computer.bus = { [path = folder.appendingPathComponent("bus").path] in
+        // The large ones take a while on a slow computer.
+        try SystemBus(path, listener: getuid(), seconds: 30)
+      }
+      XCTAssertEqual(computer.isPresent(1000), expected)
+      stop()
+    }
+  }
+
+  func testAFloodTakesNoLongerAndLoosensNothing() throws {
+    final class Flood: @unchecked Sendable {
+      private let lock = NSLock()
+      private var value = false
+      var isOn: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+      }
+    }
+    let small = Self.message(4, 0, "s", Data(), from: ":1.9")
+    let large = Self.message(4, 0, "ay", Data(count: 3 << 20), from: ":1.9")
+    let locked = Session(desktop: "gnome", isLocked: true)
+    for (session, during) in [(Session(desktop: "gnome"), nil), (locked, false)] as [(Session, Bool?)] {
+      for message in [small, large] {
+        let flood = Flood()
+        let others = Others(messages: [message], isFlood: { flood.isOn })
+        var computer = try start([(1000, "user", session)], others: others)
+        computer.bus = { [path = folder.appendingPathComponent("bus").path] in
+          try SystemBus(path, listener: getuid(), seconds: flood.isOn ? 0.5 : 30)
+        }
+        XCTAssertEqual(computer.isPresent(1000), !session.isLocked)
+        flood.isOn = true
+        let before = Service.clock()
+        XCTAssertEqual(computer.isPresent(1000), during, "somebody who was away still is")
+        XCTAssertNil(computer.isPresent(1001), "nothing was known about this one")
+        XCTAssertLessThan(Service.clock(), before + 4)
+        flood.isOn = false
+        XCTAssertEqual(computer.isPresent(1000), !session.isLocked)
+        stop()
+      }
+    }
+  }
+
+  func testSomebodyWhoCameBackIsNoLongerAway() throws {
+    var computer = try start([(1001, "user", Session(desktop: "gnome"))])
+    XCTAssertEqual(computer.isPresent(1000), false)
+    let bus = computer.bus
+    computer.bus = { throw Connection.NotRunning() }
+    XCTAssertEqual(computer.isPresent(1000), false)
+    stop()
+    _ = try start([(1000, "user", Session(type: "tty", isRemote: true))])
+    computer.bus = bus
+    XCTAssertNil(computer.isPresent(1000))
+    computer.bus = { throw Connection.NotRunning() }
+    XCTAssertNil(computer.isPresent(1000))
+  }
+
+  /// The bus itself answers for a program that is gone.
+  func testAnErrorOfTheBusIsNoticedAtOnce() throws {
+    let error = Self.message(3, 3, "s", Data(), from: "org.freedesktop.DBus")
+    var computer = try start(
+      [(1000, "user", Session(desktop: "gnome"))], others: Others(messages: [error]))
+    computer.bus = { [path = folder.appendingPathComponent("bus").path] in
+      try SystemBus(path, listener: getuid(), seconds: 30)
+    }
+    let before = Service.clock()
+    XCTAssertNil(computer.isPresent(1000))
+    XCTAssertLessThan(Service.clock(), before + 15)
+  }
+
+  private func stop() {
+    shutdown(listener, Int32(SHUT_RDWR))
+    listener = -1
+    unlink(folder.appendingPathComponent("bus").path)
   }
 
   func testAskingTheBus() throws {
@@ -173,9 +310,7 @@ final class PresenceTests: XCTestCase {
     ] as [([(uid: UInt32, class: String, session: Session)], Bool?)] {
       let computer = try start(sessions)
       XCTAssertEqual(computer.isPresent(1000), expected, "\(sessions)")
-      shutdown(listener, Int32(SHUT_RDWR))
-      listener = -1
-      unlink(folder.appendingPathComponent("bus").path)
+      stop()
     }
   }
 

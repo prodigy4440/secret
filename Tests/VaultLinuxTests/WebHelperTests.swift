@@ -37,6 +37,9 @@ final class WebHelperTests: XCTestCase {
     XCTAssertNil(status.json)
   }
 
+  /// Otherwise a few users could take all helpers that Linux/secret-web.socket allows.
+  func testEachUserGetsFewHelpers() { XCTAssertEqual(connected(to: web()).maximum, 4) }
+
   func testAFailureCarriesNothing() async throws {
     let helper = connected(to: web(fetch: { _, token, _ in throw Failure(token) }))
     do {

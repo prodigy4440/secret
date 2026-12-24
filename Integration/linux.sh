@@ -30,6 +30,7 @@ started=()
 # shellcheck disable=SC2329
 cleanup() {
   for pid in ${started[@]+"${started[@]}"}; do root kill -KILL "$pid" 2>/dev/null || true; done
+  [[ ! ${covered:-} ]] || root umount "$covered"
   root systemctl stop secret.socket secret.service secret-web.socket 'secret-web@*' 2>/dev/null || true
   [[ ! ${authority:-} ]] || { root rm -f "$authority"; root update-ca-certificates >/dev/null 2>&1; }
   root rm -rf "$units/secret.service" "$units/secret-web.socket" "$units/secret-web@.service" "$units/secret.socket" "$key" /var/lib/secret
@@ -68,6 +69,9 @@ setting() { # file, value. Fails if it cannot be changed
 # The output has to contain this, and must not contain the made-up value unless that is what is expected.
 expect() { # what it shows, expected text, output
   if [[ $3 = *"$2"* && ( $2 = made-up-value || $3 != *made-up-value* ) ]]; then ok "$1"; else bad "$1: $3"; fi
+}
+same() { # what it shows, expected text, output
+  if [[ $3 = "$2" ]]; then ok "$1"; else bad "$1: $3"; fi
 }
 as() { # account, command
   # sudo switches core dumps off, which would hide a problem.
@@ -292,17 +296,9 @@ for value in 1 2; do
   fi
 done
 # Without the kernel's help, which an ordinary copy does not get, only the program's own call closes it.
-own_call() {
-  as "$user" bash -c '
-    exec 3<>"$1"
-    "$2" steps "$3" "$4" <&3 >"$5" 2>&1 &
-    pid=$!
-    until grep -q ^started "$5"; do sleep 0.02; done
-    "$6" running $pid
-    kill -KILL $pid' - "$work/go" "$copy" "$socket" "$number" "$work/user/own-call" "$work/attack" 2>/dev/null
-}
-result=$(own_call)
-if [[ ! $result ]]; then ok "it closes itself first of all"; else bad "it closes itself first of all: $result"; fi
+# The rest does not matter, because the copy is refused.
+result=$(steps "$copy" steps started | grep "^started: " || true)
+if [[ $result = "started: " ]]; then ok "it closes itself first of all"; else bad "it closes itself first of all: $result"; fi
 if command -v strace >/dev/null; then
   calls=$(cd / && root strace -f -qq -u "$user" -o "$work/calls" -e trace=prctl,connect,setresgid \
     "$real" "${hello[@]}" 2>&1; root grep -oE 'PR_SET_DUMPABLE, SUID_DUMP_DISABLE|connect\(|setresgid\(' "$work/calls" |
@@ -377,6 +373,31 @@ if [[ $(systemd-analyze verify $units/secret.service 2>&1) ]]; then
 else
   ok "the unit"
 fi
+# What systemd makes of each line in the units, so that none can disappear without being noticed.
+sorted() { tr ' ' '\n' <<<"$1" | sort; }
+wrong=""
+while read -r unit line; do
+  found=$(systemctl show -P "${line%%=*}" "$unit")
+  # systemd gives lists in any order.
+  [[ $(sorted "$found") = "$(sorted "${line#*=}")" ]] || wrong+="$unit: ${line%%=*} is \"$found\". "
+done < <(grep -v '^#' Integration/linux/units.txt)
+for unit in secret.service secret-web@check.service; do
+  calls=" $(systemctl show -P SystemCallFilter $unit) "
+  [[ $calls = *" read "* && $calls != *" "@(chown|mount|ptrace|setpriority)" "* ]] || wrong+="$unit: calls. "
+done
+if [[ ! $wrong ]]; then ok "every restriction of the units"; else bad "every restriction of the units: $wrong"; fi
+covered=/proc/sys/fs/suid_dumpable
+echo 1 >"$work/one"
+if root mount --bind "$work/one" $covered 2>/dev/null; then
+  start
+  ask status >/dev/null
+  expect "it does not start where Linux protects no program" "set fs.suid_dumpable to 0" "$(lines)"
+  root umount $covered
+  covered=""
+else
+  covered=""
+  skip suid-dumpable "it cannot be covered here"
+fi
 start
 expect "nothing runs before somebody connects" inactive "$(systemctl is-active secret.service || true)"
 expect "the service starts and answers" "enrolled: false" "$(ask status)"
@@ -422,6 +443,22 @@ for fact in "NoNewPrivs:	1" "Seccomp:	2" "CapEff:	0000000000000000" "CapBnd:	000
   expect "restricted ($fact)" "$fact" "$facts"
 done
 expect "no network" "network lo only" "network $(root cat "/proc/$main/net/dev" | grep : | cut -d: -f1 | tr -d ' ' | sort | tr '\n' ' ')only"
+closed_to_own() { # what it shows, process. What another program of its account can do to it
+  local ids result control
+  mapfile -t ids < <(root sed -n 's/^[UG]id:\t\([0-9]*\).*/\1/p' "/proc/$2/status")
+  own() { root setpriv --reuid "${ids[0]}" --regid "${ids[1]}" --clear-groups "$@"; }
+  own sleep 60 2>/dev/null &
+  started+=($!)
+  # No message when it is ended.
+  disown
+  sleep 0.5
+  control=$(own "$work/attack" running "$(pgrep -u "${ids[0]}" -x sleep | head -1)")
+  [[ $control = *environ* ]] || bad "$1: an ordinary program is closed too, so this proves nothing: $control"
+  root pkill -KILL -u "${ids[0]}" -x sleep
+  result=$(own "$work/attack" running "$2")
+  if [[ ! $result ]]; then ok "$1"; else bad "$1: $result"; fi
+}
+closed_to_own "it is closed to its own account" "$main"
 inside() { root nsenter -t "$main" -m setpriv --reuid "$service" --regid "$service" --clear-groups "$@" 2>&1 || true; }
 as "$user" script -qc "sleep 30" /dev/null </dev/null >/dev/null 2>&1 &
 sleep 1
@@ -439,7 +476,7 @@ root cp "$work/plain" "$installed/plain"
 mapfile -t limits < <(sed -n '/^NoNewPrivileges/,$p' Linux/secret.service | grep -v '^#' | sed 's/^/--property=/')
 present() {
   root systemd-run --quiet --wait --pipe --collect --property=User="$service" "${limits[@]}" \
-    "$installed/plain" present "$(id -u "$user")" 2>&1
+    "$installed/plain" present "$(id -u "$user")" "${1:-1}" 2>&1
 }
 if systemctl is-active --quiet systemd-logind; then
   # logind refuses a session at the screen without the number of its terminal, if there are such terminals.
@@ -456,7 +493,8 @@ if systemctl is-active --quiet systemd-logind; then
     current=""
     for _ in $(seq 50); do
       current=$(sessions | head -1)
-      if [[ $current ]]; then return; fi
+      # At first it is only "opening".
+      if [[ $current && $(loginctl show-session "$current" -p State --value) = active ]]; then return; fi
       sleep 0.1
     done
     bad "logind did not make the session \"$1\" (terminal \"$number\"), so nothing after it can be checked:"
@@ -490,6 +528,17 @@ if systemctl is-active --quiet systemd-logind; then
   expect "at a locked one" away "$(present)"
   lock false
   expect "and unlocked again" here "$(present)"
+  cp Integration/linux/flood.py "$work/flood.py"
+  as "$other" python3 -I "$work/flood.py" flood >"$work/flood" 2>&1 &
+  started+=($!)
+  until grep -q ready "$work/flood"; do sleep 0.1; done
+  reached=$(as "$service" python3 -I "$work/flood.py" victim)
+  [[ $reached =~ ^reached\ [1-9] ]] || bad "the messages of another user do not arrive, so this proves nothing"
+  same "another user who fills the bus changes nothing" here "$(present 300)"
+  lock true
+  same "nor at a locked screen" away "$(present 300)"
+  lock false
+  root pkill -KILL -u "$other"
   end desktop
   session other wayland sway seat0
   expect "at a desktop that may not say so" unknown "$(present)"
@@ -530,13 +579,19 @@ fi
 expect "a redirect to a harmful address is a failure" "refused: " "$(web GET "$site/crash")"
 expect "and unknown after a change" "unknown(" "$(web POST "$site/crash")"
 expect "it really was sent" "POST /crash" "$(cat "$work/site")"
+find_helper() {
+  systemctl show -P MainPID \
+    "$(systemctl list-units --state=running --plain --no-legend 'secret-web@*' | cut -d' ' -f1 | head -1)"
+}
+web GET "$site/slow" >"$work/slow" &
+slow=$!
+sleep 1
+closed_to_own "it is closed to its own account too" "$(find_helper)"
+wait $slow || true
+expect "and goes on meanwhile" "fetched 200" "$(cat "$work/slow")"
 web POST "$site/endless" >"$work/endless" &
 endless=$!
 sleep 3
-find_helper() {
-  systemctl show -P MainPID \
-    "$(systemctl list-units --plain --no-legend 'secret-web@*' | cut -d' ' -f1 | head -1)"
-}
 helper=$(find_helper)
 account=$(root sed -n 's/^Uid:\t\([0-9]*\).*/\1/p' "/proc/$helper/status")
 if ((account != number && account > 0)); then ok "it has an account of its own"; else
@@ -599,32 +654,26 @@ root systemctl stop secret.socket secret.service
 root rm -rf /var/lib/secret
 expect "a large vault" "made 600 made 3" "$(enroll "$user" 600) $(enroll "$other" 3)"
 start
-wait_for_list() { # prints the longest of 20 lists of the other user, in milliseconds
-  local longest=0 began now i
-  for i in $(seq 20); do
-    began=$(date +%s%N)
-    [[ $(as "$other" "$real" ask list 2>&1) = *"entries("* ]] || { echo "no list ($i)"; return; }
-    now=$((($(date +%s%N) - began) / 1000000))
-    if ((now > longest)); then longest=$now; fi
-  done
-  echo "$longest"
-}
+lists() { as "$1" "$real" lists "$2" "$3" 2>&1; } # account, connections, seconds
+each() { sed -n 's/^lists [0-9]* each //p' <<<"$1"; }
 expect "with a long list" "made-up/entry-599" "$(ask list | cut -c1-2000000)"
-alone=$(wait_for_list)
+large=$(each "$(lists "$user" 1 3)") alone=$(each "$(lists "$other" 1 1)")
 main=$(systemctl show -P MainPID secret.service)
-# As many as one user may have, each with lists as fast as it can.
-for _ in $(seq 64); do
-  as "$user" sh -c 'while :; do "$0" ask list | grep -c entry-599 >>"$1"; "$0" ask create >/dev/null; done' \
-    "$real" "$work/user/lists" 2>/dev/null &
-done
-sleep 5
-busy=$(wait_for_list)
-echo "        the longest wait of another user: $alone ms alone, $busy ms now," \
-  "$(grep -c 1 "$work/user/lists" || true) lists," \
-  "$(root grep -E "Threads|VmHWM" "/proc/$main/status" | tr -s '\t\n ' ' ')"
-lists=$(grep -c 1 "$work/user/lists" || true)
-if [[ $busy =~ ^[0-9]+$ ]] && ((busy < 2000 && lists > 64)); then ok "one user does not hold up another"; else
-  bad "one user does not hold up another: $busy ms, during $lists lists"
+# Almost as many as one user may have, each with one list after the other. And one that prepares passphrases.
+lists "$user" 60 12 >"$work/lists" &
+load=$!
+as "$user" sh -c 'while :; do "$0" ask create >/dev/null; done' "$real" 2>/dev/null &
+started+=($!)
+sleep 2
+busy=$(each "$(lists "$other" 1 5)")
+wait $load || true
+echo "        one large list: $large us. A small one of another user: $alone us alone, $busy us now." \
+  "$(cat "$work/lists"), $(root grep -E "Threads|VmHWM" "/proc/$main/status" | tr -s '\t\n ' ' ')"
+# It may have to wait for one or two of them, but not for all 60, however slow this computer is.
+if [[ $large && $busy && $(cat "$work/lists") =~ ^lists\ [0-9]{2} ]] && ((busy < 10 * large)); then
+  ok "one user does not hold up another"
+else
+  bad "one user does not hold up another"
 fi
 root pkill -KILL -u "$user" || true
 expect "the service is still the same one" "$main" "$(systemctl show -P MainPID secret.service)"

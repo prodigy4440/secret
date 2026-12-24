@@ -18,8 +18,11 @@ package struct Web {
   package var fetch: Fetch
   /// The address, method, body and credential.
   package var send: Send
+  /// How many requests of one user may be under way.
+  package var maximum: Int
 
-  package init(fetch: @escaping Fetch, send: @escaping Send) {
+  package init(fetch: @escaping Fetch, send: @escaping Send, maximum: Int = 16) {
+    self.maximum = maximum
     self.fetch = fetch
     self.send = send
   }
