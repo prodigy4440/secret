@@ -85,22 +85,14 @@ jobs:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
       - run: swift --version
-      - name: Test the shared part
-        # Optimised, because the encryption of backups is slow on purpose.
-        run: swift test --parallel -c release -Xswiftc -enable-testing
+      # Optimised, because the encryption of backups is slow on purpose.
+      - name: Build the shared part
+        run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
         working-directory: .
-      - name: Build the example
-        # Swift on Windows sometimes hangs here and does nothing more. Only that is tried again, not an error.
-        run: |
-          for try in 1 2; do
-            status=0
-            timeout -k 10 360 swift build -c release || status=$?
-            if [[ $status != 124 && $status != 137 ]]; then exit "$status"; fi
-            echo "::warning::The build hung (try $try)"
-            if [[ $RUNNER_OS == Windows ]]; then taskkill //F //T //IM swift-build.exe || true; fi
-            rm -rf .build
-          done
-          exit 1
+      - name: Test the shared part
+        run: swift test --skip-build --parallel -c release -Xswiftc -enable-testing
+        working-directory: .
+      - run: ../build-again.sh swift build -c release
       - run: .build/release/portable check sample.json
   # The rule for main asks for this one, so it fails unless everything passed.
   verify:
