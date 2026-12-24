@@ -16,9 +16,20 @@ extension Program {
     "time", "timeout", "tmux", "ts-node", "tsx", "uv", "uvx", "vi", "vim", "watch", "wish", "xargs",
     "xcrun", "yarn", "zsh",
   ]
+  /// These exist only on Linux.
+  #if os(Linux)
+    private static let others: Set = [
+      "busybox", "bwrap", "chroot", "doas", "flatpak", "ionice", "ld-linux-aarch64.so.1",
+      "ld-linux-x86-64.so.2",
+      "ld.so", "nsenter", "pkexec", "runuser", "setarch", "setpriv", "setsid", "snap", "stdbuf", "strace",
+      "systemd-run", "taskset", "toybox", "unshare",
+    ]
+  #else
+    private static let others: Set<String> = []
+  #endif
 
   /// False if it is matched by the exact hash of its code.
-  package var survivesUpdates: Bool { !identity.hasPrefix("cdhash ") }
+  package var survivesUpdates: Bool { !["cdhash ", "sha256 "].contains(where: identity.hasPrefix) }
 
   /// Whether it is known to run whatever it is told to. Only for a warning, because no list is complete.
   package var runsOthers: Bool {
@@ -27,10 +38,14 @@ extension Program {
     if let name = identity.firstMatch(of: #/^identifier "([^"]+)"/#)?.1.split(separator: ".").last {
       names.append(String(name))
     }
+    // On Linux, the file that it leads to.
+    if let file = identity.firstMatch(of: #/^(?:root|sha256 [0-9a-f]{64}) [^ ]+ .*/(.+)$/#)?.1 {
+      names.append(String(file))
+    }
     return names.contains { name in
       let word = name.lowercased()
       let plain = word.replacing(#/-?[0-9][0-9.]*$/#, with: "")
-      return Self.runners.contains(word) || Self.runners.contains(plain)
+      return Self.runners.contains(word) || Self.runners.contains(plain) || Self.others.contains(word)
     }
   }
 
