@@ -193,9 +193,12 @@ The user decided on 2026-12-24 to offer it like this, with these limits in setup
 ### Service
 
 - A Windows service with its own account, only the rights it needs, and a folder only it and administrators can open. The part that shows the request needs more rights, so it is separate and very small.
+- **A third service sends the requests for broker-only entries.** It has its own account, which cannot open the vault, and only the vault's service can talk to it. For each request it starts a helper with almost no rights, which sees only that request. `Integration/windows.ps1` lets such a helper attack the other helpers, the service and the vault.
 - Programs reach it through a local connection that refuses other computers. `secret` checks that it is talking to the real service before it sends anything.
-- Locking the screen, signing out and sleep lock the vault or end approvals.
+- Locking the screen, signing out and sleep lock the vault or end approvals. The small service that starts the screen also says whether the user sits at the computer.
 - **Sessions** belong to the shell that started `secret`: its process, start time and sign-in. They end when it closes. Another program of the user can pretend to belong to it, so on Windows an open session protects against mistakes, not attacks. Choosing `session` says so. Production entries still ask every time.
+- `secret run` starts the program and waits for it, because Windows cannot put one program in the place of another. It never takes a program from the current folder by itself. It refuses `"`, `%` and line breaks for batch files such as `npm.cmd`, because Windows has no safe way to hand them over.
+- A copied password is left out of the clipboard's history and is not sent to other devices, as far as programs respect Windows' marks for that. Any program of the user can read it until it is cleared.
 - Saving uses its own way of replacing files, with a check after a crash. Windows treats upper and lower case as the same and reserves some names, which is tested.
 
 ### Agent access and allowed programs

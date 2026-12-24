@@ -84,8 +84,10 @@ do {
     let name = Array(arguments[1].utf16) + [0]
     print(LoadLibraryW(name) == nil ? "not found" : "found")
     exit(0)
-  case "web-service" where arguments.count == 2:
-    try WindowsService.run(name: WebAccount.name, sid: WebAccount.sid) { try WebHost(words: arguments[1]) }
+  case "web-service" where arguments.count == 3:
+    try WindowsService.run(name: WebAccount.name, sid: WebAccount.sid) {
+      try WebHost(words: arguments[1], maximum: Int(arguments[2])!)
+    }
     exit(0)
   case "web-helper" where arguments.count == 2: try WebHelper.serve(arguments[1])
   case "web-spy" where arguments.count == 2: spy(arguments[1])
@@ -145,15 +147,17 @@ do {
   case "attack-screen":
     // Runs as the service, which is the only account that may talk to the small one.
     attackScreen()
+  case "run": try Launch.replaceProgram(with: Array(arguments.dropFirst()), path: nil, environment: nil) {}
   case "web" where arguments.count == 4:
     // Runs as the service, which alone may ask the helper. Both at once, and in this order.
     log("web: " + web(arguments[1], arguments[2], Int(arguments[3])!))
   case "present" where arguments.count == 2:
-    // Also while a screen is shown, which waits here for its question.
+    // Also while a screen is shown, which waits here for its question. A second one has to wait.
     func isHere() -> String { InstalledScreen().isPresent(arguments[1]).map(String.init) ?? "unknown" }
-    let first = isHere(), shown = try? InstalledScreen().open(for: arguments[1])
+    let first = isHere(), shown = (0..<2).map { _ in try? InstalledScreen().open(for: arguments[1]) }
     Sleep(2000)
-    log("present: \(first), \(isHere())")
+    // One of them is the small service.
+    log("present: \(first), \(isHere()), \(programs("secret-screen.exe").count) programs")
     withExtendedLifetime(shown) {}
   case "find-key":
     // Runs as the service, to show that `use-key` works for the account that has the key.
@@ -216,6 +220,23 @@ func web(_ method: String, _ url: String, _ count: Int) -> String {
   return answers.all.joined(separator: " | ")
 }
 
+/// The numbers of all running programs with this name.
+func programs(_ name: String) -> [DWORD] {
+  guard let all = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPPROCESS), 0) else { return [] }
+  defer { CloseHandle(all) }
+  var process = PROCESSENTRY32W(), numbers: [DWORD] = []
+  process.dwSize = DWORD(MemoryLayout<PROCESSENTRY32W>.size)
+  var goesOn = Process32FirstW(all, &process)
+  while goesOn {
+    let its = withUnsafeBytes(of: process.szExeFile) {
+      String(decoding: $0.bindMemory(to: UInt16.self).prefix { $0 != 0 }, as: UTF16.self)
+    }
+    if its == name { numbers.append(process.th32ProcessID) }
+    goesOn = Process32NextW(all, &process)
+  }
+  return numbers
+}
+
 /// Takes the place of a helper that a website has taken over. What it finds goes back as the answer.
 func spy(_ number: String) -> Never {
   let pipe = win_pipe_adopt(win_handle(bitPattern: UInt(number)!)!)!
@@ -227,30 +248,21 @@ func spy(_ number: String) -> Never {
   Sleep(3000)
   let own = GetCurrentProcessId()
   var found: [String] = [], others = 0, threads = 0
-  guard let all = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD), 0) else { exit(1) }
-  var process = PROCESSENTRY32W(), thread = THREADENTRY32(), numbers: Set<DWORD> = []
-  process.dwSize = DWORD(MemoryLayout<PROCESSENTRY32W>.size)
-  thread.dwSize = DWORD(MemoryLayout<THREADENTRY32>.size)
-  var goesOn = Process32FirstW(all, &process)
-  while goesOn {
-    let name = withUnsafeBytes(of: process.szExeFile) {
-      String(decoding: $0.bindMemory(to: UInt16.self).prefix { $0 != 0 }, as: UTF16.self)
-    }
-    if name == "windows-check.exe", process.th32ProcessID != own {
-      others += 1
-      numbers.insert(process.th32ProcessID)
-      // End, start a thread, read, write, take handles, look at, look at a little, change the rights.
-      for right: DWORD in [0x1, 0x2, 0x10, 0x20, 0x40, 0x400, 0x1000, 0x40000] {
-        if let open = OpenProcess(right, false, process.th32ProcessID) {
-          // Looking a little at the service that started this one shows nothing of a request.
-          if right != 0x1000 { found.append("process right \(String(right, radix: 16))") }
-          CloseHandle(open)
-        }
+  guard let all = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPTHREAD), 0) else { exit(1) }
+  let numbers = Set(programs("windows-check.exe").filter { $0 != own })
+  for number in numbers {
+    others += 1
+    // End, start a thread, read, write, take handles, look at, change the rights.
+    for right: DWORD in [0x1, 0x2, 0x10, 0x20, 0x40, 0x400, 0x40000] {
+      if let open = OpenProcess(right, false, number) {
+        found.append("process right \(String(right, radix: 16))")
+        CloseHandle(open)
       }
     }
-    goesOn = Process32NextW(all, &process)
   }
-  goesOn = Thread32First(all, &thread)
+  var thread = THREADENTRY32()
+  thread.dwSize = DWORD(MemoryLayout<THREADENTRY32>.size)
+  var goesOn = Thread32First(all, &thread)
   while goesOn {
     if numbers.contains(thread.th32OwnerProcessID) {
       threads += 1

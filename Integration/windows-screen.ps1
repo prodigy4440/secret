@@ -118,9 +118,9 @@ Result "it starts nothing for a wrong message" ($lines.Count -eq 12 -and $right.
 Result 'it still runs, alone' ((Get-Service $small).Status -eq 'Running' -and (Screens) -eq 1) "$(Screens) programs"
 Until { (Get-Service $service).Status -eq 'Stopped' } 60
 $reply = As-Service "present $me"
-Result 'it says that the person is here, also while it shows a screen' ($reply -eq 'present: true, true') $reply
+Result 'it says that the person is here, also while it shows a screen, and shows one at a time' ($reply -eq 'present: true, true, 2 programs') $reply
 $reply = As-Service "present $other"
-Result 'and that another user is not' ($reply -eq 'present: false, false') $reply
+Result 'and that another user is not' ($reply -eq 'present: false, false, 1 programs') $reply
 Until { (Screens) -eq 1 } 20
 Set-Service-Words 'service software nobody'
 Result 'the vault service starts again' (Service-Starts) (Why-Not)
@@ -360,10 +360,10 @@ Write-Output '--- A locked computer'
 $reply = Finish (Request)
 Result 'nobody is asked while the computer is locked' ($reply -match 'locked') $reply
 $reply = As-Service "present $me"
-Result 'and nobody is here' ($reply -eq 'present: false, false') $reply
+Result 'and nobody is here' ($reply -eq 'present: false, false, 1 programs') $reply
 Small-Stops
 $reply = As-Service "present $me"
-Result 'without the small service, nobody knows' ($reply -eq 'present: unknown, unknown') $reply
+Result 'without the small service, nobody knows' ($reply -eq 'present: unknown, unknown, 0 programs') $reply
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output "All checks passed. Proves nothing here: $($script:unproven -join ', ')"
 # On the page of the run too, so that a green result does not hide it.

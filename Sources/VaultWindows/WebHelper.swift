@@ -143,28 +143,23 @@ extension Web {
 
 /// The service that starts a helper for each request.
 package final class WebHost: ServicePart, @unchecked Sendable {
-  private let name: String, owner: String, clients: Pipe.Clients, words: String
-  var maximum = 64
+  private let words: String
+  private let maximum: Int
   private let lock = NSLock()
   private var count = 0
   private var next: Pipe?
   private let stopping: win_handle
 
-  /// `words` start the helper, and the number of its pipe follows them. Only tests, which connect within one
-  /// account, use another name and account.
-  package convenience init(words: String) throws {
-    try self.init(name: WebHelper.pipeName, owner: WebAccount.sid, clients: .vault, words: words)
-  }
-
-  init(name: String, owner: String, clients: Pipe.Clients, words: String) throws {
+  /// `words` start the helper, and the number of its pipe follows them.
+  package init(words: String, maximum: Int = 64) throws {
     guard let event = win_event_new() else { throw Failure("Windows has no resources left") }
-    (self.name, self.owner, self.clients, self.words) = (name, owner, clients, words)
+    (self.words, self.maximum) = (words, maximum)
     stopping = event
   }
   deinit { win_close(stopping) }
 
   package func start() throws {
-    do { next = try Pipe.listen(name, owner: owner, for: clients, first: true) } catch {
+    do { next = try listen(first: true) } catch {
       throw Failure("Another program uses the name of the service's connection")
     }
     Thread { self.accept() }.start()
@@ -178,6 +173,10 @@ package final class WebHost: ServicePart, @unchecked Sendable {
     }
   }
 
+  private func listen(first: Bool) throws -> Pipe {
+    try .listen(WebHelper.pipeName, owner: WebAccount.sid, for: .vault, first: first)
+  }
+
   private func accept() {
     while let pipe = lock.withLock({ next }) {
       let isConnected = (try? pipe.accept()) != nil
@@ -186,7 +185,7 @@ package final class WebHost: ServicePart, @unchecked Sendable {
       while !isReady {
         isReady = lock.withLock {
           guard next != nil else { return true }
-          guard let new = try? Pipe.listen(name, owner: owner, for: clients, first: false) else {
+          guard let new = try? listen(first: false) else {
             return false
           }
           next = new

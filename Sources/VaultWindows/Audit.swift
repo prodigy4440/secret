@@ -44,20 +44,23 @@ package final class Audit {
 
   package static func history() throws -> Data {
     guard hasHistory else { return Data() }
-    do { return try files().read(path, limit: .max) } catch is Damaged {
+    let files = try files()
+    do { return try files.read(path, limit: .max) } catch is Damaged {
       throw Failure("Unsafe audit log")
     } catch { throw Failure("Cannot read audit log") }
   }
 
   package static var hasHistory: Bool { (try? WindowsFiles().state(path)) != nil }
   package static func deleteHistory() throws {
-    do { try files().delete(path) } catch { throw Failure("Could not delete the audit log") }
+    let files = try files()
+    do { try files.delete(path) } catch { throw Failure("Could not delete the audit log") }
   }
 
   private static func record(_ action: String, _ name: String, _ result: String) throws {
     try validate(name)
     let line = "\(ISO8601DateFormatter().string(from: Date())) \(action) \(name) \(result)\n"
-    do { try files().append(Data(line.utf8), to: path) } catch is Damaged {
+    let files = try files()
+    do { try files.append(Data(line.utf8), to: path) } catch is Damaged {
       throw Failure("Unsafe audit log")
     } catch { throw Failure("Audit write failed") }
   }

@@ -102,7 +102,7 @@ func eventually(_ seconds: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
       nonisolated(unsafe) let own = self
       let done = DispatchSemaphore(value: 0)
       Thread {
-        if hidden { _ = eventually { !own.showsWhatIsTyped } }
+        if hidden { XCTAssertTrue(eventually { !own.showsWhatIsTyped }, "it shows what is typed") }
         // What was typed before is thrown away first.
         Thread.sleep(forTimeInterval: 0.3)
         for unit in text.utf16 { for isDown in [true, false] { own.press(unit, isDown) } }

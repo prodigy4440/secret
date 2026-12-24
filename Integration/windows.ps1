@@ -408,11 +408,11 @@ New-Item -ItemType Directory $shared | Out-Null
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 Install-Service "service software $me"
 $web = 'SecretWeb'
-New-Service $web -StartupType Manual -BinaryPathName "`"$installed\windows-check.exe`" web-service web-helper" | Out-Null
+New-Service $web -StartupType Manual -BinaryPathName "`"$installed\windows-check.exe`" web-service web-helper 64" | Out-Null
 & sc.exe config $web obj= "NT SERVICE\$web" | Write-Output
 & sc.exe sidtype $web restricted | Write-Output
 & sc.exe privs $web SeChangeNotifyPrivilege | Write-Output
-function Web-Starts([string]$words = 'web-helper') {
+function Web-Starts([string]$words = 'web-helper 64') {
   if ((Get-Service $web).Status -eq 'Running') { Stop-Service $web }
   & sc.exe config $web binPath= "\`"$installed\windows-check.exe\`" web-service $words" | Out-Null
   & sc.exe start $web | Out-Null
@@ -570,8 +570,19 @@ Result 'a helper ends with its service' (-not (Get-Process -Id $left -ErrorActio
 $reply = End-As-Service
 Result 'and the outcome is unknown' ($reply -match 'unknown\(status: nil\)') $reply
 Expect 'without the service, a change is not sent' '^web: notSent' "POST $url/ 1"
+$null = Web-Starts 'web-helper 1'
+Expect 'it refuses more than its limit' '^web: (fetched 200 .* \| refused: .*|refused: .* \| fetched 200 .*)$' "GET $url/slow 2"
+Stop-Service $web
+$false1 = New-Object IO.Pipes.NamedPipeServerStream($web, 'InOut', 5, 'Byte', 'Asynchronous')
+$waiting = $false1.WaitForConnectionAsync()
+Expect 'a change is not sent to a false one' '^web: notSent' "POST $url/ 1"
+$count = 0
+try { $count = $false1.ReadAsync((New-Object byte[] 100), 0, 100).Result } catch {}
+Result 'which gets nothing' ($count -eq 0) "$count bytes"
+Result 'it does not start beside a false one' (-not (Web-Starts)) ''
+$false1.Dispose()
 # A helper that a website has taken over. Two of them, which also try each other.
-$null = Web-Starts 'web-spy'
+$null = Web-Starts 'web-spy 64'
 Expect 'a taken over helper reaches nothing else' '^web: fetched 200 spied on enough, found nothing \| fetched 200 spied on enough, found nothing$' "GET $url/ 2"
 Stop-Service $web
 & sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
@@ -600,6 +611,18 @@ foreach ($round in 1..6) {
   Stop-It
 }
 Result 'everything that was reported as saved is there' ($saved -gt 12 -and $lost -eq 0) "$lost of $saved lost"
+
+Write-Output '--- Programs that it starts'
+function Pings { @(Get-Process ping -ErrorAction SilentlyContinue).Count }
+$one = Start-Process "$installed\windows-check.exe" 'run ping -n 60 127.0.0.1' -PassThru -WindowStyle Hidden
+Until { (Pings) -eq 1 } 30
+$one.Kill()
+Start-Sleep 1
+Result 'the program ends with the one that started it' ((Pings) -eq 0)
+$one = Start-Process "$installed\windows-check.exe" 'run cmd /c "start /b ping -n 60 127.0.0.1"' -PassThru -WindowStyle Hidden
+Until { $one.HasExited } 30
+Result 'what that program leaves running goes on' ((Pings) -eq 1)
+Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -Force
 
 Write-Output '--- Crashes'
 $errors = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
