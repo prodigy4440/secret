@@ -50,6 +50,7 @@ final class SystemToolTests: XCTestCase {
     let start = Date()
     XCTAssertThrowsError(try shell.run(["-c", "exec sleep 20"], seconds: 0.2)) {
       XCTAssertTrue($0 is SystemTool.TimedOut)
+      XCTAssertEqual("\($0)", "A program of the system did not answer in time")
     }
     // It closes its output, but does not end.
     XCTAssertThrowsError(try shell.run(["-c", "exec sleep 20 >&- 2>&-"], seconds: 0.2)) {

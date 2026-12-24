@@ -113,7 +113,9 @@ struct SystemTool: Sendable {
     }
   }
 
-  struct TimedOut: Error {}
+  struct TimedOut: Error, CustomStringConvertible {
+    var description: String { "A program of the system did not answer in time" }
+  }
 
   #if canImport(Glibc)
     private static let stream = Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue)
