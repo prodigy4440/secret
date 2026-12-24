@@ -1,4 +1,5 @@
 import Foundation
+import LinuxCalls
 import VaultCore
 
 /// A program of the system that ends by itself. It gets no variables except those that this program kept.
@@ -15,20 +16,23 @@ enum Command {
   static func run(
     _ program: String, _ arguments: [String], input: Data = Data(), environment: [String: String] = [:]
   ) throws -> (status: Int32, output: Data, errors: String) {
-    let process = Process(), given = Pipe(), output = Pipe(), errors = Pipe()
+    let process = Process(), output = Pipe(), errors = Pipe()
     process.executableURL = URL(fileURLWithPath: program)
     process.arguments = arguments
     process.environment = environment.merging(["PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"])
     { $1 }
     // The current one may be closed to this user, and then nothing would start.
     process.currentDirectoryURL = URL(fileURLWithPath: "/")
+    // In memory only. With a pipe, a program that ends without reading everything would end this one too.
+    let file = secret_memory_file()
+    guard file >= 0 else { throw Failure("Cannot start \(program)") }
+    let given = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+    try given.write(contentsOf: input)
+    try given.seek(toOffset: 0)
     process.standardInput = given
     process.standardOutput = output
     process.standardError = errors
     do { try process.run() } catch { throw Failure("Cannot start \(program)") }
-    // Little enough to fit, even if nobody reads it.
-    try? given.fileHandleForWriting.write(contentsOf: input)
-    try? given.fileHandleForWriting.close()
     // Both at once, because a program waits while nobody reads one of them.
     final class Text: @unchecked Sendable { var data = Data() }
     let text = Text(), done = DispatchSemaphore(value: 0)

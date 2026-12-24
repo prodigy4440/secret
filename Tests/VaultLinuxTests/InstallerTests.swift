@@ -39,6 +39,20 @@ final class InstallerTests: XCTestCase {
     #endif
   }
 
+  // MARK: Other programs
+
+  func testAProgramMayEndWithoutReadingItsInput() throws {
+    // More than fits into a pipe.
+    let input = Data(repeating: 1, count: 200_000)
+    XCTAssertEqual(try Command.run("/bin/true", [], input: input).status, 0)
+    XCTAssertEqual(try Command.check("/bin/cat", [], input: input), input)
+    XCTAssertEqual(try Command.check("/bin/cat", []), Data())
+    let variables = try Command.check("/usr/bin/env", [], environment: ["A": "1", "PATH": "/tmp"])
+    XCTAssertEqual(
+      Set(String(decoding: variables, as: UTF8.self).split(separator: "\n")),
+      ["A=1", "LC_ALL=C.UTF-8", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"])
+  }
+
   // MARK: Newer credentials
 
   func testRefusesWhatANewerVersionSaved() throws {
