@@ -319,6 +319,12 @@ if ($As -eq 'attacker') {
   Result 'a pipe that allows it can be shared' (-not $one.IsInvalid -and -not $two.IsInvalid)
   Refused 'answer in place of the service' $denied { [Calls]::Listen($service, $null) }
 
+  # Setting up how somebody approves, for themselves or for others
+  Refused 'open the connection for administrators' $denied { Connect -name "${service}Setup" }
+  $own = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $reply = (& "$installed\windows-check.exe" setup $own show) -join "`n"
+  Result 'ask for a setup' ($reply -match 'Only an administrator') $reply
+
   # Programs that Windows gives less than a normal user has. The first pipe lets them in.
   $open = [Calls]::Listen('SecretVaultOpen', 'D:(A;;GA;;;WD)(A;;GA;;;AC)S:(ML;;NW;;;LW)')
   foreach ($isApp in $false, $true) {
@@ -491,6 +497,9 @@ Refuses-To-Start 'one more privilege' 5 'more rights than it needs'
 & sc.exe sidtype $service unrestricted | Out-Null
 Refuses-To-Start 'not restricted to its own files' 5 'more rights than it needs'
 & sc.exe sidtype $service restricted | Out-Null
+& sc.exe config $service obj= 'NT AUTHORITY\LocalService' | Out-Null
+Refuses-To-Start 'another account' 5 'Only Windows starts the service'
+& sc.exe config $service obj= "NT SERVICE\$service" | Out-Null
 Result 'everything restored, it starts' (Service-Starts) (Why-Not)
 Result 'nothing was lost' ((Client 'list') -eq 'entries: made-up/entry')
 Stop-It
@@ -572,14 +581,18 @@ foreach ($asked in $false, $true) {
     Set-ItemProperty "$errors\LocalDumps" DumpType 2 -Type DWord
   }
   $kind = if ($asked) { ' (an administrator asked for full dumps)' } else { '' }
-  $seen = Crash { As-Program '' }
+  # Windows sometimes writes nothing at all.
+  foreach ($i in 1..3) {
+    $seen = Crash { As-Program '' }
+    if ($seen -match 'MADE-UP') { break }
+  }
   if (-not $asked -and $seen -notmatch 'MADE-UP') {
     # Windows' own reports can take minutes here. The second round proves the protection by itself.
     Write-Output "unsure  a crash without protection leaves values behind ($seen): proves nothing on this computer"
   } else { Result "a crash without protection leaves values behind$kind" ($seen -match 'MADE-UP') $seen }
   $seen = Crash { As-Program 'heap' }
   Write-Output "        only without the heap$kind`: $seen"
-  $seen = Crash { As-Program 'protected' }
+  $seen = Crash { foreach ($i in 1..3) { As-Program 'protected' } }
   Result "a protected program leaves nothing$kind" ($seen -match '^0 dumps.*with: $') $seen
   Set-Service-Words "service crash $me"
   $seen = Crash { $null = Service-Starts }
