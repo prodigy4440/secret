@@ -10,7 +10,25 @@ permissions:
 concurrency: windows-service
 
 jobs:
+  # Small programs that answer a question before anything is built on it.
+  trials:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\screen.c /Fe:screen.exe user32.lib gdi32.lib advapi32.lib wtsapi32.lib
+      - name: Screen
+        shell: powershell
+        run: Integration/trials/screen.ps1 -Program screen.exe
   windows:
+    # Not while a trial is being worked on.
+    if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
     strategy:
       fail-fast: false
       matrix:
