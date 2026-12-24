@@ -60,6 +60,9 @@ package enum Installer {
   /// Where the archive makes the command available. A package has its own link in /usr/bin.
   static let link = "/usr/local/bin/secret"
   package static let data = "/var/lib/secret"
+  /// Whose vaults were in `data`, one number in each line. Beside the key and not in `data`, which can be on
+  /// a disk that is missing for a while. Then nothing may be taken for deleted.
+  static let known = "/etc/credstore.encrypted/secret.vaults"
   static let account = "secret-service"
   /// Without members. The kernel gives it to the installed program, which is how the service knows it.
   static let group = "secret-client"
@@ -69,9 +72,10 @@ package enum Installer {
   package static var isInstalled: Bool { exists(program) }
   package static var isUnfinished: Bool { exists(changing) }
 
+  /// Also true if that is unclear, for example because of a damaged disk.
   package static func exists(_ path: String) -> Bool {
     var info = stat()
-    return lstat(path, &info) == 0
+    return lstat(path, &info) == 0 || errno != ENOENT
   }
 
   // MARK: Before a change
@@ -91,10 +95,13 @@ package enum Installer {
     umask(0o022)
   }
 
-  /// From here, Ctrl-C would only leave something half done. If this program ends anyway, the next one
-  /// goes back first.
-  private static func ignoreSignals() {
-    for number in [SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGQUIT, SIGTSTP] { signal(number, SIG_IGN) }
+  /// Ctrl-C would only leave something half done here. If this program ends anyway, the next one goes back
+  /// first. Afterwards everything is as before, because a program that takes the place of this one would
+  /// ignore them too.
+  private static func ignoringSignals<T>(_ work: () throws -> T) rethrows -> T {
+    let before = [SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGQUIT, SIGTSTP].map { ($0, signal($0, SIG_IGN)) }
+    defer { for (number, action) in before { signal(number, action) } }
+    return try work()
   }
 
   // MARK: Install, update and go back
@@ -104,9 +111,13 @@ package enum Installer {
   package static func apply(_ source: Source) throws -> ServiceKey.Holder? {
     try begin()
     try SuitableComputer().check()
-    ignoreSignals()
+    return try ignoringSignals { try change(to: source) }
+  }
+
+  private static func change(to source: Source) throws -> ServiceKey.Holder? {
     try recover()
     let new = try facts(of: source)
+    try checkVaults()
     try DataFormat.check(URL(fileURLWithPath: data), supported: new.data)
     let before = exists(program) ? try InstallRecord.read(record) : nil
     let parent = (folder as NSString).deletingLastPathComponent
@@ -124,7 +135,7 @@ package enum Installer {
     try sync(next)
     try Platform.reached(.prepared)
     // Nothing to compare with if the old version no longer works. Updating may be the repair.
-    let entries = before == nil ? nil : try? health().entries
+    let earlier = before == nil ? nil : try? state()
     if before != nil { try keep() }
     try Platform.reached(.kept)
     try write(Data(), to: changing)
@@ -133,15 +144,15 @@ package enum Installer {
       try Platform.reached(.marked)
       try stop()
       try Platform.reached(.stopped)
-      // A program that has the old file open could otherwise still start it and be recognised.
       if exists(program) { try strip(program) }
       try Platform.reached(.stripped)
-      guard rename(next + "/secret", program) == 0 else { throw Failure("Cannot replace \(program)") }
+      try replaceProgram(with: next + "/secret")
       try activate(next)
       try Platform.reached(.replaced)
       try start()
       try Platform.reached(.started)
-      try waitForHealth(new.version, entries: entries ?? 0)
+      try waitForHealth(new.version, since: earlier)
+      try noteVaults()
       try Platform.reached(.healthy)
     } catch {
       do { try recover() } catch let second {
@@ -176,9 +187,8 @@ package enum Installer {
     // The first installation. Nothing was there before.
     guard exists(old) else { return try removeFiles() }
     try stop()
-    if exists(program) { try strip(program) }
     if exists(old + "/secret") {
-      guard rename(old + "/secret", program) == 0 else { throw Failure("Cannot restore \(program)") }
+      try replaceProgram(with: old + "/secret")
       // Nothing happens if both names are for the same file. Then the second one is still there.
       try remove(old + "/secret")
     }
@@ -186,7 +196,7 @@ package enum Installer {
     try permit(program)
     try start()
     // A version that did not work before does not have to work now.
-    try? waitForHealth(InstallRecord.read(record)?.version, entries: 0)
+    try? waitForHealth(InstallRecord.read(record)?.version, since: nil)
     try remove(changing)
     try sync(folder)
     try tidy()
@@ -212,7 +222,8 @@ package enum Installer {
 
   private static func stage(_ source: Source, _ facts: InstallRecord) throws {
     try removeTree(next)
-    try makeFolder(next)
+    // Closed, because nobody may start the new program before it is in its place.
+    try makeFolder(next, mode: 0o700)
     try makeFolder(next + "/units")
     // This very file, even if another one has taken its name since. Root reads nothing else from the folder
     // of a download, because others may be able to change that.
@@ -292,11 +303,18 @@ package enum Installer {
     try sync(path)
   }
 
+  /// Before a program is replaced or deleted. Somebody who still has its file open could otherwise start it
+  /// later, and the service would accept it.
   private static func strip(_ path: String) throws {
     guard chmod(path, 0o755) == 0, lchown(path, 0, 0) == 0 else {
       throw Failure("Cannot take the permission from \(path)")
     }
     try sync(path)
+  }
+
+  private static func replaceProgram(with new: String) throws {
+    if exists(program) { try strip(program) }
+    guard rename(new, program) == 0 else { throw Failure("Cannot replace \(program)") }
   }
 
   /// SELinux, as on Fedora, looks at a label that depends on where a file is.
@@ -338,8 +356,9 @@ package enum Installer {
 
   /// Only while there is no vault, because each one is locked in the way that was chosen first.
   private static func prepareKey() throws -> ServiceKey.Holder? {
-    guard !exists(ServiceKey.file.path), try vaults().isEmpty else { return nil }
-    return try ServiceKey.setUp()
+    // Perhaps from an installation that did not succeed. Nobody was told about it then.
+    if exists(ServiceKey.file.path) { return (try? vaults())?.isEmpty == true ? .chip : nil }
+    return try vaults().isEmpty ? ServiceKey.setUp() : nil
   }
 
   // MARK: Service
@@ -365,20 +384,43 @@ package enum Installer {
   }
 
   /// Asks through the installed program, because the service refuses every other one. Counts for all users.
-  private static func health() throws -> (version: String, entries: Int) {
+  private static func health() throws -> (version: String, readable: Int) {
     let answer = String(decoding: try Command.check(program, ["service", "health"]), as: UTF8.self)
     let fields = answer.split(whereSeparator: \.isWhitespace)
-    guard fields.count == 2, let entries = Int(fields[1]) else { throw Failure("Unexpected answer") }
-    return (String(fields[0]), entries)
+    guard fields.count == 2, let readable = Int(fields[1]) else { throw Failure("Unexpected answer") }
+    return (String(fields[0]), readable)
   }
 
-  private static func waitForHealth(_ version: String?, entries: Int) throws {
+  /// Everybody with a vault, and how much of what is on the disk the service cannot read. The number says
+  /// something only in comparison, because the service also counts the vaults themselves. What somebody
+  /// deletes changes nothing here, because it is missing on both sides.
+  private struct State {
+    let version: String
+    let users: Set<UserID>
+    let unread: Int
+  }
+
+  private static func state() throws -> State {
+    for _ in 0..<10 {
+      let before = try vaults(), service = try health(), after = try vaults()
+      // Otherwise somebody has just saved or deleted something.
+      guard before.elementsEqual(after, by: ==) else { continue }
+      return State(
+        version: service.version, users: Set(after.map(\.user)),
+        unread: after.reduce(0) { $0 + $1.entries } - service.readable)
+    }
+    throw Failure("The credentials are changing all the time")
+  }
+
+  /// Compares with the state before, if that is known.
+  private static func waitForHealth(_ version: String?, since earlier: State?) throws {
     let end = Service.clock() + 20
     while true {
       do {
-        let now = try health()
-        guard now.version == version else { throw Failure("Another version answered") }
-        guard now.entries >= entries else {
+        guard try health().version == version else { throw Failure("Another version answered") }
+        guard let earlier else { return }
+        let now = try state()
+        guard now.users.isSuperset(of: earlier.users), now.unread <= earlier.unread else {
           throw Failure("Version \(now.version) cannot read all credentials")
         }
         return
@@ -395,7 +437,10 @@ package enum Installer {
 
   /// Everybody who was set up, and their credentials, including damaged ones. Counted without opening
   /// anything. A folder that cannot be read is an error, because then nobody could be told what is in it.
-  package static func vaults(in data: String = data) throws -> [(user: UserID, entries: Int)] {
+  package static func vaults(
+    in data: String = data, known: String = known
+  ) throws -> [(user: UserID, entries: Int)] {
+    try checkVaults(in: data, known: known)
     let users = data + "/users"
     guard exists(users) else { return [] }
     return try FileManager.default.contentsOfDirectory(atPath: users).sorted().map { name in
@@ -405,6 +450,40 @@ package enum Installer {
       guard exists(folder.path) else { return (user, 0) }
       return (user, try SealedVault(folder: folder, files: DiskFiles(owner: nil), uid: user).count())
     }
+  }
+
+  /// Fails if vaults are missing that were there before.
+  static func checkVaults(in data: String = data, known: String = known) throws {
+    guard let users = try knownUsers(known) else { return }
+    guard ([""] + users.map { "/\($0)" }).allSatisfy({ exists(data + "/users" + $0) }) else {
+      throw Failure(
+        "\(data) does not have all credentials that were kept there. Perhaps its disk is not connected. "
+          + "Nothing was deleted. Only if they are gone for ever, run sudo rm \(known) and try again")
+    }
+  }
+
+  /// Nil if there was no service yet.
+  private static func knownUsers(_ known: String) throws -> [UserID]? {
+    guard exists(known) else { return nil }
+    guard let text = FileManager.default.contents(atPath: known) else {
+      throw Failure("Cannot read \(known)")
+    }
+    return try String(decoding: text, as: UTF8.self).split(separator: "\n").map {
+      guard let user = UserID($0) else { throw Failure("\(known) is damaged") }
+      return user
+    }
+  }
+
+  /// Remembers who has a vault now. The folder of the service is there as soon as it has answered.
+  private static func noteVaults() throws {
+    try checkVaults()
+    let users = try FileManager.default.contentsOfDirectory(atPath: data + "/users").compactMap(UserID.init)
+    let folder = (known as NSString).deletingLastPathComponent
+    if !exists(folder) { try makeFolder(folder, mode: 0o700) }
+    try remove(known + ".tmp")
+    try write(Data(users.sorted().map { "\($0)\n" }.joined().utf8), to: known + ".tmp")
+    guard rename(known + ".tmp", known) == 0 else { throw Failure("Cannot save \(known)") }
+    try sync(folder)
   }
 
   /// Makes a vault for a user of a computer with a key from systemd. Runs as the service, so that every
@@ -421,27 +500,30 @@ package enum Installer {
         "--property=LoadCredentialEncrypted=" + ServiceKey.name, "--property=PrivateNetwork=yes",
         "--property=NoNewPrivileges=yes", program, "service", "make-vault", "\(user)",
       ])
+    try noteVaults()
     return true
   }
 
   // MARK: Remove
 
-  /// `deleting` also removes everybody's credentials. Otherwise they stay, with their key and the account
-  /// that they belong to, and a new installation finds them.
+  /// `deleting` also removes everybody's credentials, the key and the account that they belong to. Nothing
+  /// else ever removes those two, because vaults may come back, for example with a disk or from a copy.
   package static func uninstall(deleting: Bool) throws {
     try begin()
-    ignoreSignals()
-    if deleting {
-      try stop()
-      // The key first. If this is interrupted, nothing that is left can be read by accident.
-      try remove(ServiceKey.file.path)
-      try removeTree(data)
+    try ignoringSignals {
+      if deleting {
+        try stop()
+        // The key first. If this is interrupted, nothing that is left can be read by accident.
+        try remove(ServiceKey.file.path)
+        try remove(known)
+        try removeTree(data)
+      }
+      try removeFiles(andAccount: deleting)
     }
-    try removeFiles()
   }
 
   /// The program goes last, so that it can finish the rest after an interruption.
-  private static func removeFiles() throws {
+  private static func removeFiles(andAccount: Bool = false) throws {
     try stop()
     if exists(units + "/secret.socket") {
       _ = try? Command.run("/usr/bin/systemctl", ["disable", "--quiet"] + sockets)
@@ -451,13 +533,13 @@ package enum Installer {
     for path in ["/run/secret.socket", "/run/secret-web.socket"] { try remove(path) }
     try systemctl(["daemon-reload"])
     if exists(program) { try strip(program) }
+    for path in [previous, old, next] { try removeTree(path) }
     // What cannot be read stays, because it may be somebody's vault. Without one, only settings are left.
     if let vaults = try? vaults(), vaults.isEmpty {
+      try remove(known)
       try removeTree(data)
-      try remove(ServiceKey.file.path)
-      try removeAccount()
     }
-    for path in [previous, old, next] { try removeTree(path) }
+    if andAccount { try removeAccount() }
     try unlinkCommand()
     for path in [record, program, changing] { try remove(path) }
     // Fails if a package still has files there, and then it stays.
@@ -503,8 +585,8 @@ package enum Installer {
     }
   }
 
-  private static func makeFolder(_ path: String) throws {
-    guard mkdir(path, 0o755) == 0 else {
+  private static func makeFolder(_ path: String, mode: mode_t = 0o755) throws {
+    guard mkdir(path, mode) == 0 else {
       throw Failure(errno == EROFS ? "This system does not allow changes to /usr" : "Cannot make \(path)")
     }
   }
@@ -542,7 +624,16 @@ package enum Installer {
     guard rename(path + ".tmp", path) == 0 else { throw Failure("Cannot replace \(path)") }
   }
 
+  /// The only way to delete a single file, so that no program keeps its permission. Only the one in use
+  /// does, if this is a second name for it.
   private static func remove(_ path: String) throws {
+    var file = stat(), used = stat()
+    if lstat(path, &file) == 0, file.st_mode & S_IFMT == S_IFREG, file.st_mode & 0o6000 != 0,
+      path == program || lstat(program, &used) != 0 || file.st_ino != used.st_ino
+        || file.st_dev != used.st_dev
+    {
+      try strip(path)
+    }
     guard unlink(path) == 0 || errno == ENOENT || errno == ENOTDIR else {
       throw Failure("Cannot remove \(path)")
     }
@@ -550,6 +641,7 @@ package enum Installer {
 
   private static func removeTree(_ path: String) throws {
     guard exists(path) else { return }
+    try remove(path + "/secret")
     do { try FileManager.default.removeItem(atPath: path) } catch { throw Failure("Cannot remove \(path)") }
   }
 
@@ -564,7 +656,8 @@ package enum Installer {
 
 extension Platform {
   /// Only the build for tests can stop here. /run/secret-check-stop names the stage that fails there, or
-  /// with "kill " before it, the one at which the program ends without a chance to clean up.
+  /// with "kill " before it, the one at which the program ends without a chance to clean up. With "wait "
+  /// it goes on as soon as that file is gone.
   static func reached(_ stage: Installer.Stage) throws {
     #if FIXTURE
       try stopForTest(at: stage.rawValue)
@@ -574,7 +667,13 @@ extension Platform {
   #if FIXTURE
     static func stopForTest(at stage: String) throws {
       let wish = (try? String(contentsOfFile: "/run/secret-check-stop", encoding: .utf8)) ?? ""
+      let waiting = "/run/secret-check-waiting"
       if wish == "kill \(stage)\n" { kill(getpid(), SIGKILL) }
+      if wish == "wait \(stage)\n" {
+        FileManager.default.createFile(atPath: waiting, contents: nil)
+        while Installer.exists("/run/secret-check-stop") { usleep(50_000) }
+        unlink(waiting)
+      }
       if wish == "\(stage)\n" { throw Failure("Stopped for a test") }
     }
   #endif

@@ -210,7 +210,7 @@ package enum ServiceCommand {
       throw Failure("The number of credentials changed meanwhile. Nothing was removed")
     }
     try Installer.uninstall(deleting: deleting)
-    print(deleting ? "secret and all credentials were removed." : "secret was removed.")
+    print(deleting ? "secret and all credentials were removed." : removed)
     if Installer.isPackaged {
       print("Now remove its package too, for example with sudo apt remove secret")
     }
@@ -219,19 +219,28 @@ package enum ServiceCommand {
   private static func removePackage() throws {
     guard Installer.isPackaged else { throw Failure(usage) }
     // The package has to go even if this cannot be read. Then everything stays.
-    let count = (try? Installer.vaults()).map { $0.reduce(0) { $0 + $1.entries } }
+    let count = Result { try Installer.vaults().reduce(0) { $0 + $1.entries } }
     try Installer.uninstall(deleting: false)
-    guard count != 0 else { return }
-    print(
-      kept(count.map { "\($0) credential\($0 == 1 ? "" : "s")" } ?? "credentials that cannot be read now"))
+    print(removed)
+    switch count {
+    case .success(0): break
+    case .success(let count): print(kept("\(count) credential\(count == 1 ? "" : "s")"))
+    case .failure(let error):
+      print(error)
+      print(kept("credentials that cannot be read now"))
+    }
   }
+
+  private static let removed =
+    "secret was removed. Its account \(Installer.account) stays, because the files of credentials belong to "
+    + "it. Nobody can log in with it."
 
   /// The script of the Debian package says the same when it is purged.
   private static func kept(_ all: String) -> String {
     """
     What stays in \(Installer.data): \(all), encrypted. A new installation finds everything again.
     To delete everything for ever instead, run
-      sudo rm -r \(Installer.data) \(ServiceKey.file.path)
+      sudo rm -r \(Installer.data) \(ServiceKey.file.path) \(Installer.known)
     """
   }
 
