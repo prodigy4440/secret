@@ -30,9 +30,17 @@ package struct Approver {
 
   package init(isAtComputer: @escaping () -> Bool) { self.isAtComputer = isAtComputer }
 
-  /// Shows what the service sent, and nothing that the request itself contains.
+  /// Where the user is asked, for a program that was started like this.
+  static func terminal(for arguments: [String]) -> () throws -> ControllingTerminal {
+    guard arguments.first != "mcp" else { return { throw Denied(ServiceClient.lockedForAgent) } }
+    return { try ControllingTerminal() }
+  }
+
+  /// Shows what the service sent, and nothing that the request itself contains. `isShown` if the user has just
+  /// read that.
   package func prove(
-    _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil
+    _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil,
+    isShown: Bool = false
   ) throws -> Proof {
     let terminal = try terminal()
     let end = min(Service.clock() + seconds, challenge.expires)
@@ -40,7 +48,9 @@ package struct Approver {
       if cancellation?.isCancelled == true { throw Denied("Cancelled") }
       guard Service.clock() < end else { throw Denied("Nobody approved this in time") }
     }
-    terminal.show("\nsecret asks for your approval:\n  " + ControllingTerminal.safe(challenge.text))
+    if !isShown {
+      terminal.show("\nsecret asks for your approval:\n  " + ControllingTerminal.safe(challenge.text))
+    }
     if let note = challenge.note { terminal.show(ControllingTerminal.safe(note)) }
 
     var ways: [Way] = []
@@ -59,7 +69,7 @@ package struct Approver {
       throw Failure(
         challenge.takesFinger == true
           ? "The fingerprint reader works only at the computer itself, while its screen is not locked"
-          : "There is no way to approve this here. Run sudo secret service enroll")
+          : "There is no way to approve this here. Run \(Words.enroll)")
     }
     if challenge.note != nil, challenge.takesPassphrase {
       way = .passphrase
@@ -116,6 +126,17 @@ package struct Approver {
       guard Service.clock() < end else { throw Denied("Nobody typed the passphrase in time") }
     }
     return Data(try Passphrase.bytes(typed))
+  }
+
+  /// Shows what an agent will be able to change, before the approval of it.
+  package func review(_ text: String) throws {
+    let terminal = try terminal()
+    terminal.show("\nThis allows an agent to make changes. Read all of it:\n")
+    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      terminal.show("  " + ControllingTerminal.safe(String(line)))
+    }
+    terminal.show("\nThe agent can use any of the listed choices, and you approve each run.")
+    guard try terminal.line("Type yes to continue: ") == "yes" else { throw Denied("Action not approved") }
   }
 
   // MARK: Other ways

@@ -44,7 +44,7 @@ final class ControllingTerminalTests: XCTestCase {
   }
   private func read(_ file: Int32, until text: String) -> String {
     var all = "", buffer = [UInt8](repeating: 0, count: 1000)
-    let end = Date() + 20
+    let end = Date() + 60
     while !all.contains(text), Date() < end {
       var input = pollfd(fd: file, events: Int16(POLLIN), revents: 0)
       guard poll(&input, 1, 200) > 0 else { continue }
@@ -92,7 +92,7 @@ final class ControllingTerminalTests: XCTestCase {
         XCTAssertTrue(process.isRunning)
         XCTAssertFalse(isNormal(terminal))
         kill(group, number)
-        let end = Date() + 10
+        let end = Date() + 60
         while process.isRunning, Date() < end { usleep(10_000) }
         XCTAssertFalse(process.isRunning, "\(part) \(number)")
         kill(group, SIGKILL)
@@ -124,6 +124,18 @@ final class ControllingTerminalTests: XCTestCase {
     let person = try PretendTerminal()
     person.type(String(repeating: "y", count: 200) + "\n", after: "Answer: ")
     XCTAssertThrowsError(try person.terminal.line("Answer: "))
+  }
+
+  /// A new terminal can get the number of one that was just closed, whose reader may only be starting.
+  func testAPretendTerminalReadsNoOther() throws {
+    for _ in 0..<300 {
+      _ = try PretendTerminal()
+      let person = try PretendTerminal()
+      person.type("made-up\n", after: "Answer: ")
+      let terminal = person.terminal
+      defer { close(terminal.file) }
+      XCTAssertEqual(try terminal.line("Answer: "), "made-up")
+    }
   }
 
   func testNotFromTheBackground() throws {

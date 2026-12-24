@@ -17,6 +17,10 @@ package struct ServiceKey {
   static let unopened =
     "The security chip of this computer is missing, or was cleared, so the service cannot start. "
     + "Nothing was deleted. Restore your credentials from a backup if the chip does not come back"
+  static let leftOver =
+    "A key from an earlier installation is still there, and this computer cannot open it any more. Perhaps "
+    + "its security chip was cleared or replaced. No credentials here need this key. If none are to come "
+    + "back, for example from another disk, remove it with\n  sudo rm \(file.path)\nand install secret again"
   /// Marks a vault that this kind of key opens.
   private static let handle = Data("systemd".utf8)
 
@@ -81,10 +85,11 @@ package struct ServiceKey {
     case passphrase(String)
   }
 
-  /// Makes a key that only this computer can open. Needs root. Only tests use another chip or another way
-  /// to lock it.
+  /// Makes a key that only this computer can open. Needs root. Only tests use another chip, which
+  /// `environment` names for systemd, or another way to lock it.
   package static func setUp(
-    at file: URL = file, lockedWith kind: String = "host+tpm2", chip: String = "/dev/tpmrm0"
+    at file: URL = file, lockedWith kind: String = "host+tpm2", chip: String = "/dev/tpmrm0",
+    environment: [String: String] = [:]
   ) throws -> Holder {
     // Replacing it would lose every vault.
     guard !FileManager.default.fileExists(atPath: file.path) else { throw Failure("There is a key already") }
@@ -93,7 +98,8 @@ package struct ServiceKey {
     let options = ["--name=" + name, "--with-key=" + kind, "--tpm2-pcrs="]
     let locked: Data
     do {
-      locked = try run("/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret)
+      locked = try Command.check(
+        "/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret, environment: environment)
     } catch {
       guard !FileManager.default.fileExists(atPath: chip) else {
         // The passphrase alone would be weaker, so that must not happen by accident.
@@ -104,7 +110,11 @@ package struct ServiceKey {
       return .passphrase("This computer has no security chip")
     }
     // Before it is saved, because a vault may depend on it from then on.
-    guard try run("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked) == secret
+    guard
+      try Command.check(
+        "/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked,
+        environment: environment)
+        == secret
     else { throw Failure("The new key cannot be opened again") }
     let folder = file.deletingLastPathComponent(), files = DiskFiles()
     // An interrupted setup leaves one behind.
@@ -118,7 +128,7 @@ package struct ServiceKey {
 
   /// Why the service could not start, if systemd could not open its key.
   static func problem() -> String? {
-    let facts = try? run(
+    let facts = try? Command.check(
       "/usr/bin/systemctl", ["show", LinuxService.unit, "--property=Result,ExecMainStatus"])
     return facts.flatMap { problem(in: String(decoding: $0, as: UTF8.self)) }
   }
@@ -126,24 +136,5 @@ package struct ServiceKey {
   /// systemd ends a service with this number if it cannot prepare what the service was to be given.
   static func problem(in facts: String) -> String? {
     facts.split(separator: "\n").contains("ExecMainStatus=243") ? unopened : nil
-  }
-
-  private static func run(_ program: String, _ arguments: [String], input: Data = Data()) throws -> Data {
-    let process = Process(), given = Pipe(), output = Pipe()
-    process.executableURL = URL(fileURLWithPath: program)
-    process.arguments = arguments
-    // The current one may be closed to this user, and then nothing would start.
-    process.currentDirectoryURL = URL(fileURLWithPath: "/")
-    process.standardInput = given
-    process.standardOutput = output
-    process.standardError = FileHandle.nullDevice
-    // Little enough to fit. Written first, because a program that ends without reading it would end this one.
-    try given.fileHandleForWriting.write(contentsOf: input)
-    try process.run()
-    try? given.fileHandleForWriting.close()
-    let result = try output.fileHandleForReading.readToEnd() ?? Data()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { throw Failure("\(program) failed") }
-    return result
   }
 }

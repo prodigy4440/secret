@@ -27,7 +27,7 @@ The goal is to let local agents discover credential names and perform authorized
 ## v0.3.0 — Credential protection
 
 - [x] Add an opt-in native store with biometric access controls and no login fallback
-- [ ] Remove the experimental `--native` option in v1.0.0. It needs an Apple-issued identity, so forks could not use it
+- [ ] Remove the experimental `--native` option before the outside review for v1.0.0. It needs an Apple-issued identity, so forks could not use it
 - [x] Add an update-only rotation prompt with policy checks
 - [x] Add authenticated removal for explicit login Keychain rules and recovery guidance
 - [x] Verify protected rotation and cancellation on a logged-in Mac with ./verify-protection.sh
@@ -119,45 +119,63 @@ Design for v0.8.2 and v0.8.3, which are built in parallel: `docs/superpowers/spe
 - [ ] Keep credentials only in the vault. Before an uninstall, offer an encrypted backup or an export to Windows Credential Manager
 - [ ] Publish a Windows release
 
-## v0.9.0 — File-backed credentials
+## v0.8.4 — Clearer approvals and everyday agent use
 
-- [ ] Support SSH private keys and client certificates through `ssh-agent` or file descriptors without writing plaintext credential files to disk
-- [ ] Verify authorization, revocation and cleanup for file-backed credential use
+- [ ] Show in each approval prompt which verified program asked, and say "unknown" when that cannot be verified
+- [ ] Show in `secret review` when the last backup was made and how many credentials changed since. It cannot know whether the file still exists
+- [ ] Let one agent rule cover all git worktrees of a repository, only if the user chooses it, checking the link from both the repository and the worktree
+- [ ] Add `secret version --check` to look for a newer release, only when the user runs it
 
-## v0.10.0 — Local browser integration
+## v0.9.0 — Browser sign-in for agents
 
+Mac and Chromium browsers first. Built in parallel with v0.8.2 to v0.8.4, without waiting for them. Whatever is ready first takes the next version number.
+
+- [ ] Check first, in each way agents control a browser, what an agent can read after a fill, and whether the extension can notice an attached debugger and refuse. Decide from this whether to fill and submit in one step. If an agent can always read a filled password, stop and decide before building more
 - [ ] Update the isolated-service design and protocol for a browser extension bridge while keeping the extension UI narrow and local
 - [ ] Add website addresses to the logins from v0.7.0
+- [ ] Let an agent ask for a fill through MCP by the name of a login the user allowed, for one agent and project directory. It cannot supply an address
+- [ ] Ask for approval of every fill, showing the agent, the login and the website. Password and code need separate approvals
 - [ ] Authenticate the native messaging host, supported browser and installed extension; do not trust a caller-supplied origin or extension ID by itself
 - [ ] Fill only a user-approved active tab on an exact HTTPS scheme, host and port match; require explicit aliases for other login or SSO origins
 - [ ] Recheck the active tab and origin immediately before filling, including after redirects or multi-step login navigation
 - [ ] Use user-triggered, least-privilege tab access; refuse cross-origin frames and avoid auto-submit by default
 - [ ] Return fill status to agents without returning password or OTP values, and document limits when an agent can inspect the browser through debugging tools
 - [ ] Fail closed on cancellation, origin changes, native-host or service restarts, and browser protocol version mismatches
-- [ ] Support Chromium and Firefox packaging, then package Safari through a containing macOS app
 - [ ] Test multiple accounts, subdomain and port mismatches, redirects, SSO origins, dynamic fields, iframes, private browsing, OTP time-step rollover and install/update/removal
+- [ ] Pass an independent review of the security parts before the release
+
+## v0.10.0 — File-backed credentials and agent tools
+
+- [ ] Support SSH private keys and client certificates through `ssh-agent` or file descriptors without writing plaintext credential files to disk
+- [ ] Verify authorization, revocation and cleanup for file-backed credential use
+- [ ] Hide values in the output of `secret run` when it does not go to a terminal, and document that encoded values are not noticed
+- [ ] Let broker-only entries sign in with a fixed header name, Basic or a fixed query, and refuse replies that contain the credential in encoded form too. This reopens a non-goal of v0.5.0
+- [ ] Add credential helpers for git, the AWS CLI and Claude Code's `headersHelper`, each tied to a fixed host
+- [ ] Import tokens from the MCP settings of agents, with a preview of names only and advice to replace them at their provider
+- [ ] Store recovery codes, for which the vault format already has a reserved kind
+
+## v0.11.0 — More browsers
+
+- [ ] Support Firefox, then package Safari through a containing macOS app
+- [ ] Support browser sign-in on Linux and Windows, and state what it cannot stop there
 
 ## v1.0.0 — Distribution
 
 - [x] Implement macOS CI and tagged release packaging for Apple Silicon and Intel
 - [ ] Verify hosted release runs and Intel execution. Developer ID signing and notarization are optional
-- [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials
+- [ ] Publish a Homebrew formula and test install, upgrade and removal without deleting credentials. An upgrade must not leave the program and the approved service with different versions
 - [x] Choose a license (MIT)
 - [ ] Document troubleshooting, recovery and security boundaries
-- [ ] Pass an outside security review
+- [ ] Stop adding features, then pass an outside security review that includes browser sign-in
 - [ ] Decide whether to keep login Keychain storage on macOS, or only as a place to export to before an uninstall
 - [ ] Consider Touch ID and a passphrase together for the most important credentials
 
 ## Current security boundary
 
-The default login Keychain broker and Touch ID checks run in the CLI. A program with independent access to the same Keychain item can bypass those checks. Injected values are visible to the launched process and its descendants. Use disposable values for live verification.
+The README lists [what the vault protects and what remains possible](README.md#what-it-protects). For credentials that stay in the login Keychain, the checks run in the CLI, so a program with independent access to the same item can bypass them. Use disposable values for live verification.
 
 ## Native access-control experiment
 
 Compile with `swiftc Integration/native-probe.swift -o .build/native-probe` after creating .build. Running the result without arguments checks construction of an access control object and does not access saved entries. On an enrolled Mac in an appropriately signed environment, pass `--live` to test an isolated disposable entry in the Data Protection Keychain. This requires biometric approval. The test checks silent denial, reads the item with authentication and attempts cleanup.
 
 The default backend remains on its original Keychain service. Before changing that default, verify a stable signing identity and Keychain entitlements across upgrades. Test denial from another process, biometric enrollment changes and recovery. Do not migrate live entries during the experiment.
-
-## Agent grants design
-
-A future broker must authenticate a peer through OS credentials and verified code identity. Never accept a caller-supplied agent name, working directory or environment variable as proof. Bind each grant to the verified identity, a user-approved workspace, credential, operation and expiry. Reject unknown, moved or expired grants and recheck on every operation. Use a separate OS account for the broker and deny direct access from agent accounts. Until these checks are implemented, local skill discovery confers no permissions.

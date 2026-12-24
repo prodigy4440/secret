@@ -35,7 +35,8 @@ struct Completion {
     case ("access", 2) where args == ["revoke", "--agent"]: return agents
     case ("access", 1) where args[0] == "allow": return agents
     case ("access", 2) where args[0] == "allow": return try safeNames()
-    case ("access", 3...) where args[0] == "allow": return grantOptions(Array(args.dropFirst(3)))
+    case ("access", 3...) where args[0] == "allow":
+      return grantOptions(Array(args.dropFirst(3))).filter { $0 != "--minutes" || !Platform.agentsWait }
     case ("agents", 0): return ["install", "list", "verify"]
     case ("agents", 1) where args[0] == "list": return ["--json"]
     case ("agents", 1...) where args[0] == "install": return agents.filter { !args.contains($0) }
@@ -63,7 +64,9 @@ struct Completion {
     case ("login", 2):
       return ["add": ["--generate"], "delete": ["--yes"], "edit": ["--username"]][args[0]] ?? []
     case ("service", 0):
-      return ["check", "downgrade", "enroll", "install", "status", "uninstall", "update"]
+      return ["check", "downgrade", "enroll"] + (hasLoginKeychain ? [] : ["export"])
+        + ["install", "status", "uninstall", "update"]
+    case ("service", 1) where !hasLoginKeychain: return []
     case ("service", 1) where args == ["downgrade"]: return ["--cancel"]
     case ("service", 1) where args == ["update"]: return ["--no-import"]
     case ("service", 1) where args == ["enroll"]:

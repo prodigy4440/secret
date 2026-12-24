@@ -56,6 +56,32 @@
     func agent(_ process: Int32) throws -> Client { try Platform.agent(process) }
   }
 
+  extension Places {
+    /// Before an uninstall, for somebody who wants to go on without `secret`.
+    func fillKeyring() throws {
+      let keyring = try Keyring()
+      let entries = try entriesToBackUp(besides: [])
+      guard !entries.isEmpty else { throw Failure("No credentials to export") }
+      print(
+        "Other programs of yours can usually read the keyring of the desktop without asking you. "
+          + "An encrypted backup is safer: secret backup FILE")
+      // The arguments of secret-tool, which has no other way to take them.
+      print(
+        "While they are copied, other users of this computer can see their names and usernames, but not "
+          + "their values.")
+      _ = try request(
+        .export(login: 0, production: false, path: ServiceRequest.desktopKeyring))
+      let released = try entries.map(release)
+      forget()
+      // One of them would look like a real credential there.
+      for entry in released where !entry.isDecoy { try keyring.save(entry) }
+      let count = released.filter { !$0.isDecoy }.count
+      print("Copied \(count) credential\(count == 1 ? "" : "s") to the keyring of the desktop.")
+      if count < released.count { print("Decoys were left out.") }
+      print("They have the attribute \"application\" with the value \"secret\" there.")
+    }
+  }
+
   struct Move {
     enum Step { case saved }
     let places: Places

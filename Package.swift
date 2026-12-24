@@ -33,7 +33,10 @@ import PackageDescription
       // A few kernel functions that Swift cannot call.
       .target(name: "LinuxCalls"),
       // The isolated service, its files and keys, and how it recognises the real program.
-      .target(name: "VaultLinux", dependencies: ["LinuxCalls", "VaultCore", "VaultUnix"] + crypto),
+      .target(
+        name: "VaultLinux", dependencies: ["LinuxCalls", "VaultCore", "VaultUnix"] + crypto,
+        // A link to the folder Linux, whose files the installer has in itself.
+        resources: [.embedInCode("Units")]),
       .executableTarget(
         name: "secret", dependencies: ["VaultCore", "VaultLinux"],
         // Only for the login Keychain. NoKeychain.swift takes their place.

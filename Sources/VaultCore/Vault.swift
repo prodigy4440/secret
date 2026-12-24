@@ -32,10 +32,16 @@ package struct Vault: Sendable {
   /// Whether an update of the service can still be taken back.
   let isUpdating: @Sendable () -> Bool
 
+  /// Makes the key of an entry from its lock, where the service itself has the key of the computer. Nil on a
+  /// Mac, where only the user's chip can do that.
+  package typealias EntryKey = @Sendable (_ lock: Data, _ uid: UserID) throws -> Data
+  private let entryKey: EntryKey?
+
   package init(
     root: URL, files: any Files, cleaning: Bool, sealing: Bool = false,
-    isUpdating: @escaping @Sendable () -> Bool = { false }
+    isUpdating: @escaping @Sendable () -> Bool = { false }, entryKey: EntryKey? = nil
   ) throws {
+    self.entryKey = entryKey
     plain = try PlainVault(root: root, files: files, cleaning: cleaning)
     self.sealing = sealing
     self.isUpdating = isUpdating
@@ -59,7 +65,7 @@ package struct Vault: Sendable {
 
   // MARK: Which one
 
-  static let sealedName = "vault"
+  package static let sealedName = "vault"
   /// A converted vault that its user has not opened yet. The files of v0.7.0 are still the real ones.
   package static let arrivingName = "vault.new"
 
@@ -221,11 +227,14 @@ package struct Vault: Sendable {
   /// The key that opens everything, for a new passphrase.
   func softwareKey(uid: UserID) throws -> P256.KeyAgreement.PrivateKey? { try open(uid)?.software }
 
-  /// Without a chip, the service opens entries itself, and the client sends nothing.
+  /// Without a chip, and where the service has the key of the computer, it opens entries itself. Then the
+  /// client sends nothing.
   func entryKeys(_ given: [Data], for entries: [Entry], uid: UserID) throws -> [Data] {
     // An export opens its entries one by one afterwards.
-    guard !given.isEmpty, let vault = try open(uid), vault.software != nil else { return given }
-    return try entries.map { try vault.entryKey($0.stored.lock)! }
+    guard !given.isEmpty, let vault = try open(uid) else { return given }
+    if vault.software != nil { return try entries.map { try vault.entryKey($0.stored.lock)! } }
+    guard let entryKey else { return given }
+    return try entries.map { try entryKey($0.stored.lock, uid) }
   }
 
   /// Users whose vault is open although nothing protects its key but the memory of the service.

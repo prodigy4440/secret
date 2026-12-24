@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -17,6 +18,8 @@
 #endif
 
 int secret_socket(void) { return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0); }
+
+int secret_socket_pair(int pair[2]) { return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair); }
 
 int secret_accept(int socket) { return accept4(socket, NULL, NULL, SOCK_CLOEXEC); }
 
@@ -72,3 +75,7 @@ int secret_is_closed(int socket) {
     struct pollfd state = {socket, POLLRDHUP, 0};
     return poll(&state, 1, 0) != 0;
 }
+
+int secret_memory_file(void) { return memfd_create("secret", 0); }
+
+int secret_cannot_gain(void) { return prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 0; }

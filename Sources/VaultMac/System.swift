@@ -9,12 +9,21 @@ import VaultCore
 
 extension Platform {
   /// macOS checks who calls the service by itself, so there is nothing to do.
+  /// Only Linux needs this, where a program can connect only once.
+  package static let needsAnotherStart = false
+  package static func startAgain(_ arguments: [String], state: Data) {}
+  package static func state(in file: String) -> Data? { nil }
+
   package static func prepare() throws {}
 
   /// Whether a fingerprint can approve something now. Unlike `hasTouchID`, it says nothing about keys.
   package static var hasBiometrics: Bool {
     LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
+
+  /// Touch ID and the passphrase have windows that no agent can answer.
+  package static let agentsWait = false
+  package static func approveForAgent() throws { throw Failure("Touch ID asks by itself on a Mac") }
 
   /// Shows the service's text to the user, and returns what proves their approval to the service.
   package static func prove(

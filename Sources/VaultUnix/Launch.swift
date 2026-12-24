@@ -56,6 +56,39 @@ package enum Launch {
     throw Failure("Cannot execute command")
   }
 
+  /// Like `execvp`, but without its habit of giving other files to a shell.
+  package static func find(_ command: String, _ search: String) throws -> String {
+    let folders =
+      command.contains("/") ? [""] : search.split(separator: ":", omittingEmptySubsequences: false)
+    for folder in folders {
+      let path = command.contains("/") ? command : (folder.isEmpty ? "." : folder) + "/" + command
+      var info = stat()
+      guard !command.isEmpty, stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        access(path, X_OK) == 0
+      else { continue }
+      if path.hasPrefix("/") { return path }
+      // The name itself stays, because it can be a link that an update changes.
+      let file = URL(fileURLWithPath: path).lastPathComponent
+      guard let parent = realpath((path as NSString).deletingLastPathComponent + "/.", nil) else { continue }
+      defer { free(parent) }
+      return String(cString: parent) + "/" + file
+    }
+    throw Failure("Cannot find a program called \(command)")
+  }
+
+  /// Another start of the same program takes the place of this one, with everything the caller gave. Comes
+  /// back only if that is not possible, and then nothing has changed.
+  package static func startAgain(_ path: String, _ arguments: [String]) {
+    guard let given else { return }
+    let words = arguments.map { strdup($0) } + [nil], variables = given.map { strdup(Array($0)) } + [nil]
+    defer { (words + variables).forEach { free($0) } }
+    var none = sigset_t(), old = sigset_t()
+    sigemptyset(&none)
+    pthread_sigmask(SIG_SETMASK, &none, &old)
+    execve(path, words, variables)
+    pthread_sigmask(SIG_SETMASK, &old, nil)
+  }
+
   /// Built from nothing, so that no unusual entry of the old environment can stay.
   private static func replaceEnvironment(_ variables: [[CChar]]) throws {
     let entries = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: variables.count + 1)

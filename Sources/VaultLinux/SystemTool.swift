@@ -1,4 +1,5 @@
 import Foundation
+import LinuxCalls
 import VaultCore
 
 // Swift's Glibc and Musl overlays do not expose `getresgid`, so bind it to the C symbol directly. It reads
@@ -52,7 +53,8 @@ struct SystemTool: Sendable {
   /// Runs it to its end, but no longer than `seconds`. `meanwhile` is called many times a second, and stops the
   /// program by throwing. It stays with the terminal, so it can ask for a PIN there, and Ctrl-C ends it too.
   func run(
-    _ arguments: [String], input: Data = Data(), seconds: TimeInterval, limit: Int = 65_536,
+    _ arguments: [String], input: Data = Data(), environment: [String: String] = [:], seconds: TimeInterval,
+    limit: Int = 65_536,
     meanwhile: () throws -> Void = {}
   ) throws -> Result {
     var ends: [[Int32]] = []
@@ -60,10 +62,10 @@ struct SystemTool: Sendable {
     for _ in 0..<3 {
       // Unlike a pipe, a closed one of these can be written to without a signal.
       var pair: [Int32] = [-1, -1]
-      guard socketpair(AF_UNIX, Self.stream, 0, &pair) == 0 else { throw Failure("Cannot start \(path)") }
+      guard secret_socket_pair(&pair) == 0 else { throw Failure("Cannot start \(path)") }
       ends.append(pair)
     }
-    let child = try start(arguments, files: ends.map { $0[1] })
+    let child = try start(arguments, environment, files: ends.map { $0[1] })
     for index in ends.indices {
       close(ends[index][1])
       ends[index][1] = -1
@@ -150,7 +152,7 @@ struct SystemTool: Sendable {
     return status
   }
 
-  private func start(_ arguments: [String], files: [Int32]) throws -> pid_t {
+  private func start(_ arguments: [String], _ environment: [String: String], files: [Int32]) throws -> pid_t {
     // With that group, a tool could reach the service in the place of `secret`.
     try Self.checkGroupIsGone()
     var actions = posix_spawn_file_actions_t()
@@ -193,7 +195,7 @@ struct SystemTool: Sendable {
     posix_spawnattr_setflags(&options, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
     func texts(_ list: [String]) -> [UnsafeMutablePointer<CChar>?] { list.map { strdup($0) } + [nil] }
     let words = texts([name] + arguments)
-    let variables = texts(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+    let variables = texts(["PATH=/usr/bin:/bin", "LC_ALL=C"] + environment.map { "\($0)=\($1)" })
     defer { (words + variables).forEach { free($0) } }
     var child: pid_t = 0
     guard posix_spawn(&child, path, &actions, &options, words, variables) == 0 else {

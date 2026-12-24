@@ -9,6 +9,7 @@ package struct LinuxComputer: Computer {
   package let staysOpenIfUnknown = true
   /// Another service has to answer.
   package let takesLongToAsk = true
+  package let usesTerminal = true
   package let securityKeys: Set = [SecurityKey.Kind.securityKey]
   /// Nil if the tools for it are not installed. They can come at any time.
   package var fingerReader: (any FingerReader)? {
@@ -70,7 +71,7 @@ package struct LinuxComputer: Computer {
     guard let sessions = try? Presence.sessions(of: uid, bus()) else {
       return away.contains(uid) ? false : nil
     }
-    let isPresent = Presence.isPresent(sessions)
+    let isPresent = Presence.isPresent(sessions, showsDesktop: { Presence.showsDesktop(uid) })
     away.set(uid, isPresent == false)
     return isPresent
   }

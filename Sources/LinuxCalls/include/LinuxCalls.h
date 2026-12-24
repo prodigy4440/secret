@@ -6,6 +6,8 @@
 
 // A new local socket, which programs that this one starts do not inherit.
 int secret_socket(void);
+// Two connected ones. 0 if that worked.
+int secret_socket_pair(int pair[2]);
 // The next connection of a listening socket, also not inherited.
 int secret_accept(int socket);
 // For one that somebody else opened. 0 if that worked.
@@ -24,3 +26,7 @@ int secret_drop_group(void);
 int secret_rename_new(const char *from, const char *to);
 // Whether the other end has closed the connection, even if something from it was not read yet.
 int secret_is_closed(int socket);
+/// A file that is only in memory, and that stays open in the program that takes the place of this one.
+int secret_memory_file(void);
+/// 1 if no program that this one starts can gain a permission, as in a sandbox.
+int secret_cannot_gain(void);

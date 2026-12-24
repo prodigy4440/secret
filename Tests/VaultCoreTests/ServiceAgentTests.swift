@@ -151,6 +151,28 @@ class ServiceAgentTests: ServiceTestCase {
 
   // MARK: Grants
 
+  /// Only a Mac can tell which agent asks, so everywhere else each prompt says that nobody checked.
+  func testPromptsSayWhatIsKnownAboutTheAgent() throws {
+    #if os(macOS)
+      let agent = "codex"
+    #else
+      let agent = "codex (agent not verified)"
+    #endif
+    let read = try rule(.fetch), action = try rule(.action, action: restartAction())
+    XCTAssertTrue(read.approval.hasPrefix("Allow \(agent) to read "), read.approval)
+    XCTAssertTrue(try rule(.otp).approval.hasPrefix("Allow \(agent) to ask for "))
+    XCTAssertTrue(read.usePrompt.contains(" for \(agent) in /"), read.usePrompt)
+    XCTAssertTrue(try rule(.otp).codePrompt.hasPrefix("Give \(agent) the current code"))
+    XCTAssertTrue(action.actPrompt("").contains(" for \(agent) in /"), action.actPrompt(""))
+    XCTAssertTrue(action.reviewText.contains("\nAgent: \(agent)\n"), action.reviewText)
+    let summary = try JSONEncoder().encode(read.summary(at: Date()))
+    #if os(macOS)
+      XCTAssertFalse(String(decoding: summary, as: UTF8.self).contains("erified"))
+    #else
+      XCTAssertTrue(String(decoding: summary, as: UTF8.self).contains("\"agentVerified\":false"))
+    #endif
+  }
+
   func testGrantNeedsApprovalAndMatchingLimits() throws {
     let good = try rule(.fetch, minutes: 5)
     let asked = try challenge(.allow(good))
@@ -828,7 +850,7 @@ class ServiceAgentTests: ServiceTestCase {
     let asked = try challenge(use)
     XCTAssertEqual(
       asked.text,
-      "Give codex the current code for site/otp, which it will see, in /tmp/project")
+      "Give \(Words.agent(.codex)) the current code for site/otp, which it will see, in /tmp/project")
     date += 45
     let proof = try proof(asked, use)
     XCTAssertEqual(try send(.proof(proof)), try current())
@@ -903,7 +925,7 @@ class ServiceAgentTests: ServiceTestCase {
     let good = try rule(.otp, name: "site/otp", agent: .claude, url: .some(none), days: 30)
     XCTAssertEqual(
       try challenge(.allow(good)).text,
-      "Allow claude to ask for sign-in codes of site/otp, which it will see, in /tmp/project until "
+      "Allow \(Words.agent(.claude)) to ask for sign-in codes of site/otp, which it will see, in /tmp/project until "
         + "\(good.expires!.formatted(.iso8601)). Asks every time")
   }
 

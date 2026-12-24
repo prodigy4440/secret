@@ -197,14 +197,16 @@ package func stayingAlive<T>(_ work: () throws -> T) rethrows -> T {
 package func waitForClear(seconds: UInt32) {
   stayingAlive {
     let end = Date(timeIntervalSinceNow: TimeInterval(seconds))
-    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-    let terminal = Console.takesInput
     // A signal can arrive on another thread and would not interrupt one long wait.
-    while stopWaiting == 0, Date() < end {
-      if poll(&input, terminal ? 1 : 0, 200) > 0 {
-        _ = readLine()
-        return
-      }
-    }
+    while Date() < end, !wantsToClear(within: 200) {}
   }
+}
+
+/// Whether the user pressed Return or Ctrl-C.
+package func wantsToClear(within milliseconds: Int32) -> Bool {
+  guard stopWaiting == 0 else { return true }
+  var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+  guard poll(&input, Console.takesInput ? 1 : 0, milliseconds) > 0 else { return false }
+  _ = readLine()
+  return true
 }

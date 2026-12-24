@@ -110,7 +110,7 @@ extension Places {
     print("Any program that runs as you will be able to \(action), without asking you.")
     if !Platform.hasChip {
       print(
-        "This \(Words.computer) has no security chip, so the key of your vault then stays in memory until it restarts\n"
+        "\(Words.withoutChip) in memory until it restarts\n"
           + "or you run secret lock, even while the screen is locked.")
     }
     print("Type open to continue: ", terminator: "")
@@ -189,12 +189,29 @@ extension Places {
   /// could start `secret` only to use it up.
   func mentionNotices() {
     defer { mentionAlerts() }
-    guard hasAsked, Console.showsErrors, let all = try? allNotices(), !all.isEmpty else { return }
+    guard hasAsked, Console.showsErrors else { return }
+    // Otherwise `secret lock` would ask for the passphrase of the vault that it has just locked.
+    (try? client())?.asks = false
+    guard let all = try? allNotices(), !all.isEmpty else { return }
     let count = all.reduce(0) { $0 + $1.count }
     note("\(Self.uses(count)) of open credentials. See secret notices")
   }
 
   // MARK: Setup
+
+  /// Empty without a vault.
+  func waysToApprove() throws -> [String] {
+    guard try client() != nil else { return [] }
+    let ways: (key: Bool, finger: Bool, passphrase: Bool)
+    switch try request(.ways) {
+    case .ways(let touchID, let passphrase): ways = (touchID, false, passphrase)
+    case .waysWithKey(_, let passphrase): ways = (true, false, passphrase)
+    case .waysWithFinger(let kind, let passphrase): ways = (kind != nil, true, passphrase)
+    default: throw Failure("Unexpected answer from the secret service")
+    }
+    return (ways.key ? ["security key"] : []) + (ways.finger ? ["fingerprint reader"] : [])
+      + (ways.passphrase ? ["passphrase"] : [])
+  }
 
   /// For `doctor`.
   func recommendVault() {

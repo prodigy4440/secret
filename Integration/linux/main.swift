@@ -128,9 +128,14 @@ case "raw" where arguments.count == 3:
   }
 case "key" where arguments.count == 2:
   _ = secret_drop_group()
-  attempt { print(try ServiceKey.setUp(lockedWith: arguments[1])) }
+  attempt {
+    // Where the simulated chip is. The real program drops every variable.
+    let chip = ProcessInfo.processInfo.environment.filter { $0.key == "SYSTEMD_TPM2_DEVICE" }
+    print(try ServiceKey.setUp(lockedWith: arguments[1], environment: chip))
+  }
 case "enroll" where arguments.count == 3:
-  // Makes a vault with this many entries. Needs the same account, folder and key as the service.
+  // Makes a vault with this many entries. Needs the same account, folder and key as the service. With
+  // "endless" it says after each entry that it is saved, until somebody pulls the plug.
   attempt {
     let environment = ProcessInfo.processInfo.environment
     guard let key = try ServiceKey.given(environment["CREDENTIALS_DIRECTORY"]) else {
@@ -146,7 +151,8 @@ case "enroll" where arguments.count == 3:
     func send(_ message: ClientMessage) throws -> ServiceMessage {
       try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: user))
     }
-    for number in 0..<Int(arguments[2])! {
+    let count = Int(arguments[2])
+    for number in 0..<(count ?? 2000) {
       let add = ClientMessage.request(
         .add(
           name: "made-up/entry-\(number)", value: "made-up-value", description: "for a test", rule: "touch"))
@@ -156,6 +162,7 @@ case "enroll" where arguments.count == 3:
         reply = try send(add)
       }
       guard reply == .done else { throw Failure("\(reply)") }
+      if count == nil { print("saved", number + 1) }
     }
     print("made", arguments[2])
   }

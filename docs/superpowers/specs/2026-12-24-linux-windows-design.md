@@ -92,6 +92,7 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 - A security key plays the part of Touch ID. `fido2-assert` from the distribution's packages talks to it. That tool needs no trust, because the service checks the signature, the touch and the request itself.
 - A key has no screen. The user sees the request only in the terminal, so a false text there can still trick them into a touch.
 - A touch or a finger only proves that the user was present, not that they saw the request being approved. A program of the same user can start the real `secret` in a hidden terminal and wait for a touch or finger meant for something else. It can also read a PIN that is typed into `fido2-assert`, and then only the touch is left to stop it. Setup says all of this.
+- The question for a finger appears a moment before the reader is on. A finger that is put down in that moment can be missed, and has to be put down again. Nothing is approved by mistake. Closing this needs a new message from the service, so v0.8.2 only says it in the release notes.
 - On a Mac, the passphrase is typed only into a protected window. Linux has no window that is safe on every desktop, so this rule cannot be kept. Setup and the README say so.
 - Wrong tries, waiting times and Argon2id settings are the same as on a Mac.
 - The system's own password prompt (polkit) is not used. Another program can replace what it shows, and it accepts the login password.
@@ -118,8 +119,21 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no such signature**, and these programs are usually in the user's own folder, where any program can change them.
 
 - An agent rule therefore names the folder and the credential, but cannot prove which agent is asking. The command and every prompt say "agent not verified".
+- Every use by an agent needs an approval, also of an `open` credential. The MCP server has only the terminal of the agent, which could answer there, read along or show another text. So it never asks there.
+- **In v0.8.2, decided by the user: `secret approve`.** The user runs it in a terminal of their own.
+  - The agent's request waits in the service. `secret approve` shows its text, written by the service: which credential, which agent (not verified), what it does, and in which folder. If none waits yet, it waits for one.
+  - It approves or refuses one request, with any way the user has set up. There is no "approve all". The approval is signed for exactly that request, so another one cannot take its place meanwhile. The service only remembers it, and acts when the agent's own connection goes on. If that is gone, nothing happens.
+  - The result goes only to the connection that asked, never to `secret approve`. The agent gets what it gets on a Mac: chosen fields, the outcome of a change, or a sign-in code, which it sees. It never gets a password.
+  - One approval is for one use. `--minutes` is refused on Linux.
+  - A request ends when its time is over, the agent stops, access is revoked, or the vault locks.
+  - The time is 3 minutes, less than the agents wait themselves: by default, the current Codex waits 5 minutes, and Claude Code at least 30 for a local server. A cancelled call ends the request at once. So does stopping `secret approve` while it waits for a key, finger or passphrase. An agent that gives up without saying so leaves it until its time is over. If a change was approved but nobody read its outcome, the next prompt for it says so, as on a Mac.
+  - Requests of agents have their own limit and their own pause after refusals. Otherwise an agent could hold up the user's own commands.
+  - While a vault without a chip is locked, the agent is told so, and the user opens it with `secret approve`.
+  - Not on a Mac: its service refuses these messages.
+- **What stays possible:** another program of the user can start `secret approve` in a hidden terminal and catch a touch or finger meant for something else, or use a passphrase that it has learned. The release notes say this.
 - Everything else stays: fixed addresses, chosen fields, expiry, approval, and no tool that returns a password.
 - An allowed program is recorded by its full path and the hash of its content. An update to it needs a new approval, unless it belongs to `root` in a folder only `root` can change.
+- A script is refused as an allowed program, because the program that runs it could run anything. `secret run` checks the file again right before the start. A program of the user could still replace or change it in the moment after that, and then get the value. Starting the file that was checked, instead of its path, would not help, because its content can be changed too. The release notes say this.
 
 ### Installing
 

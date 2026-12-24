@@ -94,6 +94,14 @@ package struct ApprovalSetup {
 
   // MARK: Setting it up as the administrator
 
+  /// Asks what to do, and does it. A user without a vault gets one, which the first passphrase locks.
+  package func setUp(hasReader: Bool) throws {
+    guard case .status(_, let isEnrolled, _) = try client.send(.status) else { throw Self.unexpected }
+    try enroll(isEnrolled ? choose(choices(hasReader: hasReader)) : .newVault)
+    try approver.terminal().show(
+      isEnrolled ? "Done." : "Done. To add another way, such as a security key, run this again.")
+  }
+
   /// Does the whole change, as root. The user touches the key or the reader when asked.
   package func enroll(_ change: Change) throws {
     let terminal = try approver.terminal()

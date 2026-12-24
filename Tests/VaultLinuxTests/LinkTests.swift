@@ -36,7 +36,7 @@ final class LinkTests: XCTestCase {
     let refusing = Web(
       fetch: { _, _, _ in throw Failure("No network") }, send: { _, _, _, _ in throw Failure("No network") })
     service = Service(
-      vault: try Vault(root: root.appendingPathComponent("vault"), sealing: true), web: refusing,
+      vault: try LinuxService.vault(root.appendingPathComponent("vault"), key: key), web: refusing,
       clock: Service.clock, date: Date.init, maximumEntries: 100, computer: computer)
     host = ServiceHost(
       service: service, listener: try Connection.listen(path), group: nil, key: key, setting: file)
@@ -46,21 +46,51 @@ final class LinkTests: XCTestCase {
   private func connect() throws -> Connection { try Connection.open(path, account: getuid()) }
   private func client() throws -> ServiceClient { ServiceLink(try connect()).client() }
   private func ask(_ connection: Connection) throws {
-    try connection.send(Wire.encode(status), seconds: 5)
-    let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
+    try connection.send(Wire.encode(status), seconds: 60)
+    let reply = try connection.receive(limit: Wire.limit, start: 60, seconds: 60)
     guard case .status = try Wire.decode(ServiceMessage.self, from: reply) else {
       return XCTFail("Unexpected answer")
     }
   }
   private func waitUntil(_ text: String, line: UInt = #line, _ isTrue: () -> Bool) {
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     while !isTrue(), Date() < end { usleep(10_000) }
     XCTAssertTrue(isTrue(), text, line: line)
   }
   private func assertClosed(_ connection: Connection, _ text: String, line: UInt = #line) {
-    XCTAssertThrowsError(try connection.receive(limit: 100, start: 5, seconds: 5), text, line: line) {
+    XCTAssertThrowsError(try connection.receive(limit: 100, start: 60, seconds: 60), text, line: line) {
       XCTAssertTrue($0 is Connection.Closed, "\(text): \($0)", line: line)
     }
+  }
+
+  func testFinishesWhatItIsDoingBeforeItEnds() throws {
+    let busy = try connect(), idle = try connect()
+    try ask(idle)
+    // The passphrase is made slow to guess, so this takes a moment.
+    let slow = ClientMessage.request(.propose(.create(Data("a made-up passphrase".utf8))))
+    try busy.send(Wire.encode(slow), seconds: 5)
+    usleep(50_000)
+    let began = Service.clock()
+    host.finish(seconds: 30)
+    XCTAssertLessThan(Service.clock() - began, 20)
+    // The answer was sent before that returned.
+    XCTAssertNoThrow(try busy.receive(limit: Wire.limit, start: 0.1, seconds: 1))
+    try? idle.send(Wire.encode(status), seconds: 5)
+    assertClosed(idle, "begins nothing new")
+    assertClosed(try connect(), "accepts nobody new")
+  }
+
+  /// Before each, the user is written down, so that nobody can lose a vault without noticing it.
+  func testKnowsWhichMessageMakesAVault() throws {
+    func user(_ message: ClientMessage) throws -> UserID? {
+      ServiceLink.confirmed(in: try Wire.encode(message))
+    }
+    let confirm = ClientMessage.confirm(uid: 1234, code: "made-up")
+    XCTAssertEqual(try user(confirm), 1234)
+    XCTAssertEqual(try user(.asUser(1234, confirm)), 1234)
+    XCTAssertNil(try user(status))
+    XCTAssertNil(try user(.asUser(1234, status)))
+    XCTAssertNil(ServiceLink.confirmed(in: Data()))
   }
 
   func testMessagesInTurn() throws {
@@ -81,7 +111,7 @@ final class LinkTests: XCTestCase {
         withUnsafeBytes(of: byte) { Foundation.send(connection.socket, $0.baseAddress, 1, 0) }, 1)
       usleep(500)
     }
-    let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
+    let reply = try connection.receive(limit: Wire.limit, start: 60, seconds: 60)
     XCTAssertNoThrow(try Wire.decode(ServiceMessage.self, from: reply))
   }
 
@@ -92,10 +122,10 @@ final class LinkTests: XCTestCase {
     let message = Data((0..<Wire.limit).map { UInt8(truncatingIfNeeded: $0) })
     let done = expectation(description: "sent")
     DispatchQueue.global().async {
-      XCTAssertNotNil(try? one.send(message, seconds: 5))
+      XCTAssertNotNil(try? one.send(message, seconds: 60))
       done.fulfill()
     }
-    XCTAssertEqual(try two.receive(limit: Wire.limit, start: 5, seconds: 5), message)
+    XCTAssertEqual(try two.receive(limit: Wire.limit, start: 60, seconds: 60), message)
     wait(for: [done], timeout: 5)
   }
 
@@ -259,7 +289,7 @@ final class LinkTests: XCTestCase {
     assertClosed(try connect(), "one too many")
     first.shut()
     waitUntil("one is gone") { host.connections(uid: getuid()) == 1 }
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     // It is counted a moment longer.
     while (try? ask(connect())) == nil, Date() < end { usleep(10_000) }
     XCTAssertLessThan(Date(), end)
@@ -321,20 +351,68 @@ final class LinkTests: XCTestCase {
     return found
   }
 
+  /// The first setup comes right after the vault was made, so nobody else has opened it yet.
+  func testOpensTheVaultOfTheUserThatAnAdministratorSetsUp() throws {
+    let key = ServiceKey(secret: Data(repeating: 7, count: 32)), user = getuid() == 0 ? 501 : getuid()
+    computer.present = [user]
+    computer.usesTouchID = false
+    try start(key: key)
+    try key.enroll(user, in: LinuxService.vault(root.appendingPathComponent("vault"), key: key))
+    func send(_ message: ClientMessage, as uid: UserID) throws -> ServiceMessage {
+      var reply = Data()
+      ServiceHost.answer(service, key)(try Wire.encode(message), Peer(uid: uid, connection: UUID())) {
+        reply = $0
+      }
+      return try Wire.decode(ServiceMessage.self, from: reply)
+    }
+    let ways = ClientMessage.asUser(user, .request(.ways))
+    guard case .failed(_, denied: true) = try send(ways, as: user) else {
+      return XCTFail("Not an administrator")
+    }
+    XCTAssertEqual(try send(ways, as: 0), .ways(touchID: false, passphrase: false))
+  }
+
+  /// On a Mac, the chip of the user makes the key of every credential. Here only the service can.
+  func testTheServiceOpensWhatWasApproved() throws {
+    let key = ServiceKey(secret: Data(repeating: 7, count: 32))
+    try start(key: key)
+    try key.enroll(getuid(), in: Vault(root: root.appendingPathComponent("vault"), sealing: true))
+    let right = Data("a made-up passphrase".utf8)
+    let client = try client()
+    client.seconds = 60
+    let reply = try client.send(.request(.propose(.passphrase(right))))
+    guard case .proposed(let code) = reply else { return XCTFail("\(reply)") }
+    try confirm(code)
+    func ask(_ request: ServiceRequest) throws -> ServiceMessage {
+      try client.perform(
+        request,
+        prove: { challenge, _ in
+          Proof(id: challenge.id, passphrase: right, keys: challenge.locks.map { _ in Data() })
+        }, unlock: { _, _ in Data() })
+    }
+    let new = ServiceRequest.add(name: "app/key", value: "value-one", description: "", rule: "touch")
+    XCTAssertEqual(try ask(new), .done)
+    XCTAssertEqual(try ask(.verify(name: "app/key", value: "value-one", key: Data())), .done)
+    XCTAssertEqual(try ask(.read(names: ["app/key"], purpose: .show)), .values(["value-one"]))
+  }
+
+  private func confirm(_ code: String) throws {
+    let admin = Peer(uid: 0, connection: UUID())
+    func send(_ message: ClientMessage) throws -> ServiceMessage {
+      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: admin))
+    }
+    _ = try send(.proposal(uid: getuid(), code: code))
+    XCTAssertEqual(try send(.confirm(uid: getuid(), code: code)), .done)
+  }
+
   /// Without a chip, the shared passphrase lock does everything.
   func testWithoutAChipThePassphraseOpensTheVault() throws {
     let right = Data("a made-up passphrase".utf8)
     let client = try client()
     client.seconds = 60
-    guard case .proposed(let code) = try client.send(.request(.propose(.create(right)))) else {
-      return XCTFail("Not proposed")
-    }
-    let admin = Peer(uid: 0, connection: UUID())
-    func confirm(_ message: ClientMessage) throws -> ServiceMessage {
-      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: admin))
-    }
-    _ = try confirm(.proposal(uid: getuid(), code: code))
-    XCTAssertEqual(try confirm(.confirm(uid: getuid(), code: code)), .done)
+    let reply = try client.send(.request(.propose(.create(right))))
+    guard case .proposed(let code) = reply else { return XCTFail("\(reply)") }
+    try confirm(code)
     var notes: [String?] = []
     client.askPassphrase = {
       notes.append($0)

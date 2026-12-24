@@ -25,7 +25,7 @@ Two-step login helps because a stolen password is not enough. Keeping the setup 
 - Counter-based codes (HOTP), Steam codes, push approvals and passkeys.
 - Showing a stored setup key again, or exporting it to another app.
 - Codes in `secret run`, `.secret.toml` or `secret import`. A code expires too soon to be a setting.
-- Filling in websites, and storing a login's web address. Both belong to v0.10.0, which must match addresses safely.
+- Filling in websites, and storing a login's web address. Both belong to v0.9.0, which must match addresses safely.
 - Logins in the login Keychain, shared logins, and other fields such as security questions.
 
 ## Anti-goals
