@@ -83,6 +83,7 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 | **Fingerprint reader** (fprintd) | The service asks the reader itself, so no program can answer for the user. Somebody with the login password can add a finger, and setup says so | Where the computer has one, at the computer itself |
 
 - The user can set up more than one way. Any of them is enough, so the vault is only as strong as the weakest, and setup says that.
+- Before a way to approve is added or removed, the part that runs as administrator shows what will change, with a fingerprint to compare with the one that setup showed.
 - A security key plays the part of Touch ID. `fido2-assert` from the distribution's packages talks to it. That tool needs no trust, because the service checks the signature, the touch and the request itself.
 - A key has no screen. The user sees the request only in the terminal, so a false text there can still trick them into a touch.
 - On a Mac, the passphrase is typed only into a protected window. Linux has no window that is safe on every desktop, so this rule cannot be kept. Setup and the README say so.
@@ -155,6 +156,7 @@ So on Windows the service **trusts no caller**. It only knows which user is aski
 
 - Hello through the system's WebAuthn functions and Linux security keys give the same kind of signature. The check is written once in `VaultCore`. This needs Windows 11 22H2 or newer.
 - Hello may only work on the normal screen. Then the separate screen shows the request first, and Hello follows.
+- **Setting up or changing a way to approve** happens completely in the part that runs as administrator: it makes the key with Hello or the security key itself, shows what will change, and confirms it on the same connection. The normal `secret` takes no part, because another program could control it, and would then show a false fingerprint too.
 - A program can still imitate the whole screen and learn a passphrase. It cannot use it without the real screen appearing, but it can try to trick the user there again.
 - Over Remote Desktop, Hello or a security key of the computer in front of the user approves, which Windows passes on. Over SSH, nothing can be approved, but `open` entries work.
 
@@ -255,6 +257,7 @@ Each is the first test of its step, written against the real code.
 | Windows b | Only the service's account can use the key in the chip | The passphrase locks the vault |
 | Windows c | Other programs cannot see, close or type into the separate screen, also with several monitors, a screen reader and a locked computer | No passphrase. Without a screen that can be trusted to show the request, **stop and ask the user** |
 | Windows c | Another program cannot press Hello's buttons or reuse its answer | **Stop and ask the user** |
+| Windows c | A program that controls the normal `secret` cannot get its own key confirmed during setup | **Stop and ask the user** |
 | Windows c | Approving over Remote Desktop | Refused there |
 | Windows b | Replacing a file while an antivirus program has it open | Try again, then report it. The old file stays |
 | Windows f | Swift programs can be packaged for ARM | Intel first. Windows on ARM can run Intel programs, which is then tested |

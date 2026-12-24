@@ -15,7 +15,7 @@ package enum Approval {
     let uid: UserID
   }
 
-  /// What the user's fingerprint signs: the text they saw and the exact request behind it.
+  /// What the user's approval signs: the text they saw and the exact request behind it.
   package static func statement(_ challenge: Challenge, request: Data, uid: UserID) throws -> Data {
     try Wire.encode(
       Statement(
@@ -23,9 +23,15 @@ package enum Approval {
         request: Data(SHA256.hash(data: request)), uid: uid))
   }
 
-  package static func isSigned(_ proof: Proof, statement: Data, by key: Data) -> Bool {
-    guard let key = try? P256.Signing.PublicKey(x963Representation: key),
-      proof.passphrase == nil, let signature = proof.signature,
+  /// The kind of the saved key decides which signature it must be. Any other is refused.
+  package static func isSigned(_ proof: Proof, statement: Data, by keys: UserKeys) -> Bool {
+    guard proof.passphrase == nil, let signature = proof.signature else { return false }
+    if let kind = keys.signingKind {
+      guard let data = proof.authenticatorData else { return false }
+      return SecurityKey.isSigned(signature, data, statement: statement, by: keys.signing, kind: kind)
+    }
+    guard proof.authenticatorData == nil,
+      let key = try? P256.Signing.PublicKey(x963Representation: keys.signing),
       let signature = try? P256.Signing.ECDSASignature(rawRepresentation: signature)
     else { return false }
     return key.isValidSignature(signature, for: statement)

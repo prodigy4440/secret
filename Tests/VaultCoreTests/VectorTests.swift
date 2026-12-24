@@ -17,6 +17,13 @@ final class VectorTests: XCTestCase {
     let backup: Data, backupPassphrase: String
     /// The same private key, as a computer without a security chip keeps it.
     let passphrase: String, lockFile: Data
+    let securityKey: SecurityKeyVector
+  }
+  private struct SecurityKeyVector: Codable {
+    let authenticatorData: Data, clientData: Data, credential: Data, publicKey: Data
+    /// The file, for the same vault.
+    let settings: Data
+    let signature: Data, statement: Data
   }
 
   private func published() throws -> Vectors {
@@ -64,6 +71,24 @@ final class VectorTests: XCTestCase {
   func testThePublishedBackupCanBeRead() throws {
     let vectors = try published()
     XCTAssertEqual(try Backup.open(vectors.backup, passphrase: vectors.backupPassphrase), Self.backup)
+  }
+
+  func testThePublishedSecurityKeyIsAccepted() throws {
+    let vectors = try published(), vector = vectors.securityKey
+    XCTAssertEqual(SecurityKey.clientData(for: vector.statement), vector.clientData)
+    let content = try Record.open(
+      vector.settings, .settings, id: String(repeating: "0", count: 32),
+      key: SymmetricKey(data: vectors.indexKey))
+    let settings = try Settings.decode(content)
+    XCTAssertEqual(settings.signing, vector.publicKey)
+    XCTAssertEqual(settings.signingHandle, vector.credential)
+    XCTAssertEqual(settings.signingKind, .securityKey)
+    let keys = UserKeys(
+      signing: vector.publicKey, signingHandle: vector.credential, signingKind: settings.signingKind,
+      unlocking: Data(), unlockingHandle: Data())
+    let proof = Proof(
+      id: UUID(), signature: vector.signature, authenticatorData: vector.authenticatorData, keys: [])
+    XCTAssertTrue(Approval.isSigned(proof, statement: vector.statement, by: keys))
   }
 
   func testThePublishedVaultCanBeRead() throws {

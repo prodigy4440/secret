@@ -616,11 +616,13 @@ package struct Vault: Sendable {
   }
 
   /// After fingerprints change. Every entry stays readable.
-  package func replaceSigning(_ key: Data, handle: Data, uid: UserID) throws {
+  package func replaceSigning(
+    _ key: Data, handle: Data, kind: SecurityKey.Kind? = nil, uid: UserID
+  ) throws {
     guard let vault = try open(uid) else {
-      return try plain.replaceSigning(key, handle: handle, uid: uid)
+      return try plain.replaceSigning(key, handle: handle, kind: kind, uid: uid)
     }
-    try change(vault) { ($0.signing, $0.signingHandle) = (key, handle) }
+    try change(vault) { ($0.signing, $0.signingHandle, $0.signingKind) = (key, handle, kind) }
   }
 
   /// Damaged settings lose nothing else, so they are made again.
@@ -633,10 +635,13 @@ package struct Vault: Sendable {
   }
 
   /// None if the settings are damaged, because then neither can be used.
-  func ways(uid: UserID) throws -> (touchID: Bool, passphrase: Bool) {
-    guard let vault = try open(uid) else { return (try !plain.keys(uid: uid).signing.isEmpty, false) }
+  func ways(uid: UserID) throws -> (signing: Bool, kind: SecurityKey.Kind?, passphrase: Bool) {
+    guard let vault = try open(uid) else { return (try !plain.keys(uid: uid).signing.isEmpty, nil, false) }
     let settings = try vault.settingsOrNil()
-    return try (settings?.signing != nil, settings?.passphrase != nil || vault.passphraseLock() != nil)
+    return try (
+      settings?.signing != nil, settings?.signingKind,
+      settings?.passphrase != nil || vault.passphraseLock() != nil
+    )
   }
 
   func replacePassphrase(_ new: SavedPassphrase, uid: UserID) throws {
@@ -647,24 +652,33 @@ package struct Vault: Sendable {
   }
 
   /// Nothing could be approved any more without one of them.
-  func checkCanRemove(_ way: Proposal, uid: UserID) throws {
+  func checkCanRemove(_ way: Proposal, uid: UserID, on computer: any Computer) throws {
     guard try hasChip(uid: uid) else {
+      // A security key only approves there, so it can go. A Mac without a chip never has a key.
+      if way == .removeSigning, !computer.usesTouchID, try open(uid)?.settings().signing != nil { return }
       throw Failure("Without a security chip, the vault needs its passphrase")
     }
     let settings = try open(uid)?.settings()
     guard let settings, settings.passphrase != nil else { throw Failure("There is no passphrase") }
-    guard settings.signing != nil else {
+    // A key that cannot be used here can go, but does not count as a way that stays.
+    guard settings.signing != nil, way == .removeSigning || computer.signs(with: settings.signingKind) else {
+      let name = computer.usesTouchID ? "Touch ID" : "another way"
       throw Failure(
         way == .removeSigning
-          ? "Touch ID is not set up" : "The passphrase is the only way to approve. Set up Touch ID first")
+          ? computer.usesTouchID ? "Touch ID is not set up" : "No key is set up"
+          : "The passphrase is the only way to approve. Set up \(name) first")
     }
   }
 
-  func remove(_ way: Proposal, uid: UserID) throws {
-    try checkCanRemove(way, uid: uid)
+  func remove(_ way: Proposal, uid: UserID, on computer: any Computer) throws {
+    try checkCanRemove(way, uid: uid, on: computer)
     guard let vault = try open(uid) else { return }
     try change(vault) {
-      if way == .removeSigning { ($0.signing, $0.signingHandle) = (nil, nil) } else { $0.passphrase = nil }
+      if way == .removeSigning {
+        ($0.signing, $0.signingHandle, $0.signingKind) = (nil, nil, nil)
+      } else {
+        $0.passphrase = nil
+      }
     }
   }
 
@@ -699,7 +713,7 @@ package struct Vault: Sendable {
     guard let lock = try vault.locks().first else { throw Damaged() }
     return UserKeys(
       signing: settings.signing ?? Data(), signingHandle: settings.signingHandle ?? Data(),
-      unlocking: lock.unlocking,
+      signingKind: settings.signingKind, unlocking: lock.unlocking,
       unlockingHandle: lock.handle)
   }
 
