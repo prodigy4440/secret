@@ -351,6 +351,27 @@ final class LinkTests: XCTestCase {
     return found
   }
 
+  /// The first setup comes right after the vault was made, so nobody else has opened it yet.
+  func testOpensTheVaultOfTheUserThatAnAdministratorSetsUp() throws {
+    let key = ServiceKey(secret: Data(repeating: 7, count: 32)), user = getuid() == 0 ? 501 : getuid()
+    computer.present = [user]
+    computer.usesTouchID = false
+    try start(key: key)
+    try key.enroll(user, in: LinuxService.vault(root.appendingPathComponent("vault"), key: key))
+    func send(_ message: ClientMessage, as uid: UserID) throws -> ServiceMessage {
+      var reply = Data()
+      ServiceHost.answer(service, key)(try Wire.encode(message), Peer(uid: uid, connection: UUID())) {
+        reply = $0
+      }
+      return try Wire.decode(ServiceMessage.self, from: reply)
+    }
+    let ways = ClientMessage.asUser(user, .request(.ways))
+    guard case .failed(_, denied: true) = try send(ways, as: user) else {
+      return XCTFail("Not an administrator")
+    }
+    XCTAssertEqual(try send(ways, as: 0), .ways(touchID: false, passphrase: false))
+  }
+
   /// On a Mac, the chip of the user makes the key of every credential. Here only the service can.
   func testTheServiceOpensWhatWasApproved() throws {
     let key = ServiceKey(secret: Data(repeating: 7, count: 32))
