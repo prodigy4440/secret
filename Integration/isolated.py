@@ -2629,6 +2629,10 @@ def reviewing():
     broken.write_text("{")
     broken.chmod(0o600)
     assert "access revoke --all" in review(status=1)[0]
+    # Its ID is not one that revoke takes in the encrypted vault, so the advice must work as it is.
+    advice = re.search(r"Remove them with secret (access revoke [-\w]+)", run("access", "list"))[1]
+    run(*advice.split())
+    assert "damaged" not in run("access", "list")
     run("access", "revoke", "--all")
     notes = list(vault.glob("users/*/vault/notes/*"))
     for file in notes:
