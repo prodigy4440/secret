@@ -20,6 +20,8 @@ enum {
   SIGN = 2,
   /// Asks for a new key instead, during setup.
   MAKE = 3,
+  /// For the launcher, before the user's number: only says whether this user is here.
+  IS_HERE = 4,
   // Back to it.
   CHOSE_KEY = 10,
   CHOSE_HELLO = 11,
@@ -37,6 +39,7 @@ enum {
   LOCKED = 31,
   REMOTE = 32,
   CANNOT_START = 33,
+  HERE = 34,
 };
 
 /// What the user can do, as bits.

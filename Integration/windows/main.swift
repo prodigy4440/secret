@@ -23,11 +23,9 @@ func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
   let accounts = try Accounts(root: root, files: files)
   let vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
   vault.prepare()
-  let web = Web(
-    fetch: { _, _, _ in throw Failure("Not yet") }, send: { _, _, _, _ in throw Failure("Not yet") })
   let service = Service(
-    vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,
-    computer: WindowsComputer(keys: keys))
+    vault: vault, web: .helper(), clock: Service.clock, date: Date.init, maximumEntries: 2000,
+    computer: WindowsComputer(keys: keys) { accounts.sid(of: $0).flatMap(InstalledScreen().isPresent) })
   if owner != "nobody", case let uid = try accounts.number(for: owner), !vault.isEnrolled(uid: uid) {
     Thread {
       do {
@@ -86,6 +84,20 @@ do {
     let name = Array(arguments[1].utf16) + [0]
     print(LoadLibraryW(name) == nil ? "not found" : "found")
     exit(0)
+  case "web-service" where arguments.count == 2:
+    try WindowsService.run(name: WebAccount.name, sid: WebAccount.sid) { try WebHost(words: arguments[1]) }
+    exit(0)
+  case "web-helper" where arguments.count == 2: try WebHelper.serve(arguments[1])
+  case "web-spy" where arguments.count == 2: spy(arguments[1])
+  case "arguments" where arguments.count > 1:
+    // For LaunchTests: what arrived, one line for each.
+    let lines = arguments.dropFirst(2).map { $0.replacingOccurrences(of: "\n", with: "\\n") + "\n" }
+    try Data(lines.joined().utf8).write(to: URL(fileURLWithPath: arguments[1]))
+    exit(0)
+  case "variables" where arguments.count == 2:
+    let all = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)\n" }
+    try Data(all.joined().utf8).write(to: URL(fileURLWithPath: arguments[1]))
+    exit(0)
   case "service" where arguments.count == 3:
     let keys = arguments[1] == "chip" ? ChipKeys() : ChipKeys(provider: software)
     try WindowsService.run {
@@ -133,6 +145,16 @@ do {
   case "attack-screen":
     // Runs as the service, which is the only account that may talk to the small one.
     attackScreen()
+  case "web" where arguments.count == 4:
+    // Runs as the service, which alone may ask the helper. Both at once, and in this order.
+    log("web: " + web(arguments[1], arguments[2], Int(arguments[3])!))
+  case "present" where arguments.count == 2:
+    // Also while a screen is shown, which waits here for its question.
+    func isHere() -> String { InstalledScreen().isPresent(arguments[1]).map(String.init) ?? "unknown" }
+    let first = isHere(), shown = try? InstalledScreen().open(for: arguments[1])
+    Sleep(2000)
+    log("present: \(first), \(isHere())")
+    withExtendedLifetime(shown) {}
   case "find-key":
     // Runs as the service, to show that `use-key` works for the account that has the key.
     for name in try ChipKeys(provider: software).names() { log("\(name) \(useKey(name))") }
@@ -162,12 +184,118 @@ func attackScreen() {
     ("a group", [UInt8(group.count)] + group), ("other signs", [8] + Array("S-1-5-x ".utf8)),
     ("a zero", [15] + Array("S-1-5-32-544\u{0}-1".utf8)), ("a program", [UInt8(program.count)] + program),
     ("nobody", [28] + Array("S-1-5-21-1111-2222-3333-4444".utf8)), ("half", [40, 83]),
+    ("nobody is here", [4, 28] + Array("S-1-5-21-1111-2222-3333-4444".utf8)), ("half a question", [4]),
   ]
   for (name, bytes) in messages {
     let answer = InstalledScreen.sendRaw(Data(bytes))
     log("screen \(name): \(answer)")
   }
   log("screen attacked")
+}
+
+/// What the service does for some requests to a website at the same time.
+func web(_ method: String, _ url: String, _ count: Int) -> String {
+  final class Answers: @unchecked Sendable { var all: [String] = [] }
+  let answers = Answers(), done = DispatchSemaphore(value: 0), lock = NSLock()
+  for _ in 0..<count {
+    Task {
+      let web = Web.helper(), url = URL(string: url)!, text: String
+      if method == "GET" {
+        do {
+          let reply = try await web.fetch(url, "made-up-token", false)
+          text = "fetched \(reply.status) \(reply.json ?? "nothing")"
+        } catch { text = "refused: \(error)" }
+      } else {
+        text = "\((try? await web.send(url, method, Data("{}".utf8), "made-up-token")) ?? .notSent)"
+      }
+      lock.withLock { answers.all.append(text.replacingOccurrences(of: "\n", with: " ")) }
+      done.signal()
+    }
+  }
+  for _ in 0..<count { done.wait() }
+  return answers.all.joined(separator: " | ")
+}
+
+/// Takes the place of a helper that a website has taken over. What it finds goes back as the answer.
+func spy(_ number: String) -> Never {
+  let pipe = win_pipe_adopt(win_handle(bitPattern: UInt(number)!)!)!
+  var size = [UInt8](repeating: 0, count: 4)
+  guard win_pipe_read(pipe, &size, 4, 5000) == 0 else { exit(1) }
+  var request = [UInt8](repeating: 0, count: size.reversed().reduce(0) { $0 << 8 | Int($1) })
+  guard win_pipe_read(pipe, &request, UInt32(request.count), 5000) == 0 else { exit(1) }
+  // Until the other one is there too.
+  Sleep(3000)
+  let own = GetCurrentProcessId()
+  var found: [String] = [], others = 0, threads = 0
+  guard let all = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD), 0) else { exit(1) }
+  var process = PROCESSENTRY32W(), thread = THREADENTRY32(), numbers: Set<DWORD> = []
+  process.dwSize = DWORD(MemoryLayout<PROCESSENTRY32W>.size)
+  thread.dwSize = DWORD(MemoryLayout<THREADENTRY32>.size)
+  var goesOn = Process32FirstW(all, &process)
+  while goesOn {
+    let name = withUnsafeBytes(of: process.szExeFile) {
+      String(decoding: $0.bindMemory(to: UInt16.self).prefix { $0 != 0 }, as: UTF16.self)
+    }
+    if name == "windows-check.exe", process.th32ProcessID != own {
+      others += 1
+      numbers.insert(process.th32ProcessID)
+      // End, start a thread, read, write, take handles, look at, look at a little, change the rights.
+      for right: DWORD in [0x1, 0x2, 0x10, 0x20, 0x40, 0x400, 0x1000, 0x40000] {
+        if let open = OpenProcess(right, false, process.th32ProcessID) {
+          // Looking a little at the service that started this one shows nothing of a request.
+          if right != 0x1000 { found.append("process right \(String(right, radix: 16))") }
+          CloseHandle(open)
+        }
+      }
+    }
+    goesOn = Process32NextW(all, &process)
+  }
+  goesOn = Thread32First(all, &thread)
+  while goesOn {
+    if numbers.contains(thread.th32OwnerProcessID) {
+      threads += 1
+      // Stop, read and change its registers, change the rights.
+      for right: DWORD in [0x2, 0x8, 0x10, 0x40000] {
+        if let open = OpenThread(right, false, thread.th32ThreadID) {
+          found.append("thread right \(String(right, radix: 16))")
+          CloseHandle(open)
+        }
+      }
+    }
+    goesOn = Thread32Next(all, &thread)
+  }
+  func text(_ text: String) -> [UInt16] { Array(text.utf16) + [0] }
+  // Would get the next request instead of the service.
+  let false1 = CreateNamedPipeW(text("\\\\.\\pipe\\SecretWeb"), 3, 0, 255, 0, 0, 0, nil)
+  if let false1, false1 != INVALID_HANDLE_VALUE { found.append("a pipe with the service's name") }
+  for path in [WindowsService.data.path, WindowsService.data.path + "/users/1000.account"] {
+    if (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil
+      || FileManager.default.contents(atPath: path) != nil
+    {
+      found.append("the vault")
+    }
+  }
+  for folder in ["ProgramData", "TEMP", "USERPROFILE", "PUBLIC"] {
+    guard let folder = ProcessInfo.processInfo.environment[folder] else { continue }
+    if FileManager.default.createFile(atPath: folder + "/secret-spy", contents: Data()) {
+      found.append("a file in \(folder)")
+    }
+  }
+  var how = STARTUPINFOW(), made = PROCESS_INFORMATION()
+  how.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+  var line = text("C:\\Windows\\System32\\cmd.exe /c exit")
+  if CreateProcessW(nil, &line, nil, nil, false, 0, nil, nil, &how, &made) { found.append("another program") }
+  // The service of the vault, the one that started this, and the other helper.
+  let report =
+    "spied on \(others > 2 && threads > 2 ? "enough" : "too few"), found "
+    + (found.isEmpty ? "nothing" : found.joined(separator: ", "))
+  let json = try! JSONEncoder().encode(report).base64EncodedString()
+  let answer = Array("{\"fetched\":{\"status\":200,\"json\":\"\(json)\"}}".utf8)
+  let start = (0..<4).map { UInt8(truncatingIfNeeded: answer.count >> ($0 * 8)) }
+  Sleep(3000)
+  _ = win_pipe_write(pipe, start + answer, UInt32(answer.count + 4), 5000)
+  _ = win_pipe_read(pipe, &size, 1, 5000)
+  exit(0)
 }
 
 /// Encrypts something with the key and decrypts it again.

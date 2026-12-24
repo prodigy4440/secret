@@ -7,7 +7,7 @@
 
 // Accepts one thing: the vault's service names a user, and this starts a screen in the session where that
 // user sits at the computer. The screen then gets the connection itself, so what it shows never comes by
-// here. One screen at a time.
+// here. One screen at a time. The service can also only ask whether the user sits there.
 
 static const wchar_t name[] = L"SecretScreen";
 static const wchar_t pipe_name[] = L"\\\\.\\pipe\\SecretScreen";
@@ -20,6 +20,8 @@ static const DWORD longest = 260000;
 
 static win_pipe *next;
 static HANDLE stopping, thread;
+/// Held while a screen is shown.
+static HANDLE turn;
 
 /// Has exactly the rights that it needs, so that a wrong installation shows.
 static int check_rights(void) {
@@ -149,12 +151,16 @@ static int run_screen(win_pipe *pipe, DWORD session) {
   return good;
 }
 
-/// One byte with the length of the user's number, and the number itself as text.
-static PSID read_user(win_pipe *pipe) {
+/// One byte with the length of the user's number, and the number itself as text. No number is as short as
+/// `IS_HERE`, which can come first.
+static PSID read_user(win_pipe *pipe, int *only_asks) {
   uint8_t count, text[184];
   wchar_t wide[185];
   PSID user = NULL;
-  if (win_pipe_read(pipe, &count, 1, 5000) || count < 5 || count > sizeof text) return NULL;
+  if (win_pipe_read(pipe, &count, 1, 5000)) return NULL;
+  *only_asks = count == IS_HERE;
+  if (*only_asks && win_pipe_read(pipe, &count, 1, 5000)) return NULL;
+  if (count < 5 || count > sizeof text) return NULL;
   if (win_pipe_read(pipe, text, count, 5000)) return NULL;
   for (int i = 0; i < count; i++) {
     // Windows would also take two letters for some groups.
@@ -168,16 +174,35 @@ static PSID read_user(win_pipe *pipe) {
 
 static void serve(win_pipe *pipe) {
   DWORD session;
-  PSID user = read_user(pipe);
+  int only_asks;
+  PSID user = read_user(pipe, &only_asks);
   if (!user) return;
-  uint8_t problem = find_session(user, &session);
+  uint8_t problem = CANNOT_START;
+  if (only_asks) {
+    problem = find_session(user, &session);
+    if (!problem) problem = HERE;
+  } else {
+    HANDLE both[] = {turn, stopping};
+    if (WaitForMultipleObjects(2, both, FALSE, longest) == WAIT_OBJECT_0) {
+      // The user may have left while another screen was shown.
+      problem = find_session(user, &session);
+      if (!problem && !run_screen(pipe, session)) problem = CANNOT_START;
+      SetEvent(turn);
+    }
+  }
   LocalFree(user);
-  if (!problem && !run_screen(pipe, session)) problem = CANNOT_START;
   // The other end reads it before this closes the connection.
   if (problem && send_message(pipe, problem, NULL, 0)) win_pipe_read(pipe, &(uint8_t){0}, 1, 5000);
 }
 
 static int is_stopping(void) { return WaitForSingleObject(stopping, 0) == WAIT_OBJECT_0; }
+
+/// On a thread of its own, so that the question whether a user is here never waits for a screen.
+static DWORD WINAPI serve_one(void *pipe) {
+  serve(pipe);
+  win_pipe_free(pipe);
+  return 0;
+}
 
 static DWORD WINAPI accept_all(void *none) {
   (void)none;
@@ -186,8 +211,9 @@ static DWORD WINAPI accept_all(void *none) {
     uint32_t error = win_pipe_accept(now);
     // There is always one that belongs to this service, so that no other program can take the name.
     while (win_pipe_listen((win_text)pipe_name, (win_text)access, 0, &next)) Sleep(100);
-    if (!error && !is_stopping()) serve(now);
-    win_pipe_free(now);
+    HANDLE worker = error || is_stopping() ? NULL : CreateThread(NULL, 0, serve_one, now, 0, NULL);
+    if (worker) CloseHandle(worker);
+    else win_pipe_free(now);
   }
   return 0;
 }
@@ -195,7 +221,9 @@ static DWORD WINAPI accept_all(void *none) {
 static uint32_t start(void) {
   if (!check_rights()) return ERROR_ACCESS_DENIED;
   stopping = CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (!stopping) return GetLastError();
+  // Lets one thread go on, and closes again by itself.
+  turn = CreateEventW(NULL, FALSE, TRUE, NULL);
+  if (!stopping || !turn) return GetLastError();
   uint32_t error = win_pipe_listen((win_text)pipe_name, (win_text)access, 1, &next);
   if (error) return ERROR_PIPE_BUSY;
   thread = CreateThread(NULL, 0, accept_all, NULL, 0, NULL);

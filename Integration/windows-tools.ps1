@@ -77,6 +77,20 @@ function Install-Service([string]$words) {
   & sc.exe sidtype $service restricted | Write-Output
   & sc.exe privs $service SeChangeNotifyPrivilege | Write-Output
 }
+# Runs one command as the service's account, which writes what it found and ends. It needs no answer for
+# Windows, which waits half a minute for one.
+function Begin-As-Service([string]$words) {
+  if ((Get-Service $service).Status -eq 'Running') { Stop-It }
+  Set-Service-Words $words
+  $script:lines = @(Get-Content "$data\log.txt" -ErrorAction SilentlyContinue).Count
+  Start-Process sc.exe "start $service" -WindowStyle Hidden | Out-Null
+}
+function End-As-Service([int]$seconds = 90) {
+  try { Until { @(Get-Content "$data\log.txt" -ErrorAction SilentlyContinue).Count -gt $script:lines } $seconds } catch { return 'no answer' }
+  Until { (Get-Service $service).Status -eq 'Stopped' } 60
+  @(Get-Content "$data\log.txt")[-1]
+}
+function As-Service([string]$words, [int]$seconds = 90) { Begin-As-Service $words; End-As-Service $seconds }
 # A normal user with a password that nobody sees.
 function New-User([string]$name) {
   $random = New-Object byte[] 24

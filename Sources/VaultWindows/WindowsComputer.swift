@@ -10,12 +10,17 @@ extension Service {
 /// Asks Windows each time.
 package final class WindowsComputer: Computer, @unchecked Sendable {
   private let keys: ChipKeys
+  private let presence: @Sendable (UserID) -> Bool?
   private let lock = NSLock()
   /// Shells that were already the start of a session. Asked about one of these, the answer is itself and
   /// not the program that started it.
   private var shells: [Int32: Terminal] = [:]
 
-  package init(keys: ChipKeys) { self.keys = keys }
+  /// `presence` asks the small service that shows the screen, because this one may not look at sessions.
+  package init(keys: ChipKeys, presence: @escaping @Sendable (UserID) -> Bool?) {
+    self.keys = keys
+    self.presence = presence
+  }
 
   package var hasChip: Bool { keys.isAvailable }
 
@@ -56,8 +61,8 @@ package final class WindowsComputer: Computer, @unchecked Sendable {
     return error == 0 ? found.all : [:]
   }
 
-  /// Not known yet. Until it is, no approval lasts.
-  package func isPresent(_ uid: UserID) -> Bool? { nil }
+  package func isPresent(_ uid: UserID) -> Bool? { presence(uid) }
+  package var takesLongToAsk: Bool { true }
 
   package func secondsAsleep() -> Double {
     // The clock that stops during sleep comes first. Otherwise it could be ahead.

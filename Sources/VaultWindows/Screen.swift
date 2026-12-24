@@ -55,6 +55,20 @@ package struct InstalledScreen: Screen {
     } catch { throw Failure("Windows cannot show the question. Install secret again") }
   }
 
+  /// Whether this user sits at the computer now and it is not locked. Nil if the small service does not say.
+  package func isPresent(_ sid: String) -> Bool? {
+    let user = Data(sid.utf8)
+    guard let pipe = try? Pipe.connect(Self.pipeName, owner: Self.owner, seconds: 1),
+      (try? pipe.write(Data([Kind.isHere.rawValue, UInt8(user.count)]) + user, seconds: 1)) != nil,
+      let answer = try? pipe.receive(limit: 1, seconds: 1)
+    else { return nil }
+    switch Kind(rawValue: answer[0]) {
+    case .here: return true
+    case .notHere, .locked, .remote: return false
+    default: return nil
+    }
+  }
+
   /// For Integration/windows, which sends what `open` never would. Returns the kind of the answer.
   package static func sendRaw(_ data: Data) -> String {
     guard let pipe = try? Pipe.connect(pipeName, owner: owner, seconds: 10) else { return "no connection" }
@@ -64,10 +78,10 @@ package struct InstalledScreen: Screen {
 
   /// As in screen.h.
   enum Kind: UInt8 {
-    case show = 1, sign, make
+    case show = 1, sign, make, isHere
     case choseKey = 10, choseHello, typed, confirmed, signed, made
     case cancelled = 20, timeIsUp, switchedAway, keyFailed, broken
-    case notHere = 30, locked, remote, cannotStart
+    case notHere = 30, locked, remote, cannotStart, here
   }
 
   static func problem(_ kind: Kind, _ data: Data) -> Error {

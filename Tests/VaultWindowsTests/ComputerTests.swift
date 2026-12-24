@@ -6,7 +6,7 @@ import XCTest
 @testable import VaultWindows
 
 final class ComputerTests: XCTestCase {
-  private let computer = WindowsComputer(keys: ChipKeys())
+  private let computer = WindowsComputer(keys: ChipKeys()) { $0 == 1001 ? true : nil }
 
   /// A shell that runs a program for a while.
   private func shell() throws -> (shell: Process, child: Int32) {
@@ -63,7 +63,12 @@ final class ComputerTests: XCTestCase {
 
   func testNoShell() {
     for process in [Int32(0), -1, 99_999_999] { XCTAssertNil(computer.terminal(of: process)) }
+  }
+
+  func testWhoIsHere() {
+    XCTAssertEqual(computer.isPresent(1001), true)
     XCTAssertNil(computer.isPresent(1000))
+    XCTAssertTrue(computer.takesLongToAsk, "asks another service")
   }
 
   func testTimeAsleep() {

@@ -113,10 +113,15 @@ try { Until { (Get-Content "$data\log.txt" -Raw -ErrorAction SilentlyContinue) -
 $lines = @(Get-Content "$data\log.txt" | Where-Object { $_ -match '^screen .*:' })
 $lines | ForEach-Object { "        $_" }
 # Only what looks like a user's number is looked for at all.
-$right = @($lines | Where-Object { $_ -match $(if ($_ -match '^screen (a group|nobody):') { ': 30$' } else { ': closed$' }) })
-Result "it starts nothing for a wrong message" ($lines.Count -eq 10 -and $right.Count -eq 10) "$($right.Count) of $($lines.Count) messages"
+$right = @($lines | Where-Object { $_ -match $(if ($_ -match '^screen (a group|nobody|nobody is here):') { ': 30$' } else { ': closed$' }) })
+Result "it starts nothing for a wrong message" ($lines.Count -eq 12 -and $right.Count -eq 12) "$($right.Count) of $($lines.Count) messages"
 Result 'it still runs, alone' ((Get-Service $small).Status -eq 'Running' -and (Screens) -eq 1) "$(Screens) programs"
 Until { (Get-Service $service).Status -eq 'Stopped' } 60
+$reply = As-Service "present $me"
+Result 'it says that the person is here, also while it shows a screen' ($reply -eq 'present: true, true') $reply
+$reply = As-Service "present $other"
+Result 'and that another user is not' ($reply -eq 'present: false, false') $reply
+Until { (Screens) -eq 1 } 20
 Set-Service-Words 'service software nobody'
 Result 'the vault service starts again' (Service-Starts) (Why-Not)
 
@@ -354,6 +359,11 @@ Write-Output '--- A locked computer'
 # The attack ends with a locked computer, where nobody can be asked.
 $reply = Finish (Request)
 Result 'nobody is asked while the computer is locked' ($reply -match 'locked') $reply
+$reply = As-Service "present $me"
+Result 'and nobody is here' ($reply -eq 'present: false, false') $reply
+Small-Stops
+$reply = As-Service "present $me"
+Result 'without the small service, nobody knows' ($reply -eq 'present: unknown, unknown') $reply
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output "All checks passed. Proves nothing here: $($script:unproven -join ', ')"
 # On the page of the run too, so that a green result does not hide it.

@@ -12,6 +12,12 @@ func readText(_ length: Int = 256, _ fill: (inout [UInt16]) -> UInt32) -> (error
   return (error, String(decoding: buffer.prefix { $0 != 0 }, as: UTF16.self))
 }
 
+/// The account that sends requests to websites. It has a network, but cannot open the vault.
+package enum WebAccount {
+  package static let name = "SecretWeb"
+  package static let sid = "S-1-5-80-483946638-122068358-3381359883-3229547645-3011031164"
+}
+
 /// The account the service runs as, which Windows makes from the service's name and nobody can log in to.
 package enum ServiceAccount {
   package static let name = "SecretVault"
@@ -26,8 +32,8 @@ package enum ServiceAccount {
     return text
   }
 
-  /// The service refuses to run with more rights than it needs, or where others could change its files.
-  package static func check() throws {
+  /// Each service refuses to run with more rights than it needs, or where others could change its files.
+  package static func check(_ sid: String = sid) throws {
     var isRestricted: Int32 = 0
     var privileges: UInt32 = 0
     guard try current() == sid else { throw Failure("Only Windows starts the service") }
@@ -68,6 +74,11 @@ package final class Accounts: @unchecked Sendable {
     guard vaults.isSubset(of: numbers.values) else {
       throw Failure("It is not known whose vault one of them is, so none is opened")
     }
+  }
+
+  /// Whose number it is.
+  package func sid(of number: UserID) -> String? {
+    lock.withLock { numbers.first { $0.value == number }?.key }
   }
 
   /// The user's number, which never changes and is never given to anybody else.
