@@ -50,6 +50,9 @@ final class AgentTests: XCTestCase {
     try process.run()
     defer { process.terminate() }
     XCTAssertEqual(try Platform.agent(process.processIdentifier), .codex)
+    XCTAssertEqual(Agent.look(process.processIdentifier)?.isOwn, true)
+    // The first process belongs to the administrator.
+    XCTAssertEqual(Agent.look(1)?.isOwn, getuid() == 0)
   }
 
   func testNobodyCanBeVerified() {
