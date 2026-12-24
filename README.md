@@ -485,6 +485,19 @@ Use `secret run dev -- ./my-app`. Review mappings before use. Store references o
 
 macOS removes `DYLD_*` variables before `secret run` can pass them on, because `secret` is protected against inserted libraries. If your program needs one, set it after `--`: `secret run dev -- /usr/bin/env DYLD_LIBRARY_PATH=/path ./my-app`.
 
+### Clean runs
+
+A command also gets everything else in your terminal, such as other tokens. With `--clean-env` it does not:
+
+```sh
+secret run --clean-env --env API_KEY=app/dev/key -- ./my-app
+secret run --clean-env --keep SSH_AUTH_SOCK dev -- ./deploy
+```
+
+It then gets only the credentials you name, each variable you add with `--keep`, and these if they are set: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`, `TERM`, `TZ`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC` and `LC_TIME`. `SSH_AUTH_SOCK` is not one of them, because it lets a program use your unlocked SSH keys. Keep it only for commands that need it.
+
+**This is not a sandbox.** The command can still read your files, such as saved cloud logins, and the environment of many other programs you run, including your terminal. `PATH` is passed on as it is, so `secret` does not check which program it finds.
+
 ## Everyday commands
 
 ```sh
