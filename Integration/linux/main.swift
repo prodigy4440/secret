@@ -159,7 +159,7 @@ case "enroll" where arguments.count == 3:
     }
     print("made", arguments[2])
   }
-case "ask" where (2...3).contains(arguments.count):
+case "ask" where (2...4).contains(arguments.count):
   attempt {
     try Platform.prepare()
     guard let client = try Platform.connect(seconds: 60) else { return }
@@ -169,6 +169,15 @@ case "ask" where (2...3).contains(arguments.count):
       let create = ClientMessage.request(.propose(.create(Data("a made-up passphrase".utf8))))
       // An administrator names the user.
       print(try client.send(arguments.count == 3 ? .asUser(UserID(arguments[2])!, create) : create))
+    case "confirm": print(try client.send(.confirm(uid: UserID(arguments[2])!, code: arguments[3])))
+    case "setup":
+      // Everything that an administrator does for a new vault, on one connection.
+      let uid = UserID(arguments[2])!
+      let create = ClientMessage.request(.propose(.create(Data("a made-up passphrase".utf8))))
+      guard case .proposed(let code) = try client.send(.asUser(uid, create)),
+        case .change = try client.send(.proposal(uid: uid, code: code))
+      else { throw Failure("Not proposed") }
+      print("confirmed", try client.send(.confirm(uid: uid, code: code)))
     default: print(try client.send(.request(.list(after: ""))))
     }
   }

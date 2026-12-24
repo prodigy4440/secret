@@ -78,7 +78,10 @@ final class ApproverTests: XCTestCase {
   /// The administrator's half does the whole thing, as root.
   private var setup: ApprovalSetup { setup(as: admin) }
   private func setup(as peer: Peer) -> ApprovalSetup {
-    ApprovalSetup(for: user.uid, name: "alice", approver: approver) { message, _ in
+    var approver = approver
+    // As in the program that root starts. What is signed must still name the user.
+    approver.uid = 0
+    return ApprovalSetup(for: user.uid, name: "alice", approver: approver) { message, _ in
       self.service.handle(message, from: peer)
     }
   }
@@ -154,7 +157,7 @@ final class ApproverTests: XCTestCase {
     tools.plug([])
     person.type(right + "\r", after: "Passphrase: ")
     try assertApproved()
-    XCTAssertFalse(person.shown.contains("Plug in"))
+    XCTAssertFalse(person.shown.contains("Plug in your security key."))
     person.type("\r", after: "Passphrase: ")
     person.plan("Plug in your security key. Press p for the passphrase.") {
       self.tools.plug([self.key])
@@ -547,18 +550,49 @@ final class ApproverTests: XCTestCase {
     try assertApproved()
   }
 
-  /// A device can claim to be another one, such as a mouse, which must not hide the real key.
-  func testALineForADeviceThatIsNoKey() throws {
+  /// A program can keep the real key busy, so that it answers late or not at all. Then a second key must not
+  /// look like the only one.
+  func testABusyKeyStillCounts() throws {
     tools.plug([key, SoftwareAuthenticator()])
     tools.instead = { arguments, _ in
-      arguments == ["list", "-I", "/dev/hidraw4"] ? (1, "", "fido_dev_open: FIDO_ERR_INTERNAL\n") : nil
+      arguments.contains("/dev/hidraw3") ? (1, "", "fido_dev_open: FIDO_ERR_RX\n") : nil
     }
+    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw3", "/dev/hidraw4"])
+    person.plan("Unplug the other security keys first.") {
+      self.tools.plug([self.key])
+      self.tools.instead = { _, _ in nil }
+      return ""
+    }
+    try change(.securityKey)
+    XCTAssertTrue(person.shown.contains("Plug in only your own security key"), person.shown)
+  }
+
+  /// A false key can write a line about another device, such as a mouse, which must not hide the real key.
+  func testALineAboutSomethingElse() throws {
+    tools.plug([key, SoftwareAuthenticator()])
+    tools.others = ["/dev/hidraw4"]
     XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw3"])
     try change(.securityKey)
   }
 
+  /// The first is the start of what a security key says about itself, and the second that of a mouse.
+  func testWhatIsCertainlyNoSecurityKey() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    XCTAssertFalse(SecurityKeyTools.isSomethingElse(at: file.path), "nobody knows")
+    for (bytes, expected) in [
+      ([0x06, 0xd0, 0xf1, 0x09, 0x01, 0xa1, 0x01], false), ([0x05, 0x01, 0x09, 0x02, 0xa1, 0x01], true),
+      ([0x05, 0x01, 0xc0, 0x06, 0xd0, 0xf1, 0x09, 0x01], false), ([], false),
+    ] as [([UInt8], Bool)] {
+      try Data(bytes).write(to: file)
+      XCTAssertEqual(SecurityKeyTools.isSomethingElse(at: file.path), expected, "\(bytes)")
+    }
+  }
+
   /// Another program of the user can control the user's own `secret` and its tools. Were a key made there, it
-  /// could be exchanged together with its first signature, and nobody would see a difference.
+  /// could be exchanged together with its first signature, and nobody would see a difference. This shows that
+  /// the service takes nothing from there. That such a program cannot control what runs as root is a rule of
+  /// Linux, which no test here attacks from one end to the other.
   func testAProgramOfTheUserCannotPutInItsOwnKey() throws {
     let own = SoftwareAuthenticator()
     func assertRefused(_ text: String, _ message: ClientMessage, line: UInt = #line) throws {
@@ -606,6 +640,12 @@ final class ApproverTests: XCTestCase {
     XCTAssertThrowsError(try setup.enroll(.securityKey)) {
       XCTAssertTrue("\($0)".contains("Unexpected answer"), "\($0)")
     }
+  }
+
+  func testAFailedSetupLeavesNoQuestionOpen() throws {
+    tools.instead = { arguments, _ in arguments[0] == "sign" ? (0, "nonsense\n", "") : nil }
+    XCTAssertThrowsError(try setup.enroll(.securityKey))
+    XCTAssertFalse(service.isWaiting(admin))
   }
 
   func testNothingChangesWithoutAYes() throws {

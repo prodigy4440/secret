@@ -16,6 +16,8 @@ final class PretendTools: @unchecked Sendable {
   private var isDone = false
   /// Replaces the answer of a key. Nil lets it answer as usual.
   var instead: (_ arguments: [String], _ input: [String]) -> Answer? = { _, _ in nil }
+  /// Devices that are certainly no security keys.
+  var others: Set<String> = []
   /// False while nobody touches it.
   var isTouched = true
 
@@ -55,6 +57,7 @@ final class PretendTools: @unchecked Sendable {
     var tools = SecurityKeyTools(list: tool("list"), sign: tool("sign"), create: tool("create"))
     // The pretend devices are not real nodes, so stand in for the character-device check.
     tools.exists = { path in self.lock.withLock { self.plugged.contains { $0.device == path } } }
+    tools.isSomethingElse = { self.others.contains($0) }
     return tools
   }
   func plug(_ keys: [SoftwareAuthenticator]) {
