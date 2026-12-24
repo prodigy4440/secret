@@ -108,6 +108,8 @@ package final class Service: @unchecked Sendable {
   private let presences = Presences()
   /// If the computer takes long to say who is there: what it said, for the work that has the lock now.
   private var answers: [UserID: Bool?] = [:]
+  /// The users that `checkPresence` has asked about without an answer so far.
+  private var unanswered: Set<UserID> = []
   /// How long the computer had slept when that was last checked.
   private var slept: Double
   /// How often approvals were ended. An approval that was asked for before that opens nothing.
@@ -292,8 +294,25 @@ package final class Service: @unchecked Sendable {
 
   /// Returns whether there is still something to watch.
   package func checkPresence() -> Bool {
-    let users = computer.takesLongToAsk ? lock.withLock { watched } : []
-    return locked(asking: users, after: uptime()) { !watched.isEmpty }
+    guard computer.takesLongToAsk else { return locked(knowing: [:]) { !watched.isEmpty } }
+    let start = uptime(), all = DispatchGroup()
+    let users = locked(knowing: [:]) { () -> Set<UserID> in
+      let users = watched.subtracting(unanswered)
+      unanswered.formUnion(users)
+      return users
+    }
+    // Each answer counts as soon as it is there, whatever happens to the others.
+    for uid in users {
+      all.enter()
+      Thread.detachNewThread { [self] in
+        locked(asking: [uid], after: start) { _ = unanswered.remove(uid) }
+        all.leave()
+      }
+    }
+    // An answer never takes that long. If one does, nobody can tell whether that user is there.
+    _ = all.wait(timeout: .now() + 2)
+    let late = lock.withLock { unanswered }
+    return locked(knowing: Dictionary(uniqueKeysWithValues: late.map { ($0, nil) })) { !watched.isEmpty }
   }
 
   /// Takes the lock, and first of all ends what has to end. Where asking takes long, it is about these users
@@ -307,7 +326,11 @@ package final class Service: @unchecked Sendable {
         found.updateValue(presences.isPresent(uid, after: time, computer, now: uptime), forKey: uid)
       }
     }
-    return lock.withLock {
+    return locked(knowing: found, work)
+  }
+
+  private func locked<Answer>(knowing found: [UserID: Bool?], _ work: () -> Answer) -> Answer {
+    lock.withLock {
       answers = found
       defer { answers = [:] }
       dropExpired()
@@ -325,7 +348,7 @@ package final class Service: @unchecked Sendable {
   private static func isKeptEnough(_ message: ClientMessage) -> Bool {
     switch message {
     case .status, .waiting, .cancel, .request(.list), .request(.grants), .request(.history), .request(.add),
-      .request(.reopen), .request(.verify), .request(.exportValue):
+      .request(.reopen), .request(.verify):
       return true
     default: return false
     }

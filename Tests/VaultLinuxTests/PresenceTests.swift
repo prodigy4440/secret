@@ -329,6 +329,27 @@ final class PresenceTests: XCTestCase {
     XCTAssertNil(missing.isPresent(1000))
   }
 
+  /// The queue of its socket is full, and it accepts nobody.
+  func testABusThatAcceptsNobody() throws {
+    let path = folder.appendingPathComponent("bus").path
+    listener = try Connection.listen(path)
+    XCTAssertEqual(Foundation.listen(listener, 0), 0)
+    var waiting: [Connection] = []
+    while let one = try? Connection.open(path, account: getuid(), seconds: 0.1) { waiting.append(one) }
+    XCTAssertFalse(waiting.isEmpty)
+    var computer = LinuxComputer(hasChip: false)
+    computer.bus = { try SystemBus(path, listener: getuid(), seconds: 0.5) }
+    let done = expectation(description: "answered"), before = Service.clock()
+    Thread.detachNewThread { [computer] in
+      XCTAssertNil(computer.isPresent(1000))
+      done.fulfill()
+    }
+    wait(for: [done], timeout: 30)
+    XCTAssertGreaterThan(Service.clock(), before + 0.4, "the queue was not full, so this proves nothing")
+    XCTAssertLessThan(Service.clock(), before + 5)
+    withExtendedLifetime(waiting) {}
+  }
+
   func testDamagedAnswers() {
     for bytes in [[], [1], [255, 255, 255, 255], [4, 0, 0, 0, 65], [255, 255, 255, 127, 65, 0]] as [[UInt8]] {
       for signature in ["s", "v", "a(susso)", "x"] {

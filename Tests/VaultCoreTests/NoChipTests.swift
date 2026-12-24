@@ -577,6 +577,16 @@ class NoChipTests: XCTestCase {
     XCTAssertTrue(isFailure(try send(.request(.exportValue(name: "app/key", key: Data())))), "only once")
   }
 
+  func testABackupEndsWhenTheUserLeaves() throws {
+    try setUpVault()
+    XCTAssertEqual(try approve(.export(login: 0, production: false, path: "/made-up")), .done)
+    guard case .lock = try send(.request(.reopen(name: "app/key"))) else { return XCTFail("Not exported") }
+    // At once, so that no earlier answer may count.
+    computer.present = []
+    let reply = try send(.request(.exportValue(name: "app/key", key: Data())))
+    guard case .locked = reply else { return XCTFail("\(reply)") }
+  }
+
   func testProgramsWorkWithAPassphrase() throws {
     try setUpVault()
     let make = Program(path: "/opt/bin/make", identity: "m"), tool = Program(path: "/opt/tool", identity: "t")

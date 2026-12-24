@@ -21,10 +21,20 @@ package final class Connection: @unchecked Sendable {
 
   /// Connects, and makes sure that the service is at the other end before anything is sent. `account` is
   /// the service's own.
-  package static func open(_ path: String, account: UserID) throws -> Connection {
+  package static func open(_ path: String, account: UserID, seconds: TimeInterval = 10) throws -> Connection {
     let connection = Connection(try stream())
+    // Connecting waits while too many others do, and for ever if the other end accepts nobody. This limits
+    // it, and changes nothing else, because `read` and `write` never let the system wait.
+    var limit = timeval()
+    limit.tv_sec = Int(seconds)
+    limit.tv_usec = max(1, Int((seconds - floor(seconds)) * 1e6))
+    guard
+      setsockopt(
+        connection.socket, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size)) == 0
+    else { throw Failure("Cannot open a connection") }
     guard try withAddress(path, { Foundation.connect(connection.socket, $0, $1) }) == 0 else {
       switch errno {
+      case EAGAIN: throw Failure("The secret service is busy. Try again")
       case EPERM, EACCES: throw Denied(ThisProgram.sandboxed)
       default: throw NotRunning()
       }

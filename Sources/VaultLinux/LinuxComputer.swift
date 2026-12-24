@@ -58,7 +58,8 @@ package struct LinuxComputer: Computer {
   private let away = Away()
 
   /// Another user can fill the bus with messages, so that no answer comes in time. Then somebody who was
-  /// away still is. For everybody else nobody can tell, which ends sessions and limits the time that a vault
+  /// away still is, even if they have come back. Only the next answer that comes in time changes that, because
+  /// otherwise a flood could undo the lock of a screen. For everybody else nobody can tell, which ends sessions and limits the time that a vault
   /// without a chip stays open.
   package func isPresent(_ uid: UserID) -> Bool? {
     guard let sessions = try? Presence.sessions(of: uid, bus()) else {
