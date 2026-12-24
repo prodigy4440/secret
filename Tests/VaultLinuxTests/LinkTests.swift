@@ -127,6 +127,17 @@ final class LinkTests: XCTestCase {
     withExtendedLifetime(two) {}
   }
 
+  /// Also if there is always more to read, as from somebody who never stops.
+  func testReadingEndsInTime() throws {
+    var pair = [Int32](repeating: 0, count: 2)
+    XCTAssertEqual(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &pair), 0)
+    let (one, two) = (Connection(pair[0]), Connection(pair[1]))
+    try one.write(Data(count: 100), until: Service.clock() + 5)
+    XCTAssertThrowsError(try two.skip(100, until: Service.clock())) {
+      XCTAssertTrue($0 is Connection.TooSlow, "\($0)")
+    }
+  }
+
   func testAClosedConnectionIsNoticed() throws {
     var connection: Connection? = try connect()
     try ask(connection!)
@@ -204,6 +215,55 @@ final class LinkTests: XCTestCase {
     XCTAssertThrowsError(try VerifiedCaller(accepted.socket, group: 0))
     XCTAssertThrowsError(try Connection.open(root.appendingPathComponent("own").path, account: getuid() + 1))
     withExtendedLifetime(connection) {}
+  }
+
+  /// A program can connect, give the connection to another one and end. Its number may then belong to a
+  /// program in another terminal.
+  func testNothingIsAnsweredAfterTheCallerEnded() throws {
+    let listener = try Connection.listen(root.appendingPathComponent("own").path)
+    defer { close(listener) }
+    // The first process connects. Its child asks once while the first one is there, and once afterwards.
+    let script = """
+      use IO::Socket::UNIX; $| = 1;
+      my $service = IO::Socket::UNIX->new($ARGV[0]) or die; my $own = IO::Socket::UNIX->new($ARGV[1]) or die;
+      sub ask { syswrite $service, pack("N", length $ARGV[2]) . $ARGV[2]; return sysread $service, my $reply, 65536 }
+      my $parent = $$; my $first = ask();
+      if (fork) { sysread $own, my $go, 1; exit }
+      close $own; select undef, undef, undef, 0.01 while getppid() == $parent;
+      print $first ? "answered " : "refused ", ask() ? "answered" : "refused";
+      """
+    let program = Process(), output = Pipe()
+    program.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+    program.arguments = [
+      "-e", script, path, root.appendingPathComponent("own").path,
+      String(decoding: try Wire.encode(status), as: UTF8.self),
+    ]
+    program.standardOutput = output
+    try program.run()
+    let accepted = Connection(secret_accept(listener))
+    let caller = try VerifiedCaller(accepted.socket, group: nil)
+    try XCTSkipIf(caller.handle == nil, "This kernel cannot tell")
+    XCTAssertTrue(caller.isRunning)
+    XCTAssertEqual(Foundation.send(accepted.socket, "x", 1, 0), 1)
+    program.waitUntilExit()
+    XCTAssertFalse(caller.isRunning)
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    XCTAssertEqual(text, "answered refused")
+  }
+
+  func testAllUsersTogetherAreLimited() throws {
+    XCTAssertEqual(host.maximumTotal, 1024)
+    host.maximumTotal = 2
+    let first = try connect(), second = try connect()
+    for connection in [first, second] { try ask(connection) }
+    assertClosed(try connect(), "one too many")
+    first.shut()
+    waitUntil("one is gone") { host.connections(uid: getuid()) == 1 }
+    let end = Date().addingTimeInterval(5)
+    // It is counted a moment longer.
+    while (try? ask(connect())) == nil, Date() < end { usleep(10_000) }
+    XCTAssertLessThan(Date(), end)
+    try ask(second)
   }
 
   func testOnlyAnOldKernelMayNotShowTheProcess() throws {

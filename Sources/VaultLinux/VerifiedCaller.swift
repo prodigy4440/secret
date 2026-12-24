@@ -8,7 +8,7 @@ package struct VerifiedCaller {
   let uid: UserID
   let process: Int32
   /// Stays with that process, even if its number is used again. Nil before Linux 6.5.
-  private let handle: FileHandle?
+  let handle: FileHandle?
 
   /// Accepts only the installed program, which alone gets this group from the kernel. Only tests, which
   /// connect within one process, leave out the group.

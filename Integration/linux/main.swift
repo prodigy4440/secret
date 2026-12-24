@@ -87,7 +87,8 @@ case "child" where arguments.count == 5:
     let connection = try ThisProgram.start(connectingTo: arguments[1], account: UserID(arguments[2])!)
     // From another thread, because only one may have given up the group.
     let thread = Thread {
-      let words = [arguments[3], arguments[4], arguments[1], arguments[2]].map { strdup($0) } + [nil]
+      let given = [arguments[3], arguments[4], arguments[1], arguments[2]]
+      let words: [UnsafeMutablePointer<CChar>?] = given.map { strdup($0) } + [nil]
       let child = forkProcess()
       if child == 0 {
         execv(words[0]!, words)
@@ -183,9 +184,47 @@ case "web" where arguments.count == 3:
     exit(0)
   }
   while true { sleep(1000) }
-case "present" where arguments.count == 2:
-  print(
-    LinuxComputer(hasChip: false).isPresent(UserID(arguments[1])!).map { $0 ? "here" : "away" } ?? "unknown")
+case "present" where arguments.count == 3:
+  // Asks this often, and says once every answer that came. With more time than the service gives, so that a
+  // slow computer is not taken for a wrong answer.
+  let computer = LinuxComputer(hasChip: false, seconds: 30)
+  let answers = (0..<Int(arguments[2])!).map { _ in
+    computer.isPresent(UserID(arguments[1])!).map { $0 ? "here" : "away" } ?? "unknown"
+  }
+  print(Set(answers).sorted().joined(separator: " "))
+case "lists" where arguments.count == 3:
+  // Asks for lists on this many connections for some seconds, and does nothing with them. So the service has
+  // more to do than this program.
+  attempt {
+    let connections = try (0..<Int(arguments[1])!).map { _ in
+      try Connection.open(LinuxService.socket, account: 0)
+    }
+    guard secret_drop_group() == 0 else { throw Failure("Cannot give up the group") }
+    let request = try Wire.encode(ClientMessage.request(.list(after: "")))
+    let end = Service.clock() + Double(arguments[2])!, all = DispatchGroup()
+    final class Times: @unchecked Sendable {
+      let lock = NSLock()
+      var all: [Double] = []
+    }
+    let times = Times()
+    for connection in connections {
+      all.enter()
+      Thread {
+        defer { all.leave() }
+        while Service.clock() < end {
+          let start = Service.clock()
+          guard (try? connection.send(request, seconds: 60)) != nil,
+            let reply = try? connection.receive(limit: Wire.limit, start: 60, seconds: 60),
+            reply.range(of: Data("made-up".utf8)) != nil
+          else { return print("no list") }
+          times.lock.withLock { times.all.append(Service.clock() - start) }
+        }
+      }.start()
+    }
+    all.wait()
+    // The one in the middle, in microseconds.
+    print("lists", times.all.count, "each", Int((times.all.sorted()[times.all.count / 2]) * 1e6))
+  }
 case "terminal" where arguments.count == 2:
   print(
     LinuxComputer(hasChip: false).terminal(of: Int32(arguments[1])!).map { "leader \($0.leader)" } ?? "none")
