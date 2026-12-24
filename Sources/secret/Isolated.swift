@@ -213,11 +213,12 @@ final class Places {
     switch entry.reason {
     case .newer: return "Isolated credential \(name) needs a newer version of secret"
     case .unreadable:
-      return "Isolated credential \(name) cannot be read now. Try again, also after restarting this Mac. "
+      return
+        "Isolated credential \(name) cannot be read now. Try again, also after restarting this \(Words.computer). "
         + "If that does not help, set it aside with secret delete damaged:\(entry.id) --yes"
     case .settings:
       return "The settings of the isolated credential \(name) cannot be read now. Try again, also after "
-        + "restarting this Mac. If that does not help, set only the settings aside with "
+        + "restarting this \(Words.computer). If that does not help, set only the settings aside with "
         + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time"
     case .setAside:
       return "Isolated credential \(name) was set aside, and could still be good. It comes back by itself "
@@ -866,8 +867,8 @@ final class Places {
     print(
       """
       If the site asks for a code to finish the setup, use this one, or run secret otp \(name).
-      If it refuses the code, check that this Mac's clock is right.
-      Keep the site's recovery codes somewhere other than this Mac.
+      If it refuses the code, check that this \(Words.computer)'s clock is right.
+      Keep the site's recovery codes somewhere other than this \(Words.computer).
       """)
   }
 

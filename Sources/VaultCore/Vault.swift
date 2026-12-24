@@ -279,7 +279,7 @@ package struct Vault: Sendable {
       }
       return
     }
-    throw Failure("This Mac could not open the vault. Run secret service status")
+    throw Failure("This \(Words.computer) could not open the vault. Run secret service status")
   }
 
   /// Makes a converted vault the real one, unless the update can still be taken back.
@@ -298,7 +298,8 @@ package struct Vault: Sendable {
       case .revoke, .cancelDowngrade: break
       default:
         throw Failure(
-          "This is ready to go back to v0.7.0. To change something, run secret service downgrade --cancel")
+          "This is ready to go back to \(Words.olderVersion). To change something, run secret service downgrade --cancel"
+        )
       }
     }
     guard isArriving(vault) else { return }
@@ -609,7 +610,7 @@ package struct Vault: Sendable {
 
   package func enroll(_ keys: UserKeys, uid: UserID) throws {
     guard !plain.files.exists(folder(Self.sealedName, uid)) else {
-      throw Failure("Entries exist. Replace only the Touch ID key")
+      throw Failure("Entries exist. Replace only the \(Words.approvalKey)")
     }
     try plain.enroll(keys, uid: uid)
     known.lock.withLock { known.users[uid] = nil }
@@ -656,7 +657,8 @@ package struct Vault: Sendable {
     guard settings.signing != nil else {
       throw Failure(
         way == .removeSigning
-          ? "Touch ID is not set up" : "The passphrase is the only way to approve. Set up Touch ID first")
+          ? "\(Words.approverAtStart) is not set up"
+          : "The passphrase is the only way to approve. Set up \(Words.approver) first")
     }
   }
 
