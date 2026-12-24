@@ -52,7 +52,10 @@ final class PretendTools: @unchecked Sendable {
     func tool(_ name: String) -> SystemTool {
       SystemTool(unchecked: folder.appendingPathComponent(name).path)
     }
-    return SecurityKeyTools(list: tool("list"), sign: tool("sign"), create: tool("create"))
+    var tools = SecurityKeyTools(list: tool("list"), sign: tool("sign"), create: tool("create"))
+    // The pretend devices are not real nodes, so stand in for the character-device check.
+    tools.exists = { path in self.lock.withLock { self.plugged.contains { $0.device == path } } }
+    return tools
   }
   func plug(_ keys: [SoftwareAuthenticator]) {
     lock.withLock { plugged = keys.enumerated().map { ("/dev/hidraw\($0.offset + 3)", $0.element) } }

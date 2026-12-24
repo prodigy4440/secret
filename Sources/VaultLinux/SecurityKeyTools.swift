@@ -16,6 +16,8 @@ struct SecurityKeyTools: Sendable {
   let list: SystemTool
   let sign: SystemTool
   let create: SystemTool
+  /// A false key can write a line that looks like another device. Tests give their own check.
+  var exists: @Sendable (String) -> Bool = Self.isCharacterDevice
 
   static func installed() throws -> SecurityKeyTools {
     guard let list = try SystemTool("/usr/bin/fido2-token"),
@@ -25,9 +27,13 @@ struct SecurityKeyTools: Sendable {
     return SecurityKeyTools(list: list, sign: sign, create: create)
   }
 
+  static let isCharacterDevice: @Sendable (String) -> Bool = { path in
+    var info = stat()
+    return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFCHR
+  }
+
   /// The keys that are plugged in, such as /dev/hidraw3. What else the tool prints comes from the key and can
-  /// contain anything, so it is not shown. A false key could add a line for a device that does not exist. That
-  /// holds up only the setup, and only while it is plugged in.
+  /// contain anything, so it is not shown.
   func devices(meanwhile: () throws -> Void = {}) throws -> [String] {
     let result = try list.run(["-L"], seconds: 10, meanwhile: meanwhile)
     guard result.status == 0 else { throw Self.problem(result.errors) }
@@ -37,11 +43,17 @@ struct SecurityKeyTools: Sendable {
       let number = path.dropFirst("/dev/hidraw".count)
       guard path.hasPrefix("/dev/hidraw"), (1...5).contains(number.utf8.count),
         number.utf8.allSatisfy({ (48...57).contains($0) }), line.dropFirst(path.count).hasPrefix(": vendor="),
-        !devices.contains(path)
+        !devices.contains(path), exists(path)
       else { continue }
       devices.append(path)
     }
-    return devices
+    // Such a line can also name a mouse. Only a key says what it can do, and a real one is not hidden.
+    guard devices.count > 1 else { return devices }
+    return try devices.filter { device in
+      do {
+        return try list.run(["-I", device], seconds: 5, meanwhile: meanwhile).status == 0
+      } catch is SystemTool.TimedOut { return false }
+    }
   }
 
   /// Whether this key has the credential, without a touch. Nil if it does not say that before a PIN or a touch.
