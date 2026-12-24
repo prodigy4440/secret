@@ -219,12 +219,12 @@ Result 'the passphrase is set up' ($reply -eq 'done') $reply
 Ask 'the key is removed' '^done$' { Person 'question'; $null = Person "click $confirm" } "setup $me remove-key"
 Ask 'a wrong passphrase is asked for again, and the right one approves' '^values' {
   Person 'question'
-  $null = Person 'type something else again'
+  Person 'type something else again'
   $null = Person "click $use"
   Start-Sleep 2
   Person 'question'
   Person 'focus'
-  $null = Person "type $words"
+  Person "type $words"
   Person 'count 102'
   $null = Person 'press 13'
   Start-Sleep 2
@@ -261,11 +261,12 @@ $seen = Person 'windows'
 $names = $seen -split "`n" | ForEach-Object { if ($_ -match 'window (.*) of process (\d+)') { "$($Matches[1]) of $((Get-Process -Id $Matches[2]).ProcessName)" } }
 "        $(($names | Sort-Object -Unique) -join '; ')"
 Picture 'windows'
+Result 'what is signed is known to the test' ((Person 'signed') -eq 'signed 1') ''
 $holding = Start-One "$installed\attack.exe" 'limited hold'
 Until { (Get-Content $holding.Output -Raw) -match 'holding' }
 $reply = Finish (Start-One "$installed\attack.exe" 'limited search') 120
 $reply
-Result 'the search finds what a normal program holds' ($reply -match 'found in attack.exe') ''
+Result 'the search finds what a normal program holds' ($reply -match 'found hash in attack.exe') ''
 Result 'what is signed is in no program of the user' ($reply -match 'searched \d+ programs, found 1$') ''
 # Here the user is an administrator without UAC, so Windows' own programs run above the limited attacker.
 # Elsewhere they run at the same level, and only this search says what is true there.

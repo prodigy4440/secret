@@ -401,26 +401,47 @@ static int attack(const wchar_t *phase) {
   return bad;
 }
 
-static BOOL search_in(HANDLE process, const char *wanted, size_t length) {
-  static char buffer[1 << 20];
+/// What is looked for: what a key signs, and the challenge in it as text of both kinds.
+struct wanted {
+  size_t length;
+  BYTE bytes[400];
+};
+static struct wanted wanted[3];
+static const char *const wanted_names[] = {"hash", "challenge", "wide challenge"};
+
+static int read_wanted(void) {
+  char hash[65] = "", challenge[200] = "", path[MAX_PATH];
+  snprintf(path, MAX_PATH, "%lssigned.txt", root);
+  FILE *file = fopen(path, "r");
+  if (!file || fscanf(file, "%64s %199s", hash, challenge) != 2) return 0;
+  fclose(file);
+  wanted[0].length = 32;
+  for (int i = 0; i < 32; i++) {
+    unsigned value;
+    sscanf(hash + 2 * i, "%2x", &value);
+    wanted[0].bytes[i] = (BYTE)value;
+  }
+  wanted[1].length = strlen(challenge);
+  memcpy(wanted[1].bytes, challenge, wanted[1].length);
+  wanted[2].length = 2 * wanted[1].length;
+  for (size_t i = 0; i < wanted[1].length; i++) wanted[2].bytes[2 * i] = (BYTE)challenge[i];
+  return 1;
+}
+
+static void search_in(HANDLE process, int found[3]) {
+  static BYTE buffer[1 << 20];
   MEMORY_BASIC_INFORMATION part;
   for (char *at = NULL; VirtualQueryEx(process, at, &part, sizeof part); at = (char *)part.BaseAddress + part.RegionSize) {
     if (part.State != MEM_COMMIT || (part.Protect & (PAGE_GUARD | PAGE_NOACCESS))) continue;
     // Overlaps, so that nothing is missed between two pieces.
-    for (SIZE_T from = 0; from < part.RegionSize; from += sizeof buffer - 200) {
+    for (SIZE_T from = 0; from < part.RegionSize; from += sizeof buffer - 400) {
       SIZE_T count = 0;
       ReadProcessMemory(process, (char *)part.BaseAddress + from, buffer, min(sizeof buffer, part.RegionSize - from), &count);
-      for (SIZE_T i = 0; i + length <= count; i++)
-        if (buffer[i] == wanted[0] && !memcmp(buffer + i, wanted, length)) return TRUE;
+      for (int k = 0; k < 3; k++)
+        for (SIZE_T i = 0; !found[k] && i + wanted[k].length <= count; i++)
+          found[k] = buffer[i] == wanted[k].bytes[0] && !memcmp(buffer + i, wanted[k].bytes, wanted[k].length);
     }
   }
-  return FALSE;
-}
-
-/// The start of what a key signs here, put together so that this program does not find itself. What comes
-/// right after it, the challenge, is what another program would need.
-static void make_wanted(char *text, size_t size) {
-  snprintf(text, size, "{\"type\":\"webauthn.%s\",\"challenge\":\"", "get");
 }
 
 /// Whose program it is, and its level: 2000 is that of usual programs, 3000 that of an administrator's.
@@ -448,8 +469,7 @@ static int search(int is_same_level) {
   HANDLE own;
   if (is_same_level && OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &own))
     AdjustTokenPrivileges(own, TRUE, NULL, 0, NULL, NULL);
-  char wanted[60];
-  make_wanted(wanted, sizeof wanted);
+  if (!read_wanted()) return 1;
   WTS_PROCESS_INFOW *all;
   DWORD count, session, found = 0, opened = 0;
   ProcessIdToSessionId(GetCurrentProcessId(), &session);
@@ -465,10 +485,11 @@ static int search(int is_same_level) {
     }
     if (!process) continue;
     opened++;
-    if (search_in(process, wanted, strlen(wanted))) {
-      printf("found in %ls\n", all[i].pProcessName);
-      found++;
-    }
+    int its[3] = {0};
+    search_in(process, its);
+    for (int k = 0; k < 3; k++)
+      if (its[k]) printf("found %s in %ls\n", wanted_names[k], all[i].pProcessName);
+    found += its[0] || its[1] || its[2];
     CloseHandle(process);
   }
   printf("searched %lu programs, found %lu\n", opened, found);
@@ -488,12 +509,11 @@ int wmain(int count, wchar_t **words) {
   if (count > 2 && !wcscmp(words[1], L"window")) return attack(words[2]);
   if (count > 1 && !wcscmp(words[1], L"search")) return search(count > 2);
   if (count > 1 && !wcscmp(words[1], L"hold")) {
-    char *text = malloc(200);
-    make_wanted(text, 200);
+    if (!read_wanted()) return 1;
     printf("holding\n");
     fflush(stdout);
     Sleep(60000);
-    return text[0] == 0;
+    return wanted[0].length == 0;
   }
   if (count > 2 && !wcscmp(words[1], L"limited")) return limited(count, words);
   return 2;

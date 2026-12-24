@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <wtsapi32.h>
+#include <bcrypt.h>
 
 #define COLOR RGB(1, 178, 163)
 #define NUDGE (WM_APP + 1)
@@ -118,6 +119,35 @@ static void picture(void) {
   fprintf(out, "%d x %d\n", width, height);
 }
 
+/// What Windows signs at this moment, read from the memory of the screen's program: the challenge as text, and
+/// the SHA-256 of the whole. So the script can look for both in the programs of the person.
+static int read_signed(HANDLE process) {
+  static char buffer[1 << 20];
+  const char start[] = "{\"type\":\"webauthn.get\",\"challenge\":\"";
+  const size_t length = sizeof start - 1;
+  MEMORY_BASIC_INFORMATION part;
+  for (char *at = NULL; VirtualQueryEx(process, at, &part, sizeof part); at = (char *)part.BaseAddress + part.RegionSize) {
+    if (part.State != MEM_COMMIT || (part.Protect & (PAGE_GUARD | PAGE_NOACCESS))) continue;
+    for (SIZE_T from = 0; from < part.RegionSize; from += sizeof buffer - 1000) {
+      SIZE_T count = 0;
+      ReadProcessMemory(process, (char *)part.BaseAddress + from, buffer, min(sizeof buffer, part.RegionSize - from), &count);
+      for (SIZE_T i = 0; i + 1000 <= count; i++) {
+        if (memcmp(buffer + i, start, length)) continue;
+        char *end = memchr(buffer + i, '}', 900), *quote = memchr(buffer + i + length, '"', 900);
+        if (!end || !quote || quote > end || quote - (buffer + i + length) < 20) continue;
+        UCHAR hash[32];
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (PUCHAR)buffer + i, (ULONG)(end + 1 - (buffer + i)), hash, 32);
+        FILE *file = _wfopen(FOLDER L"signed.txt", L"w");
+        for (int k = 0; k < 32; k++) fprintf(file, "%02x", hash[k]);
+        fprintf(file, " %.*s", (int)(quote - (buffer + i + length)), buffer + i + length);
+        fclose(file);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 static void one_command(wchar_t *line) {
   wchar_t *command = line, *rest = wcschr(command, L' '), desktop[64];
   if (rest) *rest++ = 0;
@@ -145,6 +175,10 @@ static void one_command(wchar_t *line) {
         {.type = INPUT_KEYBOARD, .ki = {.wScan = *c, .dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP}}};
       if (SendInput(2, both, sizeof(INPUT)) != 2) fprintf(out, "typing: error %lu\n", GetLastError());
       Sleep(10);
+      // How much has arrived in the box that has the keyboard.
+      GUITHREADINFO now = {.cbSize = sizeof now};
+      GetGUIThreadInfo(GetWindowThreadProcessId(FindWindowW(L"secret-question", NULL), NULL), &now);
+      fprintf(out, "%d:%d ", now.hwndFocus ? GetDlgCtrlID(now.hwndFocus) : -1, (int)SendMessageW(now.hwndFocus, WM_GETTEXTLENGTH, 0, 0));
     }
   } else if (!wcscmp(command, L"press")) {
     find(desktop);
@@ -226,6 +260,18 @@ static void one_command(wchar_t *line) {
       IsProcessInJob(process, NULL, &is_in_job);
       fprintf(out, "helper: %lu privileges, administrator %lu, job %d\n", privileges, is_on, is_in_job);
     }
+  } else if (!wcscmp(command, L"signed")) {
+    WTS_PROCESS_INFOW *all;
+    DWORD count, session;
+    int good = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    WTSEnumerateProcessesW(NULL, 0, 1, &all, &count);
+    for (DWORD i = 0; i < count && !good; i++)
+      if (all[i].SessionId == session && !wcscmp(all[i].pProcessName, L"secret-screen.exe")) {
+        HANDLE process = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, all[i].ProcessId);
+        good = process && read_signed(process);
+      }
+    fprintf(out, "signed %d\n", good);
   } else if (!wcscmp(command, L"windows")) {
     // Which windows are on the normal desktop, and whose they are.
     find(desktop);

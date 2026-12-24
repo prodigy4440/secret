@@ -85,7 +85,7 @@ jobs:
           mkdir programs pictures
           set how=/nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
           set libraries=user32.lib gdi32.lib advapi32.lib wtsapi32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib uuid.lib
-          cl %how% Integration\windows-screen\person.c /Fe:programs\person.exe %libraries% || exit /b 1
+          cl %how% Integration\windows-screen\person.c /Fe:programs\person.exe %libraries% bcrypt.lib || exit /b 1
           cl %how% Integration\windows-screen\attack.c /Fe:programs\attack.exe %libraries% || exit /b 1
           cl %how% /LD Integration\windows-screen\stand-in.c /Fe:programs\secret-stand-in.dll user32.lib bcrypt.lib /link /DEF:Integration\windows-screen\stand-in.def || exit /b 1
           cl %how% /DSECRET_STAND_IN /ISources\WindowsCalls\include Sources\SecretScreen\*.c Sources\WindowsCalls\*.c /Fe:programs\secret-screen-test.exe %libraries% kernel32.lib ncrypt.lib comctl32.lib imm32.lib || exit /b 1
