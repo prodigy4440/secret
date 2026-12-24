@@ -26,6 +26,7 @@ static uint32_t failed(void) {
 uint32_t win_protect_process(void) {
   // The first one switches reports off. The second one is for a report that somebody asks for anyway.
   SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+  // A second barrier. On GitHub's computers nothing changes without it, so no check proves it.
   if (FAILED(WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP))) return ERROR_NOT_SUPPORTED;
   // Otherwise Windows also looks in every folder of PATH, and some of those belong to users.
   return SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -509,6 +510,7 @@ uint32_t win_pipe_wait(win_pipe *pipe, win_handle event) {
   error = finish(pipe, &work, event, INFINITE, &count);
   if (error) return error;
   // A write of nothing also ends the read, and leaves no byte behind.
+  // Not seen on Windows Server 2022, where an empty write does not end the read. No check proves this line.
   return count > 0 || WaitForSingleObject(event, 0) != WAIT_OBJECT_0 ? ERROR_INVALID_DATA : 0;
 }
 
