@@ -62,7 +62,9 @@ struct Completion {
       default: return ["--otp", "--password"]
       }
     case ("login", 2):
-      return ["add": ["--generate"], "delete": ["--yes"], "edit": ["--username"]][args[0]] ?? []
+      return ["add": ["--generate"], "delete": ["--yes"], "edit": ["--start", "--username"]][args[0]] ?? []
+    case ("login", 4...) where args[0] == "edit" && args[2] != "--username" && args.count % 2 == 0:
+      return ["--sign-in"]
     case ("service", 0):
       return ["check", "downgrade", "enroll"] + (hasLoginKeychain ? [] : ["export"])
         + ["install", "status", "uninstall", "update"]

@@ -681,6 +681,7 @@ final class Places {
       print("Stored in the isolated service")
       if entry.kind == .code { print("Kind authenticator code") } else { print("CLI policy", entry.rule) }
       if let username = entry.username { print("Username", username) }
+      show(entry.sites)
       showDetails(entry)
       guard inLogin else { return (true, args) }
       print("\nAlso in the login Keychain, after an unfinished move:")

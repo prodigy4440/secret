@@ -943,7 +943,8 @@ package final class Service: @unchecked Sendable {
         return .done
       }
     case .add(
-      let name, let value, let description, let rule, let username, let limits, let expires, let isDecoy):
+      let name, let value, let description, let rule, let username, let limits, let expires, let isDecoy,
+      let sites):
       do {
         if let limits {
           try checkNew(limits)
@@ -966,6 +967,11 @@ package final class Service: @unchecked Sendable {
           guard EntryKind(rule: rule) != .code else { throw Failure("A code cannot be a decoy") }
         }
         try check(name, value: value, description: description, rule: rule, username: username)
+        if let sites {
+          try vault.checkModern(uid: peer.uid)
+          guard EntryKind(rule: rule) == .password else { throw Denied("Only a password can have addresses") }
+          try sites.check()
+        }
         try checkSpace(for: name, uid: peer.uid)
       } catch {
         logRejected(request, "failed", uid: peer.uid)
@@ -975,8 +981,8 @@ package final class Service: @unchecked Sendable {
       let limits = approved.map { limits?.stricter($0) ?? $0 } ?? limits
       return try logged(request, uid: peer.uid) {
         try add(
-          name, value: value, description: description, rule: rule, username: username, limits: limits,
-          expires: expires, kind: isDecoy == true ? .decoy : nil, uid: peer.uid)
+          name, value: value, description: description, rule: rule, username: username, sites: sites,
+          limits: limits, expires: expires, kind: isDecoy == true ? .decoy : nil, uid: peer.uid)
         added[peer, default: [:]][name] = try vault.entry(name, uid: peer.uid).fingerprint
         return .done
       }
@@ -1118,7 +1124,8 @@ package final class Service: @unchecked Sendable {
     for entry in rest {
       // Quotes and backslashes take twice the space.
       let programs = (entry.programs ?? []).flatMap { [$0.path, $0.identity, "programs"] }
-      let texts = [entry.name, entry.description, entry.rule, entry.username ?? ""] + programs
+      let sites = entry.sites.map { [$0.start] + $0.signIn } ?? []
+      let texts = [entry.name, entry.description, entry.rule, entry.username ?? ""] + programs + sites
       size += 2 * texts.reduce(0) { $0 + $1.utf8.count } + 320
       if size > Self.pageSize && !page.isEmpty { break }
       page.append(entry)
@@ -1136,12 +1143,13 @@ package final class Service: @unchecked Sendable {
 
   private func add(
     _ name: String, value: String, description: String, rule: String, username: String?,
-    limits: Limits?, expires: String?, kind: Kind? = nil, uid: UserID
+    sites: Sites? = nil, limits: Limits?, expires: String?, kind: Kind? = nil, uid: UserID
   ) throws {
     let now = StoredEntry.Details.now()
     var details = StoredEntry.Details(
       uid: uid, name: name, description: description, rule: rule,
       username: username.flatMap { $0.isEmpty ? nil : $0 }, created: now, modified: now, revision: UUID())
+    details.sites = sites
     // v0.7.0 and its files have no kinds.
     if try vault.isSealed(uid: uid) {
       details.kind = kind ?? Kind(rule: rule)
@@ -1446,6 +1454,7 @@ package final class Service: @unchecked Sendable {
     }
     let code = entries.first { EntryKind(rule: $0.details.rule) == .code }?.details.name
     let named = entries.first { $0.details.username != nil }?.details.name
+    let placed = entries.first { $0.details.sites != nil }?.details.name
     func refuseCodes() throws {
       if let code { throw Denied("\(code) is an authenticator code. Use secret otp \(code)") }
     }
@@ -1462,6 +1471,7 @@ package final class Service: @unchecked Sendable {
       if let code { throw Denied("\(code) is an authenticator code, which cannot leave the service") }
       // The login Keychain has no place for it.
       if let named { throw Denied(Login.leaving(named)) }
+      if let placed { throw Denied(Login.leavingSites(placed)) }
     case .read(_, .show), .read(_, .copy), .read(_, .output):
       try allowOnlyPasswords()
       try checkPrograms(entries)
@@ -1486,6 +1496,13 @@ package final class Service: @unchecked Sendable {
     case .setUsername(_, let username):
       try allowOnlyPasswords()
       try Self.check(username: username)
+    case .setSites(let name, let sites):
+      try allowOnlyPasswords()
+      try vault.checkModern(uid: uid)
+      guard Login(password: name) != nil else {
+        throw Denied("Only the password of a login, such as github/password, can have addresses")
+      }
+      try sites?.check()
     case .renameLogin, .deleteLogin:
       try checkLogin(request, entries: entries, uid: uid)
     case .protect(_, let rule):
@@ -1493,6 +1510,9 @@ package final class Service: @unchecked Sendable {
       if rule != "touch" {
         _ = try endpoint(rule)
         if let named { throw Denied("Remove the username of \(named) first. " + Login.removing(named)) }
+        if let placed {
+          throw Denied("Remove the addresses of \(placed) first. " + Login.removingSites(placed))
+        }
       }
     case .broker:
       try refuseCodes()
@@ -1963,6 +1983,7 @@ package final class Service: @unchecked Sendable {
     case .protect(_, let rule): try save(values[0]) { $0.rule = rule }
     case .setUsername(_, let username):
       try save(values[0]) { $0.username = username.isEmpty ? nil : username }
+    case .setSites(_, let sites): try save(values[0]) { $0.sites = sites }
     case .deleteLogin:
       try checkLogin(waiting.request, entries: waiting.entries, uid: uid)
       // The code goes first. If this stops halfway, a login is left that can be deleted again.
@@ -2190,7 +2211,8 @@ extension ServiceRequest {
       return Login(name: from).parts(code: code) + (existing ? [] : Login(name: to).parts(code: code))
     case .deleteLogin(let name, let code): return Login(name: name).parts(code: code)
     case .deleteDamaged(let id): return ["damaged/\(id)"]
-    case .add(let name, _, _, _, _, _, _, _), .setUsername(let name, _), .delete(let name),
+    case .add(let name, _, _, _, _, _, _, _, _), .setUsername(let name, _), .setSites(let name, _),
+      .delete(let name),
       .describe(let name, _),
       .rotate(let name, _),
       .protect(let name, _), .finishMove(let name), .reopen(let name), .verify(let name, _, _),
@@ -2221,7 +2243,7 @@ extension ServiceRequest {
     case .use: return Use(kind: "agent", followsMode: false)
     case .read(_, .move), .list, .history, .grants, .check, .compare, .export, .exportValue, .reopen,
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
-      .setUsername, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
+      .setUsername, .setSites, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
       .propose, .forgetOld, .cancelDowngrade, .limit, .allowPrograms, .setDefault, .defaultLimits, .ways,
       .expire, .notices, .clearNotices, .addDecoy, .decoys, .alerts, .clearAlerts, .lock, .moveIn:
       return nil
@@ -2248,7 +2270,7 @@ extension ServiceRequest {
     case .use(let use):
       if case .act = use.how { return true }
       return false
-    case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .renameLogin,
+    case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .setSites, .renameLogin,
       .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld,
       .cancelDowngrade, .limit, .allowPrograms, .setDefault, .expire, .clearNotices, .addDecoy, .clearAlerts,
       .moveIn:
@@ -2277,7 +2299,7 @@ extension ServiceRequest {
   /// Addresses and folders can be long. Those prompts put the most important part first.
   var maximumPrompt: Int {
     switch self {
-    case .limit, .allow, .allowPrograms, .broker, .use, .export: return 4096
+    case .limit, .allow, .allowPrograms, .broker, .use, .export, .setSites: return 4096
     default: return 200
     }
   }
@@ -2291,7 +2313,7 @@ extension ServiceRequest {
   /// Changes something else, and would keep the settings as they are.
   var keepsSettings: Bool {
     switch self {
-    case .rotate, .describe, .protect, .setUsername, .rename, .renameLogin: return true
+    case .rotate, .describe, .protect, .setUsername, .setSites, .rename, .renameLogin: return true
     default: return false
     }
   }
@@ -2366,6 +2388,7 @@ extension ServiceRequest {
     case .code(_, .copy): return "otp-copy"
     case .code: return "otp"
     case .setUsername: return "username"
+    case .setSites: return "addresses"
     case .delete, .deleteDamaged, .deleteLogin: return "delete"
     case .rename, .renameLogin: return "rename"
     case .describe: return "describe"
@@ -2479,6 +2502,8 @@ extension ServiceRequest {
     case .describe(_, let text): return "describe \(list) as \"\(Self.short(text))\""
     case .setUsername(_, ""): return "remove the username of \(list)"
     case .setUsername(_, let text): return "change the username of \(list) to \"\(Self.short(text))\""
+    case .setSites(_, nil): return "remove the addresses of \(list)"
+    case .setSites(_, let sites?): return "let \(list) be filled in only at \(sites.text)"
     case .renameLogin(let from, let to, _): return "rename the login \(from) to \(to)"
     case .deleteLogin(let name, let code):
       return "delete the login \(name)" + (code ? ", its password and its code" : " and its password")

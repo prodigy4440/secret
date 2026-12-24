@@ -458,6 +458,7 @@ package struct Vault: Sendable {
       var entry = IsolatedEntry(
         name: details.name, description: details.description, rule: details.rule,
         modified: details.modified, username: details.username)
+      entry.sites = details.sites
       if let item = found[details.name] {
         (entry.mode, entry.minutes) = (item.limits.mode, item.limits.minutes)
         entry.programs = item.limits.programs

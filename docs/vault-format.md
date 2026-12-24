@@ -116,12 +116,18 @@ This is the entry of v0.6.0 and v0.7.0, unchanged. `details` holds:
 | `uid` | The user's number |
 | `name`, `description`, `rule` | As in earlier versions |
 | `username` | Only for a password |
+| `sites` | New in v0.9.0. Only for a password. An object with `start`, an address, and `signIn`, 1 to 5 different ones. Described below |
 | `created`, `modified` | Times |
 | `revision` | A UUID that is new after every change |
 | `kind` | New: `password`, `broker`, `code` or `decoy`. If it is missing, `rule` decides. Reserved: `ssh-key`, `certificate`, `recovery-codes` |
 | `mode` | New: `ask`, `session` or `open`. If it is missing, `ask` |
 | `minutes` | New: 5 to 480. Only with `session`, and required there |
 | `programs` | New: 1 to 20 objects with `path` and `identity`. If it is missing, every program |
+
+An address in `sites` is compared as text, so it has only one form: `https://`, a host in small letters, a port if it
+is not 443, and a path that begins with `/`. It has at most 256 bytes, only ASCII, and no username, query, fragment,
+`%`, `//`, `.` or `..`. Those in `signIn` end in `/` and cover every page below them. A version that does not know
+`sites`, or a field in it, does not use the credential.
 
 `kind` must agree with `rule`: a rule that is empty or `touch` is a `password`, `otp` is a `code`, and any
 other is a `broker`. A `decoy` can have any rule but `otp`, because changing its rule must work as for any
@@ -374,6 +380,7 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
 | `minutes` | 4 | 5 to 480. Only with `session`, and required there |
 | `programs` | 4 | 1 to 20 [programs](#credential) with `path` and `identity`, only with the place `service`. If it is missing, every program |
 | `expires` | 4 | The last day it works, such as `2027-03-01`. Only with the place `service` |
+| `sites` | 4, from v0.9.0 | As in the vault. Only for a password with the place `service` |
 
 - In version 4, optional fields without a value are left out. A file with a repeated field is refused.
 - **Decoys stay decoys.** The kind is only in the encrypted content, and the service says it only after the
