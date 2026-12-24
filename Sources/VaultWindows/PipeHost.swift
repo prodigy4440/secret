@@ -18,6 +18,7 @@ package final class PipeHost: @unchecked Sendable {
   private var unknown: [Pipe] = []
   private var next: Pipe?
   private var isStopped = false
+  private let work = Work()
 
   /// Only tests, which connect within one account, use another name and owner.
   package init(
@@ -27,13 +28,19 @@ package final class PipeHost: @unchecked Sendable {
     self.accounts = accounts
     self.name = name ?? Pipe.name
     self.owner = owner
-    connections = Connections(service: service) { message, peer, reply in
-      service.handle(message, from: peer) { reply(Self.opened($0, message, peer, service, keys)) }
+    connections = Connections(service: service) { [work] message, peer, reply in
+      guard work.begin() else { return reply(Data()) }
+      service.handle(message, from: peer) {
+        let answer = Self.opened($0, message, peer, service, keys)
+        work.end()
+        reply(answer)
+      }
     }
   }
 
   // For tests.
   var silent: Int { lock.withLock { unknown.count } }
+  var busy: Int { work.busy }
   func connections(uid: UserID) -> Int { connections.count(uid: uid) }
 
   // MARK: Starting and stopping
@@ -46,6 +53,7 @@ package final class PipeHost: @unchecked Sendable {
     thread { [self] in while acceptOne() {} }
   }
 
+  /// Returns when no message is being handled any more, because the program ends right afterwards.
   package func stop() {
     let all = lock.withLock { () -> [Pipe] in
       isStopped = true
@@ -53,6 +61,38 @@ package final class PipeHost: @unchecked Sendable {
     }
     all.forEach { $0.cancel() }
     connections.closeAll()
+    // Windows was told to expect at most 30 seconds.
+    work.stop(seconds: 25)
+  }
+
+  /// The messages being handled.
+  private final class Work: @unchecked Sendable {
+    private let state = NSCondition()
+    private var count = 0
+    private var isStopped = false
+
+    var busy: Int { state.withLock { count } }
+
+    /// False if nothing new may begin.
+    func begin() -> Bool {
+      state.withLock {
+        if !isStopped { count += 1 }
+        return !isStopped
+      }
+    }
+    func end() {
+      state.withLock {
+        count -= 1
+        state.broadcast()
+      }
+    }
+    func stop(seconds: TimeInterval) {
+      let end = Date().addingTimeInterval(seconds)
+      state.withLock {
+        isStopped = true
+        while count > 0, state.wait(until: end) {}
+      }
+    }
   }
 
   private func thread(_ work: @escaping @Sendable () -> Void) { Thread(block: work).start() }

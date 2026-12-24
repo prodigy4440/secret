@@ -8,6 +8,7 @@
 #include <ncrypt.h>
 #include <sddl.h>
 #include <stdlib.h>
+#include <werapi.h>
 #include <winternl.h>
 
 #include "WindowsCalls.h"
@@ -17,6 +18,18 @@
 static uint32_t failed(void) {
   DWORD error = GetLastError();
   return error ? error : ERROR_GEN_FAILURE;
+}
+
+// This process
+
+uint32_t win_protect_process(void) {
+  // The first one switches reports off. The second one is for a report that somebody asks for anyway.
+  SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+  if (FAILED(WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP))) return ERROR_NOT_SUPPORTED;
+  // Otherwise Windows also looks in every folder of PATH, and some of those belong to users.
+  return SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+    ? 0
+    : failed();
 }
 
 // Identity
@@ -483,7 +496,8 @@ uint32_t win_pipe_wait(win_pipe *pipe, win_handle event) {
   if (!ReadFile(pipe->pipe, &early, 1, NULL, &work) && (error = failed()) != ERROR_IO_PENDING) return error;
   error = finish(pipe, &work, event, INFINITE, &count);
   if (error) return error;
-  return count > 0 ? ERROR_INVALID_DATA : 0;
+  // A write of nothing also ends the read, and leaves no byte behind.
+  return count > 0 || WaitForSingleObject(event, 0) != WAIT_OBJECT_0 ? ERROR_INVALID_DATA : 0;
 }
 
 uint32_t win_pipe_caller(
@@ -515,7 +529,11 @@ void win_event_set(win_handle event) { SetEvent(event); }
 
 // Keys
 
+/// While the service starts. Microsoft warns that using a key then can block it for ever.
+static volatile LONG is_starting;
+
 static uint32_t open_provider(win_text provider, NCRYPT_PROV_HANDLE *out) {
+  if (is_starting) return ERROR_NOT_READY;
   return NCryptOpenStorageProvider(out, TEXT16(provider), 0);
 }
 
@@ -589,6 +607,21 @@ uint32_t win_key_unwrap(
 
 uint32_t win_key_delete(win_key key) { return NCryptDeleteKey(key, NCRYPT_SILENT_FLAG); }
 void win_key_free(win_key key) { NCryptFreeObject(key); }
+
+uint32_t win_key_names(win_text provider, void *context, void (*each)(void *, win_text)) {
+  NCRYPT_PROV_HANDLE handle;
+  uint32_t error = open_provider(provider, &handle);
+  if (error) return error;
+  NCryptKeyName *name;
+  void *state = NULL;
+  while (!(error = NCryptEnumKeys(handle, NULL, &name, &state, NCRYPT_SILENT_FLAG))) {
+    each(context, (win_text)name->pszName);
+    NCryptFreeBuffer(name);
+  }
+  if (state) NCryptFreeBuffer(state);
+  NCryptFreeObject(handle);
+  return error == (uint32_t)NTE_NO_MORE_ITEMS ? 0 : error;
+}
 
 // The computer
 
@@ -705,13 +738,24 @@ static void WINAPI service_main(DWORD count, LPWSTR *arguments) {
   service.status = RegisterServiceCtrlHandlerExW(service.name, control, NULL);
   if (!service.status) return;
   report(SERVICE_START_PENDING, 0);
+  is_starting = 1;
   uint32_t error = service.start();
+  is_starting = 0;
   if (!error) {
     report(SERVICE_RUNNING, 0);
     WaitForSingleObject(service.stopping, INFINITE);
     service.stop();
   }
   report(SERVICE_STOPPED, error);
+}
+
+void win_log_error(win_text name, win_text text) {
+  HANDLE log = RegisterEventSourceW(NULL, TEXT16(name));
+  if (!log) return;
+  const wchar_t *all[] = {TEXT16(text)};
+  // The number stands for "only the text" in the file with messages that the installer names.
+  ReportEventW(log, EVENTLOG_ERROR_TYPE, 0, 1, NULL, 1, 0, all, NULL);
+  DeregisterEventSource(log);
 }
 
 uint32_t win_service_run(win_text name, uint32_t (*start)(void), void (*stop)(void)) {

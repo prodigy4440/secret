@@ -21,6 +21,12 @@ enum {
   win_wrong_owner = 1307,
 };
 
+// This process
+
+/// Keeps values out of Windows' reports about crashes, and loads libraries only from this program's folder
+/// and from Windows' own.
+uint32_t win_protect_process(void);
+
 // Identity
 
 /// The account of this process, as text such as S-1-5-80-...
@@ -89,7 +95,7 @@ uint32_t win_pipe_connect(win_text name, win_text owner, uint32_t milliseconds, 
 /// Reads exactly `count` bytes. UINT32_MAX waits for ever.
 uint32_t win_pipe_read(win_pipe *pipe, void *data, uint32_t count, uint32_t milliseconds);
 uint32_t win_pipe_write(win_pipe *pipe, const void *data, uint32_t count, uint32_t milliseconds);
-/// Waits until `event` is set. Fails if the other end closes, or sends something before that.
+/// Waits until `event` is set. Fails if the other end closes, or sends something before that, even nothing.
 uint32_t win_pipe_wait(win_pipe *pipe, win_handle event);
 /// Who sent what was just read. `level` is 1 if the client only lets itself be identified.
 uint32_t win_pipe_caller(
@@ -115,6 +121,8 @@ uint32_t win_key_unwrap(win_key key, const void *data, uint32_t count, void *out
 /// Also frees it.
 uint32_t win_key_delete(win_key key);
 void win_key_free(win_key key);
+/// The names of all keys of this account.
+uint32_t win_key_names(win_text provider, void *context, void (*each)(void *context, win_text name));
 
 // The computer
 
@@ -136,5 +144,7 @@ uint64_t win_time_awake(void);
 
 /// Runs until Windows stops the service. `start` returns an error or 0.
 uint32_t win_service_run(win_text name, uint32_t (*start)(void), void (*stop)(void));
+/// Writes to Windows' log for applications, which other users may be able to read.
+void win_log_error(win_text name, win_text text);
 
 #endif

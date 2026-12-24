@@ -49,7 +49,8 @@ import PackageDescription
         name: "windows-check", dependencies: ["VaultCore", "VaultWindows", "WindowsCalls"],
         path: "Integration/windows"),
       .testTarget(
-        name: "VaultWindowsTests", dependencies: ["VaultCore", "VaultWindows", "VaultTesting"] + crypto),
+        name: "VaultWindowsTests",
+        dependencies: ["VaultCore", "VaultWindows", "VaultTesting", "WindowsCalls"] + crypto),
     ]
     let macTests: [Target.Dependency] = ["VaultWindows"]
   #else

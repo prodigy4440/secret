@@ -39,31 +39,34 @@ package enum ServiceAccount {
 
 /// Numbers for the users of this computer. The rest of the program knows a user by a number, but Windows
 /// has only long identifiers. The last part of one is not enough, because two domains can both have it.
+///
+/// Whose number it is lies beside the folder with that user's vault, and nowhere else. A list of its own
+/// could be older than the vaults, and would then give somebody's number, and so the vault, to another user.
 package final class Accounts: @unchecked Sendable {
   private static let first: UserID = 1000
+  private static let ending = ".account"
   private let lock = NSLock()
   private let files: any Files
-  private let file: URL
-  private var numbers: [String: UserID]
+  private let users: URL
+  private var numbers: [String: UserID] = [:]
 
   package init(root: URL, files: any Files) throws {
     self.files = files
-    file = root.appendingPathComponent("accounts.json")
+    users = root.appendingPathComponent("users")
     try files.makeFolder(root)
-    guard files.state(file) != nil else {
-      // With new numbers, somebody could get another user's vault.
-      let users = root.appendingPathComponent("users")
-      guard try files.state(users) == nil || files.list(users).isEmpty else {
-        throw Failure("The list of users is missing, so nobody's vault can be told apart")
-      }
-      numbers = [:]
-      return
+    try files.makeFolder(users)
+    var vaults: Set<UserID> = []
+    for name in try files.list(users) {
+      if let vault = UserID(name) { vaults.insert(vault) }
+      guard name.hasSuffix(Self.ending) else { continue }
+      let file = users.appendingPathComponent(name)
+      guard let number = UserID(name.dropLast(Self.ending.count)), number >= Self.first,
+        let sid = try? String(decoding: files.read(file, limit: 256), as: UTF8.self), sid.hasPrefix("S-1-"),
+        numbers.updateValue(number, forKey: sid) == nil
+      else { throw Failure("The file \(name) is damaged, so nobody's vault can be told apart") }
     }
-    do {
-      numbers = try JSONDecoder().decode([String: UserID].self, from: files.read(file, limit: Wire.limit))
-    } catch { throw Failure("The list of users is damaged, so nobody's vault can be told apart") }
-    guard Set(numbers.values).count == numbers.count, numbers.values.allSatisfy({ $0 >= Self.first }) else {
-      throw Failure("The list of users is damaged, so nobody's vault can be told apart")
+    guard vaults.isSubset(of: numbers.values) else {
+      throw Failure("It is not known whose vault one of them is, so none is opened")
     }
   }
 
@@ -71,13 +74,10 @@ package final class Accounts: @unchecked Sendable {
   package func number(for sid: String) throws -> UserID {
     try lock.withLock {
       if let known = numbers[sid] { return known }
-      var new = numbers
       let number = (numbers.values.max() ?? Self.first - 1) + 1
-      new[sid] = number
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = .sortedKeys
-      try files.write(encoder.encode(new), to: file, replacing: true) { _ in }
-      numbers = new
+      let file = users.appendingPathComponent("\(number)\(Self.ending)")
+      try files.write(Data(sid.utf8), to: file, replacing: false) { _ in }
+      numbers[sid] = number
       return number
     }
   }
