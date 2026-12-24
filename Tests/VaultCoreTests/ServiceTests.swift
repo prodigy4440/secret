@@ -120,6 +120,8 @@ class ServiceTestCase: XCTestCase {
 
 final class SealedServiceTests: ServiceTests {
   override var sealing: Bool { true }
+
+  func testTheVaultIsEncrypted() { XCTAssertTrue(vault.sealing) }
 }
 
 class ServiceTests: ServiceTestCase {
