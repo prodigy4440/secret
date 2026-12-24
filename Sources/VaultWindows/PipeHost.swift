@@ -70,10 +70,9 @@ package final class PipeHost: @unchecked Sendable {
     let isConnected = (try? pipe.accept()) != nil
     // There is always one that belongs to the service, so that no other program can take the name.
     while true {
-      let new = try? Pipe.listen(name, owner: owner, first: false)
       let isDone = lock.withLock { () -> Bool in
-        next = new
-        return new != nil || isStopped
+        next = isStopped ? nil : try? Pipe.listen(name, owner: owner, first: false)
+        return next != nil || isStopped
       }
       if isDone { break }
       Thread.sleep(forTimeInterval: 0.1)

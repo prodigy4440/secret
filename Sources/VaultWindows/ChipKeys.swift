@@ -39,7 +39,7 @@ package struct ChipKeys: Sendable {
       let error = data.withUnsafeBytes {
         work(key, $0.baseAddress, UInt32($0.count), &out, UInt32(out.count), &count)
       }
-      defer { out.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+      defer { for i in out.indices { out[i] = 0 } }
       return error == 0 ? Data(out.prefix(Int(count))) : nil
     }
   }
