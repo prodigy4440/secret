@@ -136,6 +136,11 @@ jobs:
         run: |
           sudo apt-get install -y strace
           PROGRAMS=$PWD/programs SKIPS="chip" Integration/linux.sh --disposable
+      - name: Use every command there, with pretend security keys and fingers
+        if: matrix.where == 'computer'
+        run: |
+          sudo apt-get install -y fido2-tools fprintd python3-cryptography
+          PROGRAMS=$PWD/programs Integration/linux-commands.sh --disposable
       - name: The same in a container with a security chip
         if: matrix.where == 'container'
         run: |

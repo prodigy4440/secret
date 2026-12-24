@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs Integration/linux.sh in a container with systemd, logind and a simulated security chip. Also works
-# on a Mac with Docker. It copies this folder, and removes the container afterwards.
+# Runs Integration/linux.sh and Integration/linux-commands.sh in a container with systemd, logind and a
+# simulated security chip. Also works on a Mac with Docker. It copies this folder, and removes the container afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 name=secret-linux-check-$$
@@ -14,3 +14,4 @@ COPYFILE_DISABLE=1 tar --exclude=.git --exclude=.build -cf - . |
 docker exec "$name" systemctl is-system-running --wait >/dev/null || true
 # The setting for core dumps belongs to the computer around the container.
 docker exec -e SKIPS="${SKIPS:-suid-dumpable}" "$name" Integration/linux.sh --disposable
+docker exec "$name" Integration/linux-commands.sh --disposable

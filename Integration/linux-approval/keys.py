@@ -158,6 +158,8 @@ class Device:
         self.node = f"/dev/hidraw{number}"
         os.mknod(self.node, 0o600 | stat.S_IFCHR, os.makedev(1, 3))
         self.server.bind(self.path)
+        # As udev does for whoever sits at the computer.
+        os.chmod(self.path, 0o666)
         self.server.listen(8)
         threading.Thread(target=self.serve, daemon=True).start()
 
