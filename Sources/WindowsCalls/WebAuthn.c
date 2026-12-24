@@ -23,9 +23,10 @@ typedef HRESULT(WINAPI *Cancellation)(GUID *);
 typedef HRESULT(WINAPI *Cancel)(const GUID *);
 
 #ifdef SECRET_STAND_IN
-// Only for Integration/windows.ps1, which has no security key. Package.swift never defines it.
+// Only for Integration/windows.ps1, which has no security key. Package.swift never defines it. System32 too,
+// or on ARM64 the stand-in's own imports (USER32, bcrypt) are searched only beside it and the load fails.
 #define LIBRARY L"secret-stand-in.dll"
-#define PLACE LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+#define PLACE (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
 #else
 #define LIBRARY L"webauthn.dll"
 #define PLACE LOAD_LIBRARY_SEARCH_SYSTEM32
