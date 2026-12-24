@@ -400,9 +400,55 @@ final class MCPServer {
     return ["jsonrpc": "2.0", "id": id, "result": result]
   }
 
-  func serve() async throws {
-    let inbox = Inbox()
+  /// What another start of this program needs to go on for the same client. It holds no approval, no
+  /// answer and nothing secret, and whoever makes one up gains nothing. Later versions must still read it.
+  private struct State: Codable {
+    var initialized: Bool
+    var ready: Bool
+    /// Changes whose result is unclear stay so. They are never sent again.
+    var unresolved: Set<String>
+    /// Read, but not begun. The first one is about to begin.
+    var lines: [String]
+    var rest: Data
+  }
+
+  /// Before a request that needs the service, if the connection to it is lost. A request that was on its
+  /// way at that moment has been answered already, as failed or unknown, and is not in the state.
+  private func startAgain(_ item: Inbox.Item, _ inbox: Inbox, _ input: InputLines) {
+    guard Platform.needsAnotherStart else { return }
+    input.holding { rest in
+      // Nothing arrives any more, so this is the last chance to notice it.
+      guard !item.call.isCancelled else { return }
+      let state = State(
+        initialized: initialized, ready: ready, unresolved: unresolved, lines: [item.line] + inbox.untaken,
+        rest: rest)
+      guard let data = try? JSONEncoder().encode(state) else { return }
+      Platform.startAgain(["mcp", "--continue"], state: data)
+    }
+  }
+
+  private static func isCall(_ line: String) -> Bool {
+    let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON
+    return request?["method"] as? String == "tools/call"
+  }
+
+  func serve(continuing file: String? = nil) async throws {
+    var state: State?
+    if let file {
+      guard let found = Platform.state(in: file).flatMap({ try? JSONDecoder().decode(State.self, from: $0) })
+      else { throw Failure("Start secret mcp again") }
+      (initialized, ready, unresolved) = (found.initialized, found.ready, found.unresolved)
+      state = found
+    }
+    let input = InputLines(rest: state?.rest ?? Data())
+    let inbox = Inbox(first: state?.lines ?? []) { input.forEach($0) }
+    // Otherwise a service that is gone would mean starting again and again for the same request.
+    var mayStartAgain = state == nil
     while let item = inbox.next() {
+      if mayStartAgain, ready, !item.call.isCancelled, Self.isCall(item.line) {
+        startAgain(item, inbox, input)
+      }
+      mayStartAgain = true
       // A client that cancelled a request does not expect a reply to it.
       settled = nil
       settleIsolated = nil

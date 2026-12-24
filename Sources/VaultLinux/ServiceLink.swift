@@ -28,6 +28,21 @@ package final class ServiceLink: @unchecked Sendable {
   }
 
   func exchange(_ message: Data, seconds: TimeInterval) throws -> Data {
+    guard getuid() == 0, let user = Self.confirmed(in: message) else {
+      return try send(message, seconds: seconds)
+    }
+    return try Installer.remembering(user) { try send(message, seconds: seconds) }
+  }
+
+  /// Whose change an administrator confirms. Every new vault with a passphrase comes from such a message.
+  static func confirmed(in message: Data) -> UserID? {
+    switch try? Wire.decode(ClientMessage.self, from: message) {
+    case .confirm(let user, _), .asUser(_, .confirm(let user, _)): return user
+    default: return nil
+    }
+  }
+
+  private func send(_ message: Data, seconds: TimeInterval) throws -> Data {
     try lock.withLock {
       guard !isBroken else { throw Unanswered() }
       do {
@@ -51,6 +66,9 @@ package final class ServiceLink: @unchecked Sendable {
       do { try connection.send(Data(), seconds: 5) } catch { end() }
     }
   }
+
+  /// Whether it can never be used again, for example because the service was started again.
+  var isLost: Bool { lock.withLock { isBroken || connection.isClosed } }
 
   private func end() {
     isBroken = true

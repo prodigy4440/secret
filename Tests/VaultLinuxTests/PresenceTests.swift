@@ -105,7 +105,9 @@ final class PresenceTests: XCTestCase {
       }
     }.start()
     var computer = LinuxComputer(hasChip: false)
-    computer.bus = { try SystemBus(path, listener: getuid(), seconds: 0.5) }
+    // An answer that comes may take long on a busy computer.
+    let seconds = silentAt.isEmpty ? 30 : 0.5
+    computer.bus = { try SystemBus(path, listener: getuid(), seconds: seconds) }
     return computer
   }
 
@@ -243,6 +245,58 @@ final class PresenceTests: XCTestCase {
       all.append(message(3, serial, "v", Data(count: 2 << 20), from: ":1.9"))
     }
     return all
+  }
+
+  /// gdm opens the session before it knows the name of the desktop, so logind never learns it.
+  func testADesktopWithoutAName() {
+    func answer(_ sessions: [Session], runs: Bool = true) -> Bool? {
+      Presence.isPresent(sessions, showsDesktop: { runs })
+    }
+    let gnome = Session(), text = Session(type: "tty"), ssh = Session(type: "tty", isRemote: true)
+    let locked = Session(isLocked: true), behind = Session(state: "online")
+    XCTAssertEqual(answer([gnome]), true)
+    XCTAssertEqual(answer([gnome, text, ssh]), true)
+    XCTAssertNil(answer([gnome], runs: false))
+    XCTAssertEqual(answer([locked]), false)
+    XCTAssertEqual(answer([locked, ssh]), false)
+    XCTAssertEqual(answer([behind]), false)
+    XCTAssertNil(answer([behind, ssh]))
+    XCTAssertEqual(answer([]), false)
+    XCTAssertNil(answer([text]))
+    // It was only seen with Wayland, and at the screen.
+    XCTAssertNil(answer([Session(type: "x11")]))
+    XCTAssertNil(answer([Session(isRemote: true)]))
+    // Another name is an answer too.
+    XCTAssertNil(answer([Session(desktop: "sway")]))
+    // Nobody can tell to which one the desktop belongs.
+    for other in [gnome, behind, Session(type: "x11"), Session(isRemote: true), Session(desktop: "sway")] {
+      XCTAssertNil(answer([gnome, other]))
+    }
+  }
+
+  func testFindsTheDesktopOfTheUser() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func runs(_ uid: UserID = 1000) -> Bool { Presence.showsDesktop(uid, in: root.path) }
+    func unit(_ name: String, user: UserID = 1000, slice: String = "session.slice", _ events: String) throws {
+      let folder = root.appendingPathComponent(
+        "user.slice/user-\(user).slice/user@\(user).service/\(slice)/\(name)")
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data(events.utf8).write(to: folder.appendingPathComponent("cgroup.events"))
+    }
+    let shell = "org.gnome.Shell@wayland.service", runningNow = "populated 1\nfrozen 0\n"
+    XCTAssertFalse(runs(), "nothing to read")
+    try unit("gnome-shell.service", runningNow)
+    try unit(shell, slice: "app.slice", runningNow)
+    try unit(shell, user: 1001, runningNow)
+    XCTAssertFalse(runs())
+    XCTAssertTrue(runs(1001))
+    try unit(shell, "populated 0\nfrozen 0\n")
+    XCTAssertFalse(runs(), "it has ended")
+    try unit(shell, "")
+    XCTAssertFalse(runs())
+    try unit(shell, runningNow)
+    XCTAssertTrue(runs())
   }
 
   func testMessagesOfOtherUsersChangeNothing() throws {

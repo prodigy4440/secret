@@ -1,0 +1,97 @@
+name: Linux packages
+# Builds and tests them. Nothing here publishes anything.
+on:
+  pull_request:
+    paths: [Linux/**, LinuxPackages/**, Sources/**, Integration/install*, Integration/linux/**, Package.*, .github/workflows/linux-packages.yml]
+  # A weakness can become known without a change here.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Nothing may be published while this fails. It says what to do.
+  libraries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: LinuxPackages/weaknesses.py
+  build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -q -t secret-linux-check Integration/linux
+      - name: Build the packages for Intel and ARM
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          docker run --rm -v "$PWD:/src" -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" secret-linux-check \
+            LinuxPackages/build.sh dist
+      # They can stop at every stage of an update, and they accept a container.
+      - name: Build two versions for the tests
+        run: |
+          docker run --rm -v "$PWD:/src" -e MACHINES=x86_64 secret-linux-check bash -euc '
+            options="--scratch-path .build/test -Xswiftc -DFIXTURE"
+            LinuxPackages/build.sh test/old $options
+            build="swift build -c release --swift-sdk x86_64-swift-linux-musl $options"
+            $build --product linux-check
+            cp "$($build --show-bin-path)/linux-check" test/old/
+            sed -i "s/^package let version = .*/package let version = \"99.0.0\"/" Sources/VaultCore/Basics.swift
+            LinuxPackages/build.sh test/new $options'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages-for-tests
+          path: test/
+          if-no-files-found: error
+  systems:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:24.04", "debian:13", "fedora:42"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages-for-tests
+          path: test/
+      - run: |
+          chmod 755 test/old/linux-check
+          Integration/install-containers.sh test/old test/new "${{ matrix.system }}"
+  # The real packages refuse a container, so this needs a whole computer.
+  computer:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: dist/
+      - name: Install and remove the package on this disposable computer
+        run: |
+          (cd dist && sha256sum --check ./*.sha256)
+          sudo apt-get install -y ./dist/secret_*_amd64.deb
+          secret service status | tee status
+          grep -q 'The service is running' status
+          systemctl is-enabled secret.socket
+          sudo apt-get install -y --reinstall ./dist/secret_*_amd64.deb
+          sudo apt-get purge -y secret
+          test ! -e /usr/libexec/secret && test ! -e /var/lib/secret

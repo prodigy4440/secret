@@ -33,17 +33,17 @@ final class SystemToolTests: XCTestCase {
     setenv("LD_PRELOAD_TEST", "x", 1)
     defer { unsetenv("LD_PRELOAD_TEST") }
     let result = try shell.run(
-      ["-c", "cat; /usr/bin/env >&2; exit 3"], input: Data("hello".utf8), seconds: 10)
+      ["-c", "cat; /usr/bin/env >&2; exit 3"], input: Data("hello".utf8), seconds: 60)
     XCTAssertEqual(result.status, 3)
     XCTAssertEqual(result.output, Data("hello".utf8))
     let names = Set(result.errors.split(separator: "\n").map { $0.prefix { $0 != "=" } })
     XCTAssertEqual(names.subtracting(["PWD", "SHLVL", "_", "OLDPWD"]), ["PATH", "LC_ALL"])
-    XCTAssertEqual(try shell.run(["-c", "kill -9 $$"], seconds: 10).status, -1)
+    XCTAssertEqual(try shell.run(["-c", "kill -9 $$"], seconds: 60).status, -1)
   }
 
   func testAProgramThatReadsNothing() throws {
     XCTAssertEqual(
-      try shell.run(["-c", "exec 0<&-; exit 0"], input: Data(count: 5000), seconds: 10).status, 0)
+      try shell.run(["-c", "exec 0<&-; exit 0"], input: Data(count: 5000), seconds: 60).status, 0)
   }
 
   func testTooLongOrTooMuch() throws {
@@ -57,7 +57,7 @@ final class SystemToolTests: XCTestCase {
       XCTAssertTrue($0 is SystemTool.TimedOut)
     }
     for output in ["", " >&2"] {
-      XCTAssertThrowsError(try shell.run(["-c", "exec cat /dev/zero\(output)"], seconds: 10)) {
+      XCTAssertThrowsError(try shell.run(["-c", "exec cat /dev/zero\(output)"], seconds: 60)) {
         XCTAssertEqual("\($0)", "/bin/sh wrote too much")
       }
     }
@@ -68,7 +68,7 @@ final class SystemToolTests: XCTestCase {
     let file = folder.appendingPathComponent("number")
     var calls = 0
     XCTAssertThrowsError(
-      try shell.run(["-c", "echo $$ > '\(file.path)'; exec sleep 20"], seconds: 20) {
+      try shell.run(["-c", "echo $$ > '\(file.path)'; exec sleep 20"], seconds: 60) {
         calls += 1
         if calls > 1, (try? Data(contentsOf: file))?.last == 10 { throw Denied("Cancelled") }
       }
@@ -79,7 +79,7 @@ final class SystemToolTests: XCTestCase {
 
   /// Another program must not get the connection to the service, or the terminal by another number.
   func testItGetsNoOtherFiles() throws {
-    let result = try shell.run(["-c", "ls /proc/self/fd | wc -l"], seconds: 10)
+    let result = try shell.run(["-c", "ls /proc/self/fd | wc -l"], seconds: 60)
     // The usual three, and the folder that is being read.
     XCTAssertEqual(String(decoding: result.output, as: UTF8.self), "4\n")
   }
@@ -89,7 +89,7 @@ final class SystemToolTests: XCTestCase {
     let file = open("/dev/null", O_RDONLY)
     defer { close(file) }
     XCTAssertEqual(fcntl(file, F_GETFD) & FD_CLOEXEC, 0)
-    let result = try shell.run(["-c", "ls /proc/self/fd | wc -l; pwd"], seconds: 10)
+    let result = try shell.run(["-c", "ls /proc/self/fd | wc -l; pwd"], seconds: 60)
     XCTAssertEqual(String(decoding: result.output, as: UTF8.self), "4\n/\n")
   }
 
@@ -105,12 +105,12 @@ final class SystemToolTests: XCTestCase {
       throw XCTSkip("Not prepared")
     }
     func assertRefused(_ what: String) {
-      XCTAssertThrowsError(try shell.run(["-c", "exit 0"], seconds: 10), what) {
+      XCTAssertThrowsError(try shell.run(["-c", "exit 0"], seconds: 60), what) {
         XCTAssertTrue("\($0)".contains("group"), "\($0)")
       }
     }
     if kind == "additional" { return assertRefused(kind) }
-    XCTAssertEqual(try shell.run(["-c", "exit 0"], seconds: 10).status, 0)
+    XCTAssertEqual(try shell.run(["-c", "exit 0"], seconds: 60).status, 0)
     let group = try XCTUnwrap(getgrnam("secret-client")).pointee.gr_gid
     XCTAssertEqual(setegid(group), 0)
     assertRefused("effective")

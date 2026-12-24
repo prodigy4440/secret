@@ -1029,7 +1029,9 @@ package final class Service: @unchecked Sendable {
     switch request {
     case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts, .forgetOld: return
     case .export(let login, _, let path):
-      guard (0...1_000_000).contains(login), path.hasPrefix("/"), !hasHiddenText(path) else {
+      guard (0...1_000_000).contains(login), !hasHiddenText(path),
+        path.hasPrefix("/") || path == ServiceRequest.desktopKeyring
+      else {
         throw Failure("Unsupported backup request")
       }
       return

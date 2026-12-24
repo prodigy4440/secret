@@ -73,9 +73,16 @@ package final class Inbox: @unchecked Sendable {
   private var closed = false
   private struct WeakCall { weak var value: Cancellation? }
 
-  package init(read: @escaping () -> String? = { readLine() }) {
+  package convenience init(read: @escaping () -> String? = { readLine() }) {
+    self.init { take in while let line = read(), take(line) {} }
+  }
+
+  /// `first` are lines that somebody else has read already. `readAll` gives every later one to its
+  /// argument, until there are no more or that returns false.
+  package init(first: [String] = [], readAll: @escaping ((String) -> Bool) -> Void) {
+    first.forEach { _ = receive($0) }
     Thread.detachNewThread { [self] in
-      while let line = read(), receive(line) {}
+      readAll(receive)
       condition.lock()
       closed = true
       let open = calls.compactMap(\.call.value)
@@ -97,6 +104,13 @@ package final class Inbox: @unchecked Sendable {
     defer { condition.unlock() }
     while waiting.isEmpty && !closed { condition.wait() }
     return waiting.isEmpty ? nil : waiting.removeFirst()
+  }
+
+  /// The lines that nobody has taken yet, without those that the client gave up.
+  package var untaken: [String] {
+    condition.lock()
+    defer { condition.unlock() }
+    return waiting.filter { !$0.call.isCancelled }.map(\.line)
   }
 
   /// Returns false when the client has queued too much.

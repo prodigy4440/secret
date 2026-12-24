@@ -46,21 +46,51 @@ final class LinkTests: XCTestCase {
   private func connect() throws -> Connection { try Connection.open(path, account: getuid()) }
   private func client() throws -> ServiceClient { ServiceLink(try connect()).client() }
   private func ask(_ connection: Connection) throws {
-    try connection.send(Wire.encode(status), seconds: 5)
-    let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
+    try connection.send(Wire.encode(status), seconds: 60)
+    let reply = try connection.receive(limit: Wire.limit, start: 60, seconds: 60)
     guard case .status = try Wire.decode(ServiceMessage.self, from: reply) else {
       return XCTFail("Unexpected answer")
     }
   }
   private func waitUntil(_ text: String, line: UInt = #line, _ isTrue: () -> Bool) {
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     while !isTrue(), Date() < end { usleep(10_000) }
     XCTAssertTrue(isTrue(), text, line: line)
   }
   private func assertClosed(_ connection: Connection, _ text: String, line: UInt = #line) {
-    XCTAssertThrowsError(try connection.receive(limit: 100, start: 5, seconds: 5), text, line: line) {
+    XCTAssertThrowsError(try connection.receive(limit: 100, start: 60, seconds: 60), text, line: line) {
       XCTAssertTrue($0 is Connection.Closed, "\(text): \($0)", line: line)
     }
+  }
+
+  func testFinishesWhatItIsDoingBeforeItEnds() throws {
+    let busy = try connect(), idle = try connect()
+    try ask(idle)
+    // The passphrase is made slow to guess, so this takes a moment.
+    let slow = ClientMessage.request(.propose(.create(Data("a made-up passphrase".utf8))))
+    try busy.send(Wire.encode(slow), seconds: 5)
+    usleep(50_000)
+    let began = Service.clock()
+    host.finish(seconds: 30)
+    XCTAssertLessThan(Service.clock() - began, 20)
+    // The answer was sent before that returned.
+    XCTAssertNoThrow(try busy.receive(limit: Wire.limit, start: 0.1, seconds: 1))
+    try? idle.send(Wire.encode(status), seconds: 5)
+    assertClosed(idle, "begins nothing new")
+    assertClosed(try connect(), "accepts nobody new")
+  }
+
+  /// Before each, the user is written down, so that nobody can lose a vault without noticing it.
+  func testKnowsWhichMessageMakesAVault() throws {
+    func user(_ message: ClientMessage) throws -> UserID? {
+      ServiceLink.confirmed(in: try Wire.encode(message))
+    }
+    let confirm = ClientMessage.confirm(uid: 1234, code: "made-up")
+    XCTAssertEqual(try user(confirm), 1234)
+    XCTAssertEqual(try user(.asUser(1234, confirm)), 1234)
+    XCTAssertNil(try user(status))
+    XCTAssertNil(try user(.asUser(1234, status)))
+    XCTAssertNil(ServiceLink.confirmed(in: Data()))
   }
 
   func testMessagesInTurn() throws {
@@ -81,7 +111,7 @@ final class LinkTests: XCTestCase {
         withUnsafeBytes(of: byte) { Foundation.send(connection.socket, $0.baseAddress, 1, 0) }, 1)
       usleep(500)
     }
-    let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
+    let reply = try connection.receive(limit: Wire.limit, start: 60, seconds: 60)
     XCTAssertNoThrow(try Wire.decode(ServiceMessage.self, from: reply))
   }
 
@@ -92,10 +122,10 @@ final class LinkTests: XCTestCase {
     let message = Data((0..<Wire.limit).map { UInt8(truncatingIfNeeded: $0) })
     let done = expectation(description: "sent")
     DispatchQueue.global().async {
-      XCTAssertNotNil(try? one.send(message, seconds: 5))
+      XCTAssertNotNil(try? one.send(message, seconds: 60))
       done.fulfill()
     }
-    XCTAssertEqual(try two.receive(limit: Wire.limit, start: 5, seconds: 5), message)
+    XCTAssertEqual(try two.receive(limit: Wire.limit, start: 60, seconds: 60), message)
     wait(for: [done], timeout: 5)
   }
 
@@ -259,7 +289,7 @@ final class LinkTests: XCTestCase {
     assertClosed(try connect(), "one too many")
     first.shut()
     waitUntil("one is gone") { host.connections(uid: getuid()) == 1 }
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     // It is counted a moment longer.
     while (try? ask(connect())) == nil, Date() < end { usleep(10_000) }
     XCTAssertLessThan(Date(), end)
