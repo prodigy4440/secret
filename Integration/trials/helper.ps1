@@ -32,6 +32,9 @@ foreach ($i in 1..400) { if ((Get-Content "$folder\log.txt" -ErrorAction Silentl
 Get-Content "$folder\log.txt"
 Get-WinEvent -MaxEvents 5 -FilterHashtable @{ LogName = 'Application'; Level = 2 } -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
 
-foreach ($i in 1..40) { if (Test-Path "$folder\low\$i.txt") { "$i $((Get-Content "$folder\low\$i.txt" | Select-String 'curl: \(|^< HTTP|0x8|schannel: .*fail') -join ' / ')" } }
+foreach ($i in 1..40) {
+  $file = "$folder\low\$i.txt"
+  if (Test-Path $file) { $seen = Get-Content $file | Select-String 'curl: \(|^< HTTP|0x8|schannel: .*fail'; "$i " + ($seen -join ' / ') }
+}
 Get-Content "$folder\crl-log"
 & curl.exe --version
