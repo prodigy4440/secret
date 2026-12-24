@@ -63,5 +63,12 @@ final class ProgramTextTests: XCTestCase {
   func testLabelsAreHarmless() {
     XCTAssertEqual(programLabel("/a/odd nameé"), "odd+20name+E9")
     XCTAssertEqual(programLabel(String(repeating: "a", count: 100)).count, 64)
+    // Elsewhere, a file can have such a name.
+    #if os(Windows)
+      XCTAssertEqual(programLabel(#"C:\Program Files\Made Up\tool.exe"#), "tool.exe")
+      XCTAssertEqual(programLabel(#".\folder/tool.exe"#), "tool.exe")
+    #else
+      XCTAssertEqual(programLabel(#"/a/b\c"#), "b+5Cc")
+    #endif
   }
 }

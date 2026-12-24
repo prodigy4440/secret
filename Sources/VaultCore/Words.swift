@@ -23,7 +23,11 @@ package enum Words {
     package static let approving = "Approving"
     package static let asksFirst = "asks every time"
     package static let olderVersion = "the previous version"
-    package static let enroll = "sudo secret service enroll USER"
+    #if os(Windows)
+      package static let enroll = "secret service enroll USER as an administrator"
+    #else
+      package static let enroll = "sudo secret service enroll USER"
+    #endif
     package static let check = "check that approving works with isolated credentials"
     /// Nothing proves which agent asks, so nobody may believe that it was checked.
     package static func agent(_ client: Client) -> String { client.rawValue + " (agent not verified)" }

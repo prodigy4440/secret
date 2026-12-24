@@ -252,7 +252,12 @@ extension ServiceRequest {
 
 /// The program's name as the service will show it. Unusual characters become "+" and their code.
 package func programLabel(_ command: String) -> String {
-  let name = command.split(separator: "/").last.map(String.init) ?? "+"
+  #if os(Windows)
+    let separators = "/\\"
+  #else
+    let separators = "/"
+  #endif
+  let name = command.split { separators.contains($0) }.last.map(String.init) ?? "+"
   let shown = name.unicodeScalars.map { scalar in
     let plain = scalar.isASCII && String(scalar).wholeMatch(of: #/[A-Za-z0-9._+-]/#) != nil
     return plain ? String(scalar) : "+" + String(format: "%02X", scalar.value)

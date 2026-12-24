@@ -14,5 +14,8 @@ final class WordsTests: XCTestCase {
         XCTAssertFalse(words.contains { $0.contains(only) }, only)
       }
     #endif
+    #if os(Windows)
+      XCTAssertFalse(Words.enroll.contains("sudo"))
+    #endif
   }
 }
