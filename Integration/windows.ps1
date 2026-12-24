@@ -574,16 +574,16 @@ $time = [int]((Get-Date) - $start).TotalSeconds
 Result 'neither waits for the other' ($time -lt 19) "$time s"
 Expect 'an endless redirect has an unknown outcome' 'unknown\(' "POST $url/endless 1"
 Begin-As-Service "web POST $url/slow 1"
-Until { (Helpers).Count -eq 1 } 30
+Until { @(Helpers).Count -eq 1 } 30
 Start-Sleep 2
-& taskkill.exe /F /PID (Helpers)[0].ProcessId | Out-Null
+& taskkill.exe /F /PID @(Helpers)[0].ProcessId | Out-Null
 $reply = End-As-Service
 Result 'also if the helper ends' ($reply -match 'unknown\(status: nil\)') $reply
 Expect 'the next one is not affected' '^web: fetched 200 ' "GET $url/ 1"
-Result 'no helper stays' ((Helpers).Count -eq 0) "$((Helpers).Count)"
+Result 'no helper stays' (@(Helpers).Count -eq 0) "$(@(Helpers).Count)"
 Begin-As-Service "web POST $url/slow 1"
-Until { (Helpers).Count -eq 1 } 30
-$left = (Helpers)[0].ProcessId
+Until { @(Helpers).Count -eq 1 } 30
+$left = @(Helpers)[0].ProcessId
 Stop-Service $web
 Start-Sleep 1
 Result 'a helper ends with its service' (-not (Get-Process -Id $left -ErrorAction SilentlyContinue))
