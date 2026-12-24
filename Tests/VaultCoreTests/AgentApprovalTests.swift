@@ -229,7 +229,8 @@ final class AgentApprovalTests: ServiceTestCase {
     let request = try only()
     let approval = try approval(request)
     XCTAssertEqual(try send(approval), .done)
-    assertDenied(try send(approval))
+    assertDenied(try send(approval), "does not wait")
+    assertDenied(try send(.forAgent(request.challenge.id, .cancel)), "does not wait")
     XCTAssertEqual(try send(.waiting, from: agent), .done, "the first one still counts")
     guard case .result = try send(.carryOut, from: agent) else { return XCTFail("Not used") }
     assertDenied(try send(.carryOut, from: agent))
@@ -333,7 +334,12 @@ final class AgentApprovalTests: ServiceTestCase {
   }
 
   func testAnotherUserSeesAndDecidesNothing() throws {
-    try ask(grant())
+    let rule = try grant()
+    // Even with access that looks the same.
+    try add("app/token", rule: "https://a.example/me", from: bob)
+    try vault.save(rule, uid: bob.uid)
+    XCTAssertEqual(try vault.grants(uid: bob.uid).rules, [rule])
+    try ask(rule)
     let request = try only()
     XCTAssertEqual(try waiting(bob), [])
     for message in [ClientMessage.waiting, .cancel, .proof(try signed(request.challenge, request.request))] {
@@ -421,7 +427,13 @@ final class AgentApprovalTests: ServiceTestCase {
         let approval = try approval(request)
         if isApproved { XCTAssertEqual(try send(approval), .done) }
         try end(rule)
-        if !isApproved { _ = try send(approval) }
+        // A new value does not end access, so only the agent's own request fails then.
+        if !isApproved && what != "the value was replaced" {
+          XCTAssertEqual(try waiting(), [], what)
+          assertDenied(try send(approval), "does not wait")
+        } else if !isApproved {
+          _ = try send(approval)
+        }
         assertDenied(try send(.carryOut, from: agent))
         try isOver()
         XCTAssertEqual(site.requests, [], what)
