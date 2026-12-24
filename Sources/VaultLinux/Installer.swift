@@ -484,14 +484,20 @@ package enum Installer {
 
   // MARK: Basics
 
-  /// Nobody but root may be able to change something in it.
-  private static func checkFolder(_ path: String) throws {
+  /// Nobody but root may be able to change something in it. `user` is somebody who is being set up.
+  static func checkFolder(_ path: String, for user: String? = nil) throws {
     var folder = path
     while true {
       var info = stat()
-      guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == 0,
-        info.st_mode & 0o022 == 0
-      else { throw Failure("Others than root could change \(folder). Correct its permissions first") }
+      guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+        throw Failure("Cannot check \(folder)")
+      }
+      if let reason = RootGroup.problem(mode: info.st_mode, owner: info.st_uid, group: info.st_gid, for: user)
+      {
+        throw Failure(
+          "\(reason) could change \(folder), and so replace secret. Correct its permissions first, for example "
+            + "with sudo chmod go-w \(folder)")
+      }
       if folder == "/" { break }
       folder = (folder as NSString).deletingLastPathComponent
     }

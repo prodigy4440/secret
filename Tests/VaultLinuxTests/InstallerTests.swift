@@ -39,6 +39,99 @@ final class InstallerTests: XCTestCase {
     #endif
   }
 
+  // MARK: Folders of the system
+
+  /// What an installed Fedora 42 says, with one thing changed.
+  private func whoCanWrite(
+    mode: mode_t = 0o775, owner: uid_t = 0, group: gid_t = 0, members: String? = "", more: String = "",
+    user: String? = nil, groups: String? = "1000 10", replacing change: (String, String) = ("", ""),
+    without missing: String = ""
+  ) -> String? {
+    func changed(_ text: String) -> String {
+      change.0.isEmpty ? text : text.replacingOccurrences(of: change.0, with: change.1)
+    }
+    let files = [
+      "/etc/shells": "/bin/sh\n/bin/bash\n/usr/bin/sh\n/usr/bin/bash\n",
+      "/etc/shadow": changed(
+        "root:!::0:99999:7:::\nsync:*:20159:0:99999:7:::\nshutdown:*:20159:0:99999:7:::\n"
+          + "halt:*:20159:0:99999:7:::\noperator:*:20159:0:99999:7:::\nmade-up:!:20159:0:99999:7:::\n"),
+      "/etc/login.defs": changed("# UID_MIN 5\nUID_MIN\t\t\t 1000\n"),
+    ]
+    let accounts =
+      changed(
+        """
+        root:x:0:0:Super User:/root:/bin/bash
+        sync:x:5:0:sync:/sbin:/bin/sync
+        shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown
+        halt:x:7:0:halt:/sbin:/sbin/halt
+        operator:x:11:0:operator:/root:/usr/sbin/nologin
+        admin:x:1000:1000::/home/admin:/bin/bash
+
+        """) + more
+    let system = RootGroup(
+      file: { $0 == missing ? nil : files[$0] },
+      ask: { program, arguments in
+        if program == "/usr/bin/id" { return groups }
+        if arguments == ["passwd"] { return missing == "accounts" ? nil : accounts }
+        return members.map { "root:x:0:\($0)\n" }
+      })
+    return RootGroup.problem(mode: mode, owner: owner, group: group, for: user, system)
+  }
+
+  func testOnlyRootMayChangeTheFoldersAboveTheProgram() {
+    XCTAssertNil(
+      whoCanWrite(mode: 0o755, members: "somebody"), "the group cannot write, so it does not matter")
+    XCTAssertNil(whoCanWrite(), "Fedora's own accounts")
+    XCTAssertNotNil(whoCanWrite(mode: 0o757))
+    XCTAssertNotNil(whoCanWrite(mode: 0o777))
+    XCTAssertNotNil(whoCanWrite(group: 10), "another group")
+    XCTAssertNotNil(whoCanWrite(mode: 0o755, owner: 1000))
+  }
+
+  func testNobodyElseMayBeInTheGroupOfRoot() {
+    XCTAssertNil(whoCanWrite(members: "root"))
+    XCTAssertTrue(whoCanWrite(members: "root,admin")?.contains("admin") == true)
+    XCTAssertTrue(whoCanWrite(members: "sync")?.contains("sync") == true, "no exception for members")
+    XCTAssertNotNil(whoCanWrite(members: nil))
+    XCTAssertTrue(
+      whoCanWrite(more: "person:x:1001:0::/home/person:/bin/bash\n")?.contains("person") == true)
+    XCTAssertNil(whoCanWrite(user: "far"))
+    XCTAssertTrue(whoCanWrite(user: "far", groups: "70000 0\n")?.contains("far") == true)
+    XCTAssertTrue(whoCanWrite(user: "far", groups: nil)?.contains("far") == true)
+  }
+
+  func testAccountsOfTheSystemMustBeOutOfUse() {
+    let extra = "made-up:x:12:0::/:/usr/sbin/nologin\n"
+    XCTAssertNil(whoCanWrite(more: extra))
+    for (name, line) in [
+      ("sync", "sync:x:5:0:sync:/sbin:/bin/sync"),
+      ("shutdown", "shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown"),
+      ("halt", "halt:x:7:0:halt:/sbin:/sbin/halt"),
+      ("operator", "operator:x:11:0:operator:/root:/usr/sbin/nologin"),
+    ] {
+      func refused(_ from: String, _ to: String) {
+        XCTAssertTrue(whoCanWrite(replacing: (from, to))?.contains(name) == true, "\(name): \(to)")
+      }
+      var parts = line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+      let number = parts[2], shell = parts[6]
+      parts[2] = "1000"
+      refused(line, parts.joined(separator: ":"))
+      parts[2] = number
+      for usable in ["/bin/bash", ""] {
+        parts[6] = usable
+        refused(line, parts.joined(separator: ":"))
+      }
+      parts[6] = shell
+      for password in ["", "$y$j9T$made-up", "x"] { refused("\n\(name):*:", "\n\(name):\(password):") }
+      refused("\n\(name):*:20159:0:99999:7:::", "")
+    }
+    XCTAssertNotNil(whoCanWrite(replacing: ("\t 1000", "\t 10")), "operator has 11")
+    XCTAssertNil(whoCanWrite(without: "/etc/login.defs"))
+    for file in ["/etc/shadow", "/etc/shells", "accounts"] {
+      XCTAssertNotNil(whoCanWrite(without: file), file)
+    }
+  }
+
   // MARK: Other programs
 
   func testAProgramMayEndWithoutReadingItsInput() throws {

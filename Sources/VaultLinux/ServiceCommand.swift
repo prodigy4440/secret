@@ -92,7 +92,13 @@ package enum ServiceCommand {
   private static func installPackage() throws {
     guard Installer.isPackaged else { throw Failure(usage) }
     let isNew = !Installer.isInstalled
-    explain(try Installer.apply(.running))
+    do { explain(try Installer.apply(.running)) } catch {
+      // The package manager goes on after this, and dnf even reports success. So the last lines say it.
+      let state = Installer.isInstalled ? "was not updated. The earlier version stays" : "is NOT ready to use"
+      throw Failure(
+        "\(error)\nsecret \(state). When this problem is solved, run\n"
+          + "  sudo \(Installer.packaged)/secret service package-install")
+    }
     if isNew { print(howToEnroll) }
   }
 
@@ -133,6 +139,7 @@ package enum ServiceCommand {
       throw Failure("This computer has no such user, or secret cannot be set up for them")
     }
     let user = found.pw_uid, name = String(cString: found.pw_name)
+    try Installer.checkFolder(Installer.folder, for: name)
     print("This sets up secret for the user \(name), who has the number \(user).")
     try ask(name)
     try SetupPlace.setUp(user, name: name)
