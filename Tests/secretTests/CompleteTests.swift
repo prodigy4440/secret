@@ -88,6 +88,10 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("run --clean-env "), ["--env", "--keep", "ci-1", "dev"])
     XCTAssertTrue(complete("run --clean-env --keep HOM").contains("HOME"))
     XCTAssertFalse(complete("run --clean-env --keep HOME --keep HOM").contains("HOME"))
+    // Not offered where it would be refused.
+    XCTAssertEqual(complete("run --keep "), [])
+    XCTAssertEqual(complete("run dev --keep "), [])
+    XCTAssertEqual(complete("run --clean-env --env A=app/dev/key --keep "), [])
     XCTAssertEqual(complete("run --clean-env --keep HOME "), ["--env", "--keep", "ci-1", "dev"])
     XCTAssertEqual(complete("run --clean-env --env A=app/dev/key "), ["--", "--env"])
     XCTAssertEqual(complete("run --clean-env dev "), ["--"])

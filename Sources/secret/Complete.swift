@@ -114,6 +114,10 @@ struct Completion {
     }
     if command == "init" { return ["--env"] }
     if args.last == "--keep" {
+      // Only where `run` takes it.
+      guard let (clean, rest) = try? CleanRun.split(args.dropLast()), clean != nil, rest.isEmpty else {
+        return []
+      }
       let used = Set(args)
       return ProcessInfo.processInfo.environment.keys.filter { CleanRun.isVariable($0) && !used.contains($0) }
     }

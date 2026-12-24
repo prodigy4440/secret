@@ -64,7 +64,7 @@ let usage = """
   secret delete NAME --yes        Remove an entry
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
-  secret run --clean-env [--keep VARIABLE ...] PROFILE | --env KEY=NAME ... -- COMMAND
+  secret run --clean-env [--keep VARIABLE ...] (PROFILE | --env KEY=NAME ...) -- COMMAND [ARGS...]
                                          Pass on only the credentials, a few basics and what you keep
   """
 

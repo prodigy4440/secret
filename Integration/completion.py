@@ -44,8 +44,8 @@ CASES = [
     ("secret bro\t", ["secret", "broker"]),
     ("secret get fixture/d\t", ["secret", "get", "fixture/dev"]),
     ("secret run --env KEY=fixture/d\t", ["secret", "run", "--env", "KEY=fixture/dev"]),
-    ("secret run --cl\t--ke\tHOM\t--env KEY=fixture/d\t",
-     ["secret", "run", "--clean-env", "--keep", "HOME", "--env", "KEY=fixture/dev"]),
+    ("secret run --cl\t--ke\tMADEUP_K\t--env KEY=fixture/d\t",
+     ["secret", "run", "--clean-env", "--keep", "MADEUP_KEEP", "--env", "KEY=fixture/dev"]),
     ("secret access allow cod\tfixture/b\t--fe\t", ["secret", "access", "allow", "codex", "fixture/broker", "--fetch"]),
     ("secret access allow codex fixture/broker --action tabfolder/on\t",
      ["secret", "access", "allow", "codex", "fixture/broker", "--action", "tabfolder/only-file.json"]),
@@ -68,7 +68,7 @@ def read(fd, marker, seconds=10):
 for shell, (command, setup) in SHELLS.items():
     pid, fd = pty.fork()
     if pid == 0:
-        os.environ.update(TERM="dumb", PS1="", HISTFILE="/dev/null", BASH_SILENCE_DEPRECATION_WARNING="1")
+        os.environ.update(MADEUP_KEEP="x", TERM="dumb", PS1="", HISTFILE="/dev/null", BASH_SILENCE_DEPRECATION_WARNING="1")
         os.execv(command[0], command)
     show = "show() { printf '[%s]' \"$@\" > shown; echo do''ne; }; "
     os.write(fd, (setup + show + f'eval "$(secret completions {shell})"; echo rea\'\'dy\n').encode())
