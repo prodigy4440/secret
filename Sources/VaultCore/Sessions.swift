@@ -29,12 +29,25 @@ package protocol Computer: Sendable {
   var usesTouchID: Bool { get }
   /// What can approve here in place of Touch ID. Empty on a Mac.
   var securityKeys: Set<SecurityKey.Kind> { get }
+  /// Nil if there is none, and always on a Mac, where Touch ID signs instead.
+  var fingerReader: (any FingerReader)? { get }
+}
+
+/// The fingerprint reader of a computer that signs nothing. So the service has to ask it, and no program of
+/// the user can answer in its place.
+package protocol FingerReader: Sendable {
+  /// Whether this user, who is at the computer itself, touched it with one of their own fingers. Asks once,
+  /// and ends early when `isWanted` says no.
+  func recognises(_ uid: UserID, isWanted: @escaping @Sendable () -> Bool) async throws -> Bool
 }
 
 extension Computer {
   // A system has to say so itself, because a key that only claims to be one would otherwise count.
   package var usesTouchID: Bool { false }
   package var securityKeys: Set<SecurityKey.Kind> { [] }
+  package var fingerReader: (any FingerReader)? { nil }
+
+  var reader: (any FingerReader)? { usesTouchID ? nil : fingerReader }
 
   /// Whether a key of this kind can approve here. Nil is Touch ID.
   func signs(with kind: SecurityKey.Kind?) -> Bool {

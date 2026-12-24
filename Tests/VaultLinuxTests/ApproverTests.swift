@@ -1,0 +1,561 @@
+import Foundation
+
+import XCTest
+
+@testable import VaultCore
+@testable import VaultLinux
+@testable import VaultTesting
+
+/// From the setup to the use of each way, with the real service in the same process.
+final class ApproverTests: XCTestCase {
+  private let user = Peer(uid: getuid() == 0 ? 501 : getuid(), connection: UUID())
+  private let admin = Peer(uid: 0, connection: UUID())
+  private let key = SoftwareAuthenticator()
+  private let reader = PretendReader()
+  private let computer = PretendComputer()
+  private let right = "a made-up passphrase"
+  private var root: URL!
+  private var service: Service!
+  private var tools: PretendTools!
+  private var person: PretendTerminal!
+  private var cancellation: Cancellation?
+  private var isAtComputer = true
+  private let web = Web(fetch: { _, _, _ in throw Failure("No network") }, send: { _, _, _, _ in .notSent })
+  private let use = ServiceRequest.read(names: ["app/key"], purpose: .show)
+
+  override func setUpWithError() throws {
+    root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    computer.usesTouchID = false
+    computer.hasChip = false
+    computer.securityKeys = [.securityKey]
+    computer.fingerReader = reader
+    computer.present = [user.uid]
+    service = Service(
+      vault: try Vault(root: root, files: MemoryFiles.shared, cleaning: true, sealing: true), web: web,
+      clock: Service.clock, date: Date.init,
+      maximumEntries: 10, computer: computer)
+    service.costs = { _ in SavedPassphrase.Cost.minimum }
+    tools = try PretendTools(key)
+    person = try PretendTerminal()
+    person.type(right + "\r", after: "New passphrase: ")
+    person.type(right + "\r", after: "Repeat it: ")
+    try change(.newVault)
+    XCTAssertEqual(try client().send(.unlock(Data(right.utf8))), .done)
+    let add = ServiceRequest.add(name: "app/key", value: "value-one", description: "", rule: "touch")
+    XCTAssertEqual(try client().send(.request(add)), .done)
+  }
+  override func tearDownWithError() throws {
+    tools.remove()
+    try MemoryFiles.shared.remove(root)
+  }
+
+  private func client(_ peer: Peer? = nil) -> ServiceClient {
+    let peer = peer ?? user
+    return ServiceClient(
+      clock: Service.clock, openVault: { _ in throw Failure("No chip") },
+      askPassphrase: { try self.approver.askPassphrase($0) },
+      exchange: { message, _ in self.service.handle(message, from: peer) })
+  }
+  private var approver: Approver {
+    var approver = Approver(isAtComputer: { self.isAtComputer })
+    approver.uid = user.uid
+    approver.terminal = { self.person.terminal }
+    approver.tools = { self.tools.tools }
+    return approver
+  }
+  /// The administrator's half does the whole thing, as root.
+  private var setup: ApprovalSetup { setup(as: admin) }
+  private func setup(as peer: Peer) -> ApprovalSetup {
+    ApprovalSetup(for: user.uid, name: "alice", approver: approver) { message, _ in
+      self.service.handle(message, from: peer)
+    }
+  }
+  private func change(_ change: ApprovalSetup.Change) throws {
+    person.type("yes\n", after: "Type yes to continue: ")
+    try setup.enroll(change)
+  }
+  private func approve(seconds: TimeInterval = 60) throws -> ServiceMessage {
+    try client().perform(
+      use,
+      prove: { try approver.prove($0, request: $1, seconds: seconds, cancellation: cancellation) },
+      unlock: { _, _ in Data() })
+  }
+  private func assertApproved(line: UInt = #line) throws {
+    XCTAssertEqual(try approve(), .values(["value-one"]), person.shown, line: line)
+    XCTAssertEqual(person.waiting, [], line: line)
+    XCTAssertTrue(person.isNormal, line: line)
+  }
+  private func assertRefused(
+    _ text: String, line: UInt = #line, _ work: () throws -> ServiceMessage
+  ) {
+    XCTAssertThrowsError(try work(), line: line) {
+      XCTAssertTrue("\($0)".contains(text), "\($0)", line: line)
+    }
+    XCTAssertTrue(person.isNormal, line: line)
+  }
+
+  // MARK: Security key
+
+  func testASecurityKeyFromSetupToUse() throws {
+    try change(.securityKey)
+    XCTAssertEqual(
+      tools.touches.map { $0[0] }, ["create", "sign"], "once to make it, once to show that it works")
+    XCTAssertTrue(person.shown.contains("a new security key will approve requests"), person.shown)
+    XCTAssertFalse(person.shown.contains("ingerprint"), "there is only one half, so nothing to compare")
+    XCTAssertTrue(person.shown.contains("For alice (user \(user.uid)):"), person.shown)
+
+    // The text comes before the key is asked for anything.
+    var before = ""
+    tools.instead = { _, _ in
+      if before.isEmpty { before = self.person.shown }
+      return nil
+    }
+    try assertApproved()
+    XCTAssertTrue(before.hasSuffix("secret asks for your approval:\r\n  \(try text())\r\n"), before)
+    XCTAssertTrue(
+      person.shown.hasSuffix("Touch your security key. Press p for the passphrase.\r\n"), person.shown)
+    XCTAssertEqual(tools.touches.last, ["sign", "-G", "/dev/hidraw3"])
+  }
+  private func text() throws -> String {
+    guard case .challenge(let asked) = try client().send(.request(use)) else { return "" }
+    _ = try client().send(.cancel)
+    return asked.text
+  }
+
+  func testAnotherWayWhileTheKeyWaits() throws {
+    try change(.securityKey)
+    tools.isTouched = false
+    person.type("p", after: "Touch your security key.")
+    person.type(right + "\r", after: "Passphrase: ")
+    try assertApproved()
+    // And back again, with an empty passphrase.
+    person.type("p", after: "Touch your security key.")
+    person.plan("Passphrase: ") {
+      self.tools.isTouched = true
+      return "\r"
+    }
+    try assertApproved()
+  }
+
+  func testWithoutAKeyThePassphraseComesFirst() throws {
+    try change(.securityKey)
+    tools.plug([])
+    person.type(right + "\r", after: "Passphrase: ")
+    try assertApproved()
+    XCTAssertFalse(person.shown.contains("Plug in"))
+    person.type("\r", after: "Passphrase: ")
+    person.plan("Plug in your security key. Press p for the passphrase.") {
+      self.tools.plug([self.key])
+      return ""
+    }
+    try assertApproved()
+  }
+
+  func testOnlyTheRightKeyOfSeveral() throws {
+    try change(.securityKey)
+    let other = SoftwareAuthenticator()
+    tools.plug([other, key])
+    try assertApproved()
+    XCTAssertEqual(tools.touches.last?.last, "/dev/hidraw4")
+    // Only the wrong one, until the right one takes its place.
+    tools.plug([other])
+    person.plan("This is not the security key that you set up. Plug in the right one.") {
+      self.tools.plug([self.key])
+      return ""
+    }
+    try assertApproved()
+    // A broken one does not get in the way.
+    tools.plug([other, key])
+    tools.instead = { arguments, _ in arguments.last == "/dev/hidraw3" ? (1, "", "FIDO_ERR_INTERNAL\n") : nil
+    }
+    try assertApproved()
+    // A name with a line break adds a device that is not there.
+    tools.instead = { arguments, input in
+      guard arguments[0] == "list" else { return nil }
+      let lines =
+        "/dev/hidraw9: vendor=0x1, product=0x1 (\u{1b}[2J\n../../etc: vendor=\n/dev/hidraw12/../x: vendor=\n"
+      return (0, lines + self.tools.answer(arguments, input).output, "")
+    }
+    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw3", "/dev/hidraw4"])
+    try assertApproved()
+    XCTAssertFalse(person.shown.contains("\u{1b}"))
+    // Two that say nothing without a touch.
+    tools.plug([other, key])
+    tools.instead = { arguments, _ in
+      arguments.contains("up=false")
+        ? (1, "", "fido2-assert: fido_dev_get_assert: FIDO_ERR_PIN_REQUIRED\n") : nil
+    }
+    person.plan("Unplug the other security keys, so that only yours is left.") {
+      self.tools.plug([self.key])
+      return ""
+    }
+    try assertApproved()
+  }
+
+  func testSetupWantsExactlyOneKey() throws {
+    tools.plug([])
+    person.plan("Plug in your security key.") {
+      self.tools.plug([self.key, SoftwareAuthenticator()])
+      return ""
+    }
+    person.plan("Unplug the other security keys first.") {
+      self.tools.plug([self.key])
+      return ""
+    }
+    try change(.securityKey)
+    XCTAssertEqual(person.waiting, [])
+  }
+
+  func testAKeyThatIsRemovedInTheMiddle() throws {
+    try change(.securityKey)
+    var removed = 0
+    tools.instead = { arguments, _ in
+      guard arguments[0] == "sign", !arguments.contains("up=false"), removed == 0 else { return nil }
+      removed += 1
+      self.tools.plug([])
+      return (1, "", "fido2-assert: fido_dev_get_assert: FIDO_ERR_RX\n")
+    }
+    person.plan("Plug in your security key.") {
+      self.tools.plug([self.key])
+      return ""
+    }
+    try assertApproved()
+    XCTAssertTrue(person.shown.contains("The security key was removed."))
+    // One with a bad contact does not go on forever.
+    tools.instead = { arguments, _ in
+      arguments[0] == "sign" && !arguments.contains("up=false")
+        ? (1, "", "fido2-assert: fido_dev_get_assert: FIDO_ERR_TX\n") : nil
+    }
+    assertRefused("does not work") { try approve() }
+  }
+
+  func testThePINOnlyIfTheKeyWantsIt() throws {
+    try change(.securityKey)
+    XCTAssertFalse(tools.touches.joined().contains("pin=true"))
+    tools.instead = { arguments, _ in
+      arguments.contains("pin=true")
+        ? nil
+        : arguments[0] == "sign"
+          ? (1, "", "fido2-assert: fido_dev_get_assert: FIDO_ERR_PIN_REQUIRED\n") : nil
+    }
+    key.flags = SoftwareAuthenticator.touched | SoftwareAuthenticator.verified
+    try assertApproved()
+    XCTAssertEqual(tools.touches.last, ["sign", "-G", "-t", "pin=true", "/dev/hidraw3"])
+    tools.instead = { arguments, _ in
+      arguments[0] == "sign"
+        ? (1, "", "x: \(arguments.contains("pin=true") ? "FIDO_ERR_PIN_INVALID" : "FIDO_ERR_PIN_REQUIRED")\n")
+        : nil
+    }
+    assertRefused("not the right PIN") { try approve() }
+  }
+
+  func testAnAnswerThatDoesNotFit() throws {
+    try change(.securityKey)
+    var old: PretendTools.Answer?
+    /// Says that this is the answer to what was asked.
+    func claim(_ answer: PretendTools.Answer, _ input: [String]) -> PretendTools.Answer {
+      let rest = answer.output.split(separator: "\n").dropFirst().map(String.init)
+      return (answer.status, ([input[0]] + rest).joined(separator: "\n") + "\n", answer.errors)
+    }
+    let attacks: [(String, String, ([String], [String]) -> PretendTools.Answer?)] = [
+      (
+        "another request", "could not be verified",
+        { arguments, input in
+          claim(
+            self.tools.answer(arguments, [Data(count: 32).base64EncodedString()] + input.dropFirst()), input)
+        }
+      ),
+      (
+        "an old signature", "could not be verified",
+        { arguments, input in
+          old =
+            old ?? self.tools.answer(arguments, [Data(count: 32).base64EncodedString()] + input.dropFirst())
+          return claim(old!, input)
+        }
+      ),
+      (
+        "another hash", "unexpected answer",
+        { arguments, input in
+          self.tools.answer(arguments, [Data(count: 32).base64EncodedString()] + input.dropFirst())
+        }
+      ),
+      ("nothing", "unexpected answer", { _, _ in (0, "", "") }),
+      ("no Base64", "unexpected answer", { _, input in (0, "\(input[0])\n\(input[1])\n!\n!\n", "") }),
+      ("far too much", "wrote too much", { _, _ in (0, String(repeating: "A", count: 10_000_000), "") }),
+      ("an error without a reason", "could not be used", { _, _ in (1, "", "\u{1b}[2J") }),
+    ]
+    for (what, text, attack) in attacks {
+      tools.instead = { arguments, input in
+        arguments[0] == "sign" && !arguments.contains("up=false") ? attack(arguments, input) : nil
+      }
+      assertRefused(text) { try approve() }
+      XCTAssertFalse(person.shown.contains("\u{1b}"), what)
+      // Three refusals in a row start a pause, which is tested elsewhere.
+      service = Service(
+        vault: service.vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 10,
+        computer: computer)
+    }
+  }
+
+  /// A touch for another text or another request is worth nothing.
+  func testTheTextAndTheRequestAreSigned() throws {
+    try change(.securityKey)
+    for change in ["text", "request"] {
+      XCTAssertThrowsError(
+        try client().perform(
+          use,
+          prove: { asked, request in
+            let shown = Challenge(
+              id: asked.id, text: change == "text" ? "something harmless" : asked.text, nonce: asked.nonce,
+              expires: asked.expires, signingHandle: asked.signingHandle, signingKind: asked.signingKind,
+              takesPassphrase: asked.takesPassphrase, takesFinger: asked.takesFinger,
+              unlockingHandle: asked.unlockingHandle, locks: asked.locks)
+            let message = ClientMessage.request(.read(names: ["app/other"], purpose: .show))
+            return try approver.prove(
+              shown, request: change == "text" ? request : Wire.encode(message))
+          }, unlock: { _, _ in Data() })
+      ) { XCTAssertEqual("\($0)", "Approval could not be verified", change) }
+    }
+  }
+
+  func testNobodyTouchesIt() throws {
+    try change(.securityKey)
+    tools.isTouched = false
+    assertRefused("in time") { try approve(seconds: 1) }
+    cancellation = Cancellation()
+    person.plan("Touch your security key.") {
+      self.cancellation?.cancel()
+      return ""
+    }
+    assertRefused("Cancelled") { try approve() }
+    // Ctrl-C
+    cancellation = nil
+    person.type("\u{3}", after: "Touch your security key.")
+    assertRefused("Cancelled") { try approve() }
+  }
+
+  func testWithoutTheTools() throws {
+    try change(.securityKey)
+    var approver = approver
+    approver.tools = { throw Failure(SecurityKeyTools.missing) }
+    person.type(right + "\r", after: "Passphrase: ")
+    let reply = try client().perform(
+      use, prove: { try approver.prove($0, request: $1) }, unlock: { _, _ in Data() })
+    XCTAssertEqual(reply, .values(["value-one"]))
+    XCTAssertTrue(person.shown.contains(SecurityKeyTools.missing))
+  }
+
+  // MARK: Passphrase
+
+  func testAWrongPassphraseIsAskedForAgain() throws {
+    person.type("a wrong passphrase\r", after: "Passphrase: ")
+    person.type(right + "\r", after: "That was not the right passphrase.\r\nPassphrase: ")
+    try assertApproved()
+    XCTAssertFalse(person.shown.contains("wrong passphrase"), "it is not shown")
+  }
+
+  /// Another program of the user, in the same terminal or on standard input.
+  func testWhatWasTypedBeforeIsNotUsed() throws {
+    person.typeNow("something else, typed before\r")
+    usleep(50_000)
+    person.type(right + "\r", after: "Passphrase: ")
+    try assertApproved()
+
+    try change(.securityKey)
+    tools.isTouched = false
+    person.typeNow("pppp")
+    usleep(50_000)
+    person.type("p", after: "Touch your security key.")
+    person.type(right + "\r", after: "Passphrase: ")
+    try assertApproved()
+
+    person.typeNow("yes\n")
+    usleep(50_000)
+    person.type("no\n", after: "Type yes to continue: ")
+    XCTAssertThrowsError(try setup.enroll(.removeSecurityKey))
+  }
+
+  func testNothingInATextReachesTheTerminalUnchanged() {
+    let text = "read\u{1b}[2J \u{202e}yek/ppa\u{2066} a\r\nb \u{9b}31m \u{200b}ä 鍵"
+    XCTAssertEqual(ControllingTerminal.safe(text), "read?[2J ?yek/ppa? a??b ?31m ?ä 鍵")
+  }
+
+  func testWithoutATerminal() throws {
+    XCTAssertThrowsError(try ControllingTerminal("/dev/null")) {
+      XCTAssertEqual(($0 as? Denied)?.description, ServiceClient.noTerminal)
+    }
+    XCTAssertThrowsError(try ControllingTerminal("/does/not/exist"))
+    var approver = approver
+    approver.terminal = { throw Denied(ServiceClient.noTerminal) }
+    _ = try client().send(.request(.lock))
+    let client = client()
+    client.askPassphrase = { try approver.askPassphrase($0) }
+    for count in 1...5 {
+      XCTAssertThrowsError(try client.send(.request(.ways))) {
+        XCTAssertEqual("\($0)", ServiceClient.noTerminal, "nobody was asked, so it is no refusal")
+      }
+      client.clock = { Service.clock() + Double(count) * 100 }
+    }
+  }
+
+  func testThePassphraseOpensTheVault() throws {
+    _ = try client().send(.request(.lock))
+    person.type("a wrong passphrase\r", after: "Your vault is locked.\r\nPassphrase: ")
+    person.type(right + "\r", after: "That was not the right passphrase.\r\nPassphrase: ")
+    XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
+    XCTAssertEqual(person.waiting, [])
+  }
+
+  func testANewPassphraseIsTypedTwice() throws {
+    person.type("short\r", after: "New passphrase: ")
+    person.type(
+      "another made-up one\r",
+      after: "Use a passphrase of 12 characters or more, up to 1,024 bytes.\r\nNew passphrase: ")
+    person.type("another made-up two\r", after: "Repeat it: ")
+    person.type("another made-up one\r", after: "Type both again.\r\nNew passphrase: ")
+    person.type("another made-up one\r", after: "Repeat it: ")
+    try change(.passphrase)
+    person.type("another made-up one\r", after: "Passphrase: ")
+    try assertApproved()
+    XCTAssertFalse(person.shown.contains("another made-up"))
+  }
+
+  // MARK: Fingerprint
+
+  func testAFinger() throws {
+    try change(.fingerprint)
+    XCTAssertTrue(person.shown.contains("Whoever knows the login password can add another finger"))
+    person.type("\r", after: "Press Return for the fingerprint reader. Press p for the passphrase.")
+    try assertApproved()
+    XCTAssertEqual(reader.asked, [user.uid, user.uid])
+    person.type("p", after: "Press Return for the fingerprint reader.")
+    person.type(right + "\r", after: "Passphrase: ")
+    try assertApproved()
+    XCTAssertEqual(reader.asked.count, 2)
+    reader.answer = .success(false)
+    person.type("\r", after: "Press Return for the fingerprint reader.")
+    assertRefused("not recognised") { try approve() }
+    // Over SSH, or behind a locked screen.
+    isAtComputer = false
+    person.type(right + "\r", after: "Passphrase: ")
+    XCTAssertEqual(try approve(), .values(["value-one"]))
+    XCTAssertEqual(reader.asked.count, 3)
+  }
+
+  func testThreeWays() throws {
+    try change(.fingerprint)
+    try change(.securityKey)
+    XCTAssertEqual(
+      try setup.choices(hasReader: true),
+      [.securityKey, .passphrase, .removeSecurityKey, .removeFingerprint, .removePassphrase])
+    tools.isTouched = false
+    person.type(
+      "f", after: "Touch your security key. Press f for the fingerprint reader. Press p for the passphrase.")
+    person.type("p", after: "Press Return for the fingerprint reader. Press k for the security key.")
+    person.type("\r", after: "Passphrase: ")
+    person.type("xf", after: "Press k for the security key. Press f for the fingerprint reader.")
+    person.type("\r", after: "Press Return for the fingerprint reader.")
+    try assertApproved()
+    // The reader comes first while no key is plugged in.
+    tools.plug([])
+    person.type(
+      "\r", after: "asks for your approval:\r\n  \(try text())\r\nPress Return for the fingerprint reader.")
+    try assertApproved()
+  }
+
+  // MARK: Changes
+
+  func testChoices() throws {
+    XCTAssertEqual(try setup.choices(hasReader: false), [.securityKey, .passphrase])
+    XCTAssertEqual(
+      try setup.choices(hasReader: true), [.securityKey, .fingerprint, .passphrase])
+    try change(.securityKey)
+    XCTAssertEqual(
+      try setup.choices(hasReader: false),
+      [.securityKey, .passphrase, .removeSecurityKey, .removePassphrase])
+    person.type(
+      "3\n", after: "(recommended)\r\n  2  use a passphrase\r\n  3  stop using the security key\r\n")
+    XCTAssertEqual(
+      try setup.choose([.securityKey, .passphrase, .removeSecurityKey]), .removeSecurityKey)
+    person.type("4\n", after: "Type a number: ")
+    XCTAssertThrowsError(try setup.choose([.securityKey, .passphrase, .removeSecurityKey]))
+    try change(.removeSecurityKey)
+    XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
+    XCTAssertThrowsError(try setup.enroll(.removePassphrase))
+  }
+
+  func testTheAdministratorSeesWhatIsReplaced() throws {
+    try change(.securityKey)
+    XCTAssertFalse(person.shown.contains("will no longer work"))
+    let new = SoftwareAuthenticator()
+    tools.plug([new])
+    try change(.securityKey)
+    XCTAssertTrue(person.shown.contains("The security key from before will no longer work."))
+    try assertApproved()
+  }
+
+  /// Without a chip, the user's passphrase opens the vault for a change too.
+  func testALockedVaultInSetup() throws {
+    _ = try client().send(.request(.lock))
+    person.type(right + "\r", after: "Your vault is locked.\r\nPassphrase: ")
+    try change(.securityKey)
+    XCTAssertEqual(person.waiting, [])
+    try assertApproved()
+  }
+
+  /// A device can claim to be another one, such as a mouse, which must not hide the real key.
+  func testALineForADeviceThatIsNoKey() throws {
+    tools.plug([key, SoftwareAuthenticator()])
+    tools.instead = { arguments, _ in
+      arguments == ["list", "-I", "/dev/hidraw4"] ? (1, "", "fido_dev_open: FIDO_ERR_INTERNAL\n") : nil
+    }
+    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw3"])
+    try change(.securityKey)
+  }
+
+  /// Another program of the user can control the user's own `secret` and its tools. Were a key made there, it
+  /// could be exchanged together with its first signature, and nobody would see a difference.
+  func testAProgramOfTheUserCannotPutInItsOwnKey() throws {
+    let own = SoftwareAuthenticator()
+    func assertRefused(_ text: String, _ message: ClientMessage, line: UInt = #line) throws {
+      guard case .failed(let said, _) = try client().send(message) else { return XCTFail("Done", line: line) }
+      XCTAssertTrue(said.contains(text), said, line: line)
+    }
+    func attack() throws {
+      let propose = ClientMessage.request(.propose(own.proposal))
+      try assertRefused("Only an administrator", propose)
+      try assertRefused("Only an administrator", .asUser(user.uid, propose))
+      try assertRefused("Only an administrator", .asUser(user.uid, .cancel))
+      try assertRefused("Only an administrator", .confirm(uid: user.uid, code: "x"))
+    }
+    try attack()
+    XCTAssertThrowsError(try setup(as: user).enroll(.securityKey)) {
+      XCTAssertTrue("\($0)".contains("Only an administrator"), "\($0)")
+    }
+    XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
+
+    // The same while the administrator reads what will change.
+    var tried = false
+    person.plan("Type yes to continue: ") {
+      do { try attack() } catch { XCTFail("\(error)") }
+      tried = true
+      return "yes\n"
+    }
+    try setup.enroll(.securityKey)
+    XCTAssertTrue(tried)
+    try assertApproved()
+    tools.plug([own])
+    guard case .challenge(let asked) = try client().send(.request(use)) else {
+      return XCTFail("No challenge")
+    }
+    XCTAssertEqual(asked.signingHandle, key.credential)
+  }
+
+  func testNothingChangesWithoutAYes() throws {
+    person.type("no\n", after: "Type yes to continue: ")
+    XCTAssertThrowsError(try setup.enroll(.securityKey)) {
+      XCTAssertEqual("\($0)", "Nothing was changed")
+    }
+    XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
+  }
+}

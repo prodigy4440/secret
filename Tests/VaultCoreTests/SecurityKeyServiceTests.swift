@@ -32,6 +32,14 @@ final class SecurityKeyServiceTests: ServiceTestCase {
       try keys.open($0)
     }
   }
+  /// What an administrator sends for the user has its own wrapper.
+  override func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
+    let isSetup = peer?.uid == 0 && !computer.usesTouchID
+    switch message {
+    case .asUser, .proposal, .confirm: return try super.send(message, from: peer)
+    default: return try super.send(isSetup ? .asUser(alice.uid, message) : message, from: peer)
+    }
+  }
   private func confirm(_ reply: ServiceMessage) throws -> ServiceMessage {
     guard case .proposed(let code) = reply else { return reply }
     guard case .change(let shown) = try send(.proposal(uid: alice.uid, code: code), from: admin) else {
@@ -43,20 +51,37 @@ final class SecurityKeyServiceTests: ServiceTestCase {
   private func code(_ proposal: Proposal) throws -> String {
     Vault.id(try Wire.encode(proposal).base64EncodedString())
   }
+  /// Who sets up: the user's own verified `secret` on a Mac, and an administrator elsewhere.
+  private var setter: Peer { computer.usesTouchID ? alice : admin }
+  private func proposeReply(_ change: Proposal, from peer: Peer? = nil) throws -> ServiceMessage {
+    try send(.request(.propose(change)), from: peer ?? setter)
+  }
+  /// The challenge for whatever request, routed the way the system routes it.
+  private func challengeFor(_ request: ServiceRequest, from peer: Peer? = nil) throws -> Challenge {
+    if case .propose(let change) = request {
+      guard case .challenge(let c) = try proposeReply(change, from: peer) else {
+        throw Failure("No challenge")
+      }
+      return c
+    }
+    return try challenge(request, from: peer)
+  }
   private func propose(_ key: SoftwareAuthenticator, from peer: Peer? = nil) throws -> String {
     let request = ServiceRequest.propose(key.proposal)
-    let asked = try challenge(request, from: peer)
-    guard case .proposed(let code) = try send(.proof(proof(key, asked, request)), from: peer) else {
+    let on = peer ?? setter
+    let asked = try challengeFor(request, from: on)
+    guard case .proposed(let code) = try send(.proof(proof(key, asked, request)), from: on) else {
       throw Failure("Not proposed")
     }
     return code
   }
   private func change(_ proposal: Proposal) throws -> ServiceMessage {
-    try confirm(send(.request(.propose(proposal))))
+    try confirm(proposeReply(proposal))
   }
   private func setUp(_ key: SoftwareAuthenticator) throws {
     let request = ServiceRequest.propose(key.proposal)
-    XCTAssertEqual(try confirm(send(.proof(proof(key, challenge(request), request)))), .done)
+    XCTAssertEqual(
+      try confirm(send(.proof(proof(key, challengeFor(request), request)), from: setter)), .done)
   }
   private func approve(_ request: ServiceRequest, with key: SoftwareAuthenticator) throws -> ServiceMessage {
     try send(.proof(proof(key, challenge(request), request)))
@@ -75,13 +100,13 @@ final class SecurityKeyServiceTests: ServiceTestCase {
   func testFromSetupToUse() throws {
     for key in [key, SoftwareAuthenticator(.windowsHello)] {
       let request = ServiceRequest.propose(key.proposal)
-      let asked = try challenge(request)
+      let asked = try challengeFor(request)
       XCTAssertEqual(asked.signingKind, key.kind)
       XCTAssertEqual(asked.signingHandle, key.credential)
       XCTAssertEqual(asked.locks, [])
       XCTAssertFalse(asked.takesPassphrase)
-      XCTAssertEqual(try send(.waiting), .done)
-      let reply = try send(.proof(proof(key, asked, request)))
+      XCTAssertEqual(try send(.waiting, from: setter), .done)
+      let reply = try send(.proof(proof(key, asked, request)), from: setter)
       guard case .proposed = reply else { return XCTFail("\(reply)") }
       XCTAssertNotEqual(try settings().signing, key.publicKey, "an administrator has to confirm it")
       XCTAssertEqual(try confirm(reply), .done)
@@ -102,11 +127,11 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     let request = ServiceRequest.propose(key.proposal)
     let other = SoftwareAuthenticator()
     func refused(_ what: String, _ make: (Challenge) throws -> Proof) throws {
-      let asked = try challenge(request)
+      let asked = try challengeFor(request)
       let bad = try make(asked)
-      assertDenied(try send(.proof(bad)))
+      assertDenied(try send(.proof(bad), from: setter))
       // Nor a second try with the right one.
-      assertDenied(try send(.proof(proof(key, asked, request))))
+      assertDenied(try send(.proof(proof(key, asked, request)), from: setter))
       let real = try code(key.proposal)
       assertDenied(try send(.proposal(uid: alice.uid, code: real), from: admin), "not prepared")
       assertDenied(try send(.confirm(uid: alice.uid, code: real), from: admin), "not prepared")
@@ -135,24 +160,25 @@ final class SecurityKeyServiceTests: ServiceTestCase {
 
   func testTheFirstSignatureExpiresAndBelongsToItsConnection() throws {
     let request = ServiceRequest.propose(key.proposal)
-    let asked = try challenge(request)
+    let asked = try challengeFor(request)
     let good = try proof(key, asked, request)
-    assertDenied(try send(.proof(good), from: Peer(uid: alice.uid, connection: UUID())))
+    assertDenied(try send(.proof(good), from: Peer(uid: 0, connection: UUID())))
     now += Approval.seconds
-    assertDenied(try send(.proof(good)))
+    assertDenied(try send(.proof(good), from: setter))
     // An answer to an earlier challenge does not fit the next one.
-    _ = try challenge(request)
-    assertDenied(try send(.proof(good)))
-    let again = try challenge(request)
-    XCTAssertEqual(try send(.cancel), .done)
-    assertDenied(try send(.proof(proof(key, again, request))))
+    _ = try challengeFor(request)
+    assertDenied(try send(.proof(good), from: setter))
+    let again = try challengeFor(request)
+    XCTAssertEqual(try send(.cancel, from: setter), .done)
+    assertDenied(try send(.proof(proof(key, again, request)), from: setter))
   }
 
   func testANewKeyDoesNotReplaceAnOpenPrompt() throws {
     try setUp(key)
     let asked = try challenge(read("app/key"))
     let new = SoftwareAuthenticator()
-    assertFailed(try send(.request(.propose(new.proposal))), "still waiting")
+    // The administrator proposes on its own connection, so the user's open prompt is untouched.
+    _ = try proposeReply(new.proposal)
     XCTAssertEqual(try send(.proof(proof(key, asked, read("app/key")))), .values(["value-one"]))
   }
 
@@ -171,17 +197,18 @@ final class SecurityKeyServiceTests: ServiceTestCase {
 
   func testTheAdministratorSeesWhatTheyConfirm() throws {
     let hello = SoftwareAuthenticator(.windowsHello)
-    for key in [key, hello] {
+    for (key, replaced) in [(key, nil), (hello, .securityKey)] as [(_, SecurityKey.Kind?)] {
       let code = try propose(key)
       guard case .change(let shown) = try send(.proposal(uid: alice.uid, code: code), from: admin) else {
         return XCTFail("Not shown")
       }
-      XCTAssertEqual(shown, ProposedChange(action: .newKey(key.kind), code: code))
+      XCTAssertEqual(shown, ProposedChange(action: .newKey(key.kind), code: code, replaced: replaced))
       XCTAssertTrue(shown.text.contains(ProposedChange.fingerprint(of: code)), shown.text)
+      XCTAssertFalse(shown.summary.contains("ingerprint"))
       XCTAssertEqual(try send(.confirm(uid: alice.uid, code: shown.code), from: admin), .done)
     }
     func shown(_ proposal: Proposal) throws -> ProposedChange.Action? {
-      guard case .proposed(let code) = try send(.request(.propose(proposal))),
+      guard case .proposed(let code) = try proposeReply(proposal),
         case .change(let change) = try send(.proposal(uid: alice.uid, code: code), from: admin)
       else { return nil }
       return change.action
@@ -194,25 +221,23 @@ final class SecurityKeyServiceTests: ServiceTestCase {
 
   func testNothingIsConfirmedThatWasNotShown() throws {
     let before = try settings()
-    let confirm = ClientMessage.confirm(uid: alice.uid, code: try propose(key))
-    let show = ClientMessage.proposal(uid: alice.uid, code: try code(key.proposal))
+    let prepared = try propose(key)
+    let confirm = ClientMessage.confirm(uid: alice.uid, code: prepared)
+    let show = ClientMessage.proposal(uid: alice.uid, code: prepared)
     assertDenied(try send(confirm, from: admin), "not shown")
     // Only for an administrator, for this user, and for the right code.
-    assertDenied(try send(show), "Only an administrator")
+    assertDenied(try send(show, from: alice), "Only an administrator")
     assertDenied(try send(.proposal(uid: bob.uid, code: code(key.proposal)), from: admin), "not prepared")
     assertDenied(try send(.proposal(uid: alice.uid, code: Vault.id("x")), from: admin), "not prepared")
     assertDenied(try send(confirm, from: admin), "not shown")
-    // Another connection has not seen it.
-    guard case .change = try send(show, from: Peer(uid: 0, connection: UUID())) else {
-      return XCTFail("Not shown")
-    }
-    assertDenied(try send(confirm, from: admin), "not shown")
+    // Another administrator's connection did not prepare it, so it neither sees nor confirms it.
+    let other = Peer(uid: 0, connection: UUID())
+    assertDenied(try send(show, from: other), "not prepared")
+    assertDenied(try send(confirm, from: other), "not prepared")
 
-    // Somebody proposes another key while the administrator reads.
+    // Another change takes the place of the one that was shown.
     guard case .change = try send(show, from: admin) else { return XCTFail("Not shown") }
-    let other = SoftwareAuthenticator()
-    let second = Peer(uid: alice.uid, connection: UUID())
-    let replaced = try propose(other, from: second)
+    let replaced = try propose(SoftwareAuthenticator())
     assertDenied(try send(confirm, from: admin), "not prepared")
     assertDenied(try send(.confirm(uid: alice.uid, code: replaced), from: admin), "not shown")
     now += 300
@@ -226,9 +251,8 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     func signed(_ key: SoftwareAuthenticator, _ asked: Challenge, _ request: ServiceRequest) throws -> String
     {
       key.flags = SoftwareAuthenticator.touched | SoftwareAuthenticator.verified
-      guard case .proposed(let code) = try send(.proof(proof(key, asked, request))) else {
-        throw Failure("Not proposed")
-      }
+      guard case .proposed(let code) = try send(.proof(proof(key, asked, request)), from: setter)
+      else { throw Failure("Not proposed") }
       return code
     }
     let codes = try [
@@ -238,7 +262,7 @@ final class SecurityKeyServiceTests: ServiceTestCase {
       .signing(key: other.publicKey, handle: key.credential, kind: .securityKey),
     ].map { proposal -> String in
       let request = ServiceRequest.propose(proposal)
-      let asked = try challenge(request)
+      let asked = try challengeFor(request)
       guard case .signing(other.publicKey, _, _) = proposal else {
         return try signed(key, asked, request)
       }
@@ -253,15 +277,12 @@ final class SecurityKeyServiceTests: ServiceTestCase {
   /// As `cancel` does.
   func testAnAnswerWithoutAnApprovalCountsAsARefusal() throws {
     try setUp(key)
-    for request in [read("app/key"), .propose(SoftwareAuthenticator().proposal)] {
-      now += 100
-      for _ in 0..<3 {
-        let asked = try challenge(request)
-        assertDenied(try send(.unlocked(id: asked.id, keys: [])), "needs an approval first")
-        assertDenied(try send(.unlocked(id: asked.id, keys: [])), "No approval is waiting")
-      }
-      assertDenied(try send(.request(request)), "Too many refused approvals")
+    for _ in 0..<3 {
+      let asked = try challenge(read("app/key"))
+      assertDenied(try send(.unlocked(id: asked.id, keys: [])), "needs an approval first")
+      assertDenied(try send(.unlocked(id: asked.id, keys: [])), "No approval is waiting")
     }
+    assertDenied(try send(.request(read("app/key"))), "Too many refused approvals")
   }
 
   func testAKeyMustBeAPointAndItsNameShort() throws {
@@ -273,27 +294,80 @@ final class SecurityKeyServiceTests: ServiceTestCase {
       (key.publicKey, Data(count: 1024)),
     ] {
       let proposal = Proposal.signing(key: point, handle: handle, kind: .securityKey)
-      assertFailed(try send(.request(.propose(proposal))), "Unsupported message")
+      assertFailed(try proposeReply(proposal), "Unsupported message")
     }
   }
 
-  func testSettingUpAsksOnlyAFewTimes() throws {
-    let request = ServiceRequest.propose(key.proposal)
+  /// Nor can they end one that has begun, and what an administrator cancels is not held against the user.
+  func testTheUsersProgramsCannotStopASetup() throws {
+    try setUp(key)
+    let new = SoftwareAuthenticator()
+    let request = ServiceRequest.propose(new.proposal)
+    let asked = try challengeFor(request)
     for _ in 0..<3 {
-      _ = try challenge(request)
+      _ = try challenge(read("app/key"))
       _ = try send(.cancel)
     }
-    assertDenied(try send(.request(request)), "Too many refused approvals")
+    assertDenied(try send(.request(read("app/key"))), "Too many refused approvals")
+    XCTAssertEqual(try confirm(send(.proof(proof(new, asked, request)), from: admin)), .done)
+    now += 100
+    for _ in 0..<5 {
+      _ = try challengeFor(request)
+      _ = try send(.cancel, from: admin)
+    }
+    XCTAssertNoThrow(try challenge(read("app/key")))
+  }
+
+  /// Off a Mac, the user's `secret` is an ordinary process, which another program of the user can control.
+  func testOnlyAnAdministratorSetsUp() throws {
+    let before = try settings()
+    let request = ClientMessage.request(.propose(key.proposal))
+    assertDenied(try send(request, from: alice), "Only an administrator")
+    for peer in [alice, bob] {
+      for message in [request, .request(.ways), .confirm(uid: alice.uid, code: "x"), .unlock(Data())] {
+        assertDenied(try send(.asUser(alice.uid, message), from: peer), "Only an administrator")
+      }
+    }
+    assertDenied(try send(.asUser(0, request), from: admin), "Only an administrator")
+    // An administrator gets nothing else of the user's this way, and cannot approve in the user's place.
+    let asked = try { () -> Challenge in
+      try setUp(key)
+      return try challenge(read("app/key"))
+    }()
+    let sameConnection = Peer(uid: 0, connection: alice.connection)
+    let good = try proof(key, asked, read("app/key"))
+    for message: ClientMessage in [
+      .request(read("app/key")), .request(.list(after: "")), .request(.delete(name: "app/key")),
+      .unlocked(id: asked.id, keys: []), .status, .open(keys: []), .proposal(uid: bob.uid, code: "x"),
+      .asUser(alice.uid, .request(.ways)),
+    ] {
+      assertFailed(try send(.asUser(alice.uid, message), from: sameConnection), "Unsupported message")
+    }
+    assertDenied(try send(.asUser(alice.uid, .proof(good)), from: sameConnection), "No approval is waiting")
+    XCTAssertEqual(try send(.proof(good)), .values(["value-one"]))
+    XCTAssertNotEqual(try settings(), before)
+    // On a Mac, all this stays as it was.
+    computer.usesTouchID = true
+    assertFailed(try send(.asUser(alice.uid, .request(.ways)), from: admin), "Unsupported message")
+  }
+
+  func testASetupEndsWithItsConnection() throws {
+    let asked = try challengeFor(.propose(key.proposal))
+    XCTAssertTrue(service.isWaiting(admin))
+    XCTAssertFalse(service.isWaiting(Peer(uid: 0, connection: UUID())))
+    service.disconnected(admin)
+    XCTAssertFalse(service.isWaiting(admin))
+    assertDenied(
+      try send(.proof(proof(key, asked, .propose(key.proposal))), from: admin), "")
   }
 
   func testAnotherKeyReplacesIt() throws {
     try setUp(key)
     let before = try challenge(read("app/key"))
     let new = SoftwareAuthenticator()
-    let second = Peer(uid: alice.uid, connection: UUID())
     let request = ServiceRequest.propose(new.proposal)
-    let asked = try challenge(request, from: second)
-    XCTAssertEqual(try confirm(send(.proof(proof(new, asked, request)), from: second)), .done)
+    let asked = try challengeFor(request)
+    XCTAssertEqual(try confirm(send(.proof(proof(new, asked, request)), from: setter)), .done)
     assertDenied(try send(.proof(proof(key, before, read("app/key")))))
     assertDenied(try approve(read("app/key"), with: key))
     XCTAssertEqual(try approve(read("app/key"), with: new), .values(["value-one"]))
@@ -437,9 +511,9 @@ final class SecurityKeyServiceTests: ServiceTestCase {
   func testOnlyWhatThisComputerOffers() throws {
     computer.securityKeys = [.securityKey]
     assertFailed(
-      try send(.request(.propose(SoftwareAuthenticator(.windowsHello).proposal))), "This computer cannot use")
+      try proposeReply(SoftwareAuthenticator(.windowsHello).proposal), "This computer cannot use")
     let touchID = Proposal.signing(key: keys.record.signing, handle: keys.record.signingHandle)
-    assertFailed(try send(.request(.propose(touchID))), "no Touch ID")
+    assertFailed(try proposeReply(touchID), "no Touch ID")
   }
 
   /// Otherwise a key made by any program would count as one from a security chip.
@@ -448,7 +522,7 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     XCTAssertEqual(UnknownComputer().securityKeys, [])
     computer.securityKeys = []
     let touchID = Proposal.signing(key: keys.record.signing, handle: keys.record.signingHandle)
-    assertFailed(try send(.request(.propose(touchID))), "no Touch ID")
+    assertFailed(try proposeReply(touchID), "no Touch ID")
     assertFailed(try send(.request(read("app/key"))), "no way to approve")
   }
 
@@ -460,7 +534,7 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     assertFailed(try change(.removePassphrase), "only way to approve. Set up another way first")
     computer.securityKeys = [.securityKey]
     let code = try code(.removePassphrase)
-    XCTAssertEqual(try send(.request(.propose(.removePassphrase))), .proposed(code: code))
+    XCTAssertEqual(try proposeReply(.removePassphrase), .proposed(code: code))
     guard case .change = try send(.proposal(uid: alice.uid, code: code), from: admin) else {
       return XCTFail("Not shown")
     }
@@ -476,7 +550,7 @@ final class SecurityKeyServiceTests: ServiceTestCase {
 
   func testV070CannotHaveIt() throws {
     try setUp(key)
-    assertFailed(try send(.request(.propose(.downgrade))), "Touch ID")
+    assertFailed(try proposeReply(.downgrade), "Touch ID")
     assertFailed(try send(.request(.downgradePlan)), "Touch ID")
     let plain = try Vault(root: root, files: Disk.system, cleaning: false).plain
     XCTAssertThrowsError(
@@ -498,8 +572,8 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     XCTAssertEqual(
       text, #"{"mode":"ask","signing":"AQ==","signingHandle":"Ag==","signingKind":"security-key"}"#)
     XCTAssertEqual(try Settings.decode(content), settings)
-    // v0.8.0 and v0.8.1 know every field but this one, and refuse such a file.
-    let old = Settings.fields.subtracting(["signingKind"])
+    // v0.8.0 and v0.8.1 know every field but these, and refuse such a file.
+    let old = Settings.fields.subtracting(["finger", "signingKind"])
     XCTAssertEqual(old, ["minutes", "mode", "moved", "passphrase", "signing", "signingHandle"])
     XCTAssertThrowsError(try Record.decode(Settings.self, from: content, fields: old)) {
       XCTAssertTrue($0 is NeedsNewerVersion)

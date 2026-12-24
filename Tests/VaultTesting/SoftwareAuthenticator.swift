@@ -38,6 +38,16 @@ package final class SoftwareAuthenticator {
     return (data, try signing.signature(for: data + clientDataHash).derRepresentation)
   }
 
+  /// The answer to a request for a new credential.
+  package func create() -> Data {
+    var data = Data(SHA256.hash(data: Data(relyingParty.utf8)))
+    // A credential follows, after the counter and the model.
+    data += [flags | 0x40] + Data(count: 4 + 16)
+    data += [UInt8(credential.count >> 8), UInt8(credential.count & 0xff)] + credential
+    data += [0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20] + publicKey[1..<33]
+    return data + [0x22, 0x58, 0x20] + publicKey[33...]
+  }
+
   /// What a client does with a challenge. `open` makes the key for each lock.
   package func proof(
     _ challenge: Challenge, request: Data, uid: UserID, open: (Data) throws -> Data = { _ in Data() }

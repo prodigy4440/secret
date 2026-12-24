@@ -9,6 +9,7 @@ package final class PretendComputer: Computer, @unchecked Sendable {
   package var hasChip = true
   package var usesTouchID = true
   package var securityKeys: Set<SecurityKey.Kind> = []
+  package var fingerReader: (any FingerReader)?
 
   package init() {}
 

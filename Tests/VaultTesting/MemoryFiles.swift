@@ -1,6 +1,7 @@
 import Foundation
 
-@testable import VaultCore
+// Not `@testable`, which the release build cannot compile.
+import VaultCore
 
 /// Files and folders in memory, with the owner's and other users' permissions. It keeps the rules
 /// that `Files` describes, so the same tests can run without any of a system's file calls.
