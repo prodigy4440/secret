@@ -19,7 +19,7 @@ suggest = ["./secret", "__complete", "run", ""]
 assert "dev" in subprocess.run(suggest, capture_output=True, text=True, timeout=5).stdout.split()
 profile.unlink()
 os.mkfifo(profile)
-assert subprocess.run(suggest, capture_output=True, text=True, timeout=5).stdout == "--env\n"
+assert subprocess.run(suggest, capture_output=True, text=True, timeout=5).stdout == "--clean-env\n--env\n"
 profile.unlink()
 profile.symlink_to("/dev/tty")
 pid, fd = pty.fork()
@@ -44,6 +44,8 @@ CASES = [
     ("secret bro\t", ["secret", "broker"]),
     ("secret get fixture/d\t", ["secret", "get", "fixture/dev"]),
     ("secret run --env KEY=fixture/d\t", ["secret", "run", "--env", "KEY=fixture/dev"]),
+    ("secret run --cl\t--ke\tHOM\t--env KEY=fixture/d\t",
+     ["secret", "run", "--clean-env", "--keep", "HOME", "--env", "KEY=fixture/dev"]),
     ("secret access allow cod\tfixture/b\t--fe\t", ["secret", "access", "allow", "codex", "fixture/broker", "--fetch"]),
     ("secret access allow codex fixture/broker --action tabfolder/on\t",
      ["secret", "access", "allow", "codex", "fixture/broker", "--action", "tabfolder/only-file.json"]),

@@ -1810,6 +1810,62 @@ def after_an_update():
     assert login() == {} and set(isolated()) == {"a", "b"}, out
 
 
+# Starts secret with exactly these variables, also ones that no shell would pass on.
+RAW = """
+import ctypes, sys
+count = int(sys.argv[1])
+def words(items): return (ctypes.c_char_p * (len(items) + 1))(*items, None)
+variables = [bytes.fromhex(word) for word in sys.argv[2:2 + count]]
+command = [word.encode() for word in sys.argv[2 + count:]]
+ctypes.CDLL(None).execve(command[0], words(command), words(variables))
+sys.exit(99)
+"""
+
+
+def clean_runs():
+    """A command started with --clean-env gets what was asked for, and nothing else."""
+    reset()
+    run("set", "app/isolated", steps=[(HIDDEN, "value-one\n")])
+    run("set", "app/login", "--keychain", steps=[(HIDDEN, "value-two\n")])
+    basics = [b"HOME=/Users/made-up", b"PATH=/usr/bin:/bin", b"LANG=en_US.UTF-8", b"TERM=dumb", b"TMPDIR=/tmp/\xff"]
+    others = [b"FIXTURE_STORE=" + str(store).encode(), b"FIXTURE_SERVICE=" + (str(vault) if SEALED else "none").encode(),
+              b"API_TOKEN=made-up", b"SSH_AUTH_SOCK=/tmp/agent", b"HOME=/tmp/second", b"API_TOKEN=second",
+              b"no-equals-sign", b"=empty-name", b"LC_OTHER=x", b"home=lower", b"BASH_FUNC_x%%=() { :; }"]
+    name = "app/isolated" if SEALED else "app/login"
+
+    def start(*args, command=("/usr/bin/env",)):
+        variables = [word.hex() for word in basics + others]
+        done = subprocess.run([sys.executable, "-c", RAW, str(len(variables)), *variables, program, "run", *args, "--", *command],
+                              capture_output=True, cwd=work, timeout=30)
+        return done.returncode, sorted(done.stdout.splitlines()), done.stderr.decode()
+
+    for entry, secret in ((name, b"value-one" if SEALED else b"value-two"), ("app/login", b"value-two")):
+        status, got, error = start("--clean-env", "--env", f"KEY={entry}")
+        assert (status, got) == (0, sorted(basics + [b"KEY=" + secret])), (got, error)
+    status, got, error = start("--clean-env", "--keep", "SSH_AUTH_SOCK", "--env", f"LANG={name}", command=("env",))
+    assert status == 0 and b"SSH_AUTH_SOCK=/tmp/agent" in got and len(got) == len(basics) + 1, (got, error)
+    assert b"LANG=en_US.UTF-8" not in got, "the credential wins"
+    profile = work / ".secret.toml"
+    before = profile.read_text() if profile.exists() else None
+    profile.write_text(f'[dev]\nKEY = "{name}"\n')
+    status, got, error = start("--clean-env", "dev")
+    assert status == 0 and len(got) == len(basics) + 1, (got, error)
+    # Without it, everything goes along as before.
+    status, got, error = start("dev")
+    assert status == 0 and b"API_TOKEN=made-up" in got and b"SSH_AUTH_SOCK=/tmp/agent" in got, (got, error)
+    # Mistakes are found before anything is approved or started.
+    history = run("history")
+    for args in (["--keep", "HOME", "dev"], ["--clean-env", "--keep", "MISSING", "dev"], ["dev", "--clean-env"],
+                 ["--clean-env", "--keep", "HOME", "--keep", "HOME", "dev"], ["--clean-env"],
+                 ["--clean-env", "--keep", "API_TOKEN", "--env", f"API_TOKEN={name}"], ["--env", f"K={name}", "--clean-env"]):
+        status, got, error = start(*args)
+        assert status == 1 and got == [] and "rompt: " not in error, (args, got, error)
+        assert "made-up" not in error, error
+    assert "MISSING is not set" in start("--clean-env", "--keep", "MISSING", "dev")[2]
+    assert run("history") == history
+    profile.unlink() if before is None else profile.write_text(before)
+
+
 def ending_access():
     """Deleting or renaming a login entry ends its agent access, in every kind of build."""
     names = lambda: sorted(rule["name"] for rule in json.loads(run("access", "list", service=None)))
@@ -2357,7 +2413,7 @@ def existing_names_get_no_advice_from_decoys():
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
-              later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, after_an_update, ending_access,
+              later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, after_an_update, clean_runs, ending_access,
               old_access_and_new_entries, unreadable_access, closed_terminal, help_names_the_vault,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,

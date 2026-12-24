@@ -25,6 +25,57 @@ final class MappingTests: XCTestCase {
   }
 }
 
+final class CleanRunTests: XCTestCase {
+  private let terminal = [
+    "HOME": "/Users/me", "PATH": "/bin", "LANG": "", "SSH_AUTH_SOCK": "/tmp/agent", "TOKEN": "made-up",
+  ]
+
+  private func variables(_ options: [String], _ credentials: Set<String> = ["KEY"]) throws -> [String] {
+    let (clean, _) = try CleanRun.split(options)
+    let entries = try XCTUnwrap(clean).variables(credentials: credentials) { name in
+      terminal[name].map { Array($0.utf8CString) }
+    }
+    return entries.map { String(cString: $0) }.sorted()
+  }
+
+  func testOptionsComeFirst() throws {
+    let (none, same) = try CleanRun.split(["--env", "A=b"])
+    XCTAssertNil(none)
+    XCTAssertEqual(same, ["--env", "A=b"])
+    let (clean, rest) = try CleanRun.split(["--clean-env", "--keep", "A", "--keep", "B", "dev"])
+    XCTAssertEqual(clean?.kept, ["A", "B"])
+    XCTAssertEqual(rest, ["dev"])
+  }
+
+  func testOnlyBasicsAndKeptVariablesArePassedOn() throws {
+    XCTAssertEqual(try variables(["--clean-env"]), ["HOME=/Users/me", "LANG=", "PATH=/bin"])
+    XCTAssertEqual(
+      try variables(["--clean-env", "--keep", "SSH_AUTH_SOCK", "--keep", "HOME"]),
+      ["HOME=/Users/me", "LANG=", "PATH=/bin", "SSH_AUTH_SOCK=/tmp/agent"])
+    // The user asked for the credential.
+    XCTAssertEqual(try variables(["--clean-env"], ["LANG"]), ["HOME=/Users/me", "PATH=/bin"])
+  }
+
+  func testMistakesAreRefused() {
+    for options in [
+      ["--keep", "HOME"], ["--clean-env", "--keep"], ["--clean-env", "--keep", "A=b"],
+      ["--clean-env", "--keep", "1A"], ["--clean-env", "--keep", "TOKEN", "--keep", "TOKEN"],
+      ["--clean-env", "--keep", "MISSING"], ["--clean-env", "--clean-env"],
+    ] {
+      XCTAssertThrowsError(try variables(options), "\(options)")
+    }
+    XCTAssertThrowsError(try variables(["--clean-env", "--keep", "TOKEN"], ["TOKEN"]))
+  }
+
+  func testLaterOptionsAreNotIgnored() {
+    for options in [
+      ["dev", "--clean-env"], ["--env", "A=b", "--clean-env"], ["--env", "A=b", "--keep", "B"],
+    ] {
+      XCTAssertThrowsError(try mappings(options) { "[dev]\nA = \"b\"" })
+    }
+  }
+}
+
 final class PolicyTests: XCTestCase {
   func testEnv() throws {
     let rows = try parseEnv(
