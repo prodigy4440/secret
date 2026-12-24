@@ -94,7 +94,7 @@ static void report(DWORD state, DWORD error) {
 }
 
 static DWORD start_helper(void) {
-  HANDLE own, copy, small;
+  HANDLE own, copy, weak;
   DWORD session = WTSGetActiveConsoleSessionId();
   WTS_SESSION_INFOW *all;
   DWORD count;
@@ -130,7 +130,7 @@ static DWORD start_helper(void) {
   size = sizeof administrators;
   CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, administrators, &size);
   SID_AND_ATTRIBUTES off = {administrators, 0};
-  if (!CreateRestrictedToken(copy, DISABLE_MAX_PRIVILEGE, 1, &off, 0, NULL, 0, NULL, &small)) {
+  if (!CreateRestrictedToken(copy, DISABLE_MAX_PRIVILEGE, 1, &off, 0, NULL, 0, NULL, &weak)) {
     LOG("restrict: error %lu", GetLastError());
     return GetLastError();
   }
@@ -139,7 +139,7 @@ static DWORD start_helper(void) {
   swprintf(command, MAX_PATH + 20, L"\"%ls\" helper", program);
   STARTUPINFOW how = {.cb = sizeof how, .lpDesktop = L"winsta0\\default"};
   PROCESS_INFORMATION made;
-  if (!CreateProcessAsUserW(small, program, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &how, &made)) {
+  if (!CreateProcessAsUserW(weak, program, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &how, &made)) {
     DWORD error = GetLastError();
     LOG("start: error %lu", error);
     return error;
