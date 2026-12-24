@@ -58,9 +58,12 @@ final class PretendTerminal: @unchecked Sendable {
       return first.type
     }
     guard let next else { return }
-    // The mode of the terminal changes right before or after a text.
-    usleep(60_000)
-    typeNow(next())
+    let typed = next()
+    // Only a whole line is read in the normal mode. For everything else the mode changes right before or
+    // after the text, and that throws away what was typed too early.
+    let isLine = typed.isEmpty || typed.hasSuffix("\n")
+    while !isLine, isNormal { usleep(1000) }
+    typeNow(typed)
     saw("")
   }
 

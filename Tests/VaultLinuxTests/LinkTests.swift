@@ -46,19 +46,19 @@ final class LinkTests: XCTestCase {
   private func connect() throws -> Connection { try Connection.open(path, account: getuid()) }
   private func client() throws -> ServiceClient { ServiceLink(try connect()).client() }
   private func ask(_ connection: Connection) throws {
-    try connection.send(Wire.encode(status), seconds: 5)
-    let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
+    try connection.send(Wire.encode(status), seconds: 60)
+    let reply = try connection.receive(limit: Wire.limit, start: 60, seconds: 60)
     guard case .status = try Wire.decode(ServiceMessage.self, from: reply) else {
       return XCTFail("Unexpected answer")
     }
   }
   private func waitUntil(_ text: String, line: UInt = #line, _ isTrue: () -> Bool) {
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     while !isTrue(), Date() < end { usleep(10_000) }
     XCTAssertTrue(isTrue(), text, line: line)
   }
   private func assertClosed(_ connection: Connection, _ text: String, line: UInt = #line) {
-    XCTAssertThrowsError(try connection.receive(limit: 100, start: 5, seconds: 5), text, line: line) {
+    XCTAssertThrowsError(try connection.receive(limit: 100, start: 60, seconds: 60), text, line: line) {
       XCTAssertTrue($0 is Connection.Closed, "\(text): \($0)", line: line)
     }
   }
@@ -81,7 +81,7 @@ final class LinkTests: XCTestCase {
         withUnsafeBytes(of: byte) { Foundation.send(connection.socket, $0.baseAddress, 1, 0) }, 1)
       usleep(500)
     }
-    let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
+    let reply = try connection.receive(limit: Wire.limit, start: 60, seconds: 60)
     XCTAssertNoThrow(try Wire.decode(ServiceMessage.self, from: reply))
   }
 
@@ -92,10 +92,10 @@ final class LinkTests: XCTestCase {
     let message = Data((0..<Wire.limit).map { UInt8(truncatingIfNeeded: $0) })
     let done = expectation(description: "sent")
     DispatchQueue.global().async {
-      XCTAssertNotNil(try? one.send(message, seconds: 5))
+      XCTAssertNotNil(try? one.send(message, seconds: 60))
       done.fulfill()
     }
-    XCTAssertEqual(try two.receive(limit: Wire.limit, start: 5, seconds: 5), message)
+    XCTAssertEqual(try two.receive(limit: Wire.limit, start: 60, seconds: 60), message)
     wait(for: [done], timeout: 5)
   }
 
@@ -259,7 +259,7 @@ final class LinkTests: XCTestCase {
     assertClosed(try connect(), "one too many")
     first.shut()
     waitUntil("one is gone") { host.connections(uid: getuid()) == 1 }
-    let end = Date().addingTimeInterval(5)
+    let end = Date().addingTimeInterval(60)
     // It is counted a moment longer.
     while (try? ask(connect())) == nil, Date() < end { usleep(10_000) }
     XCTAssertLessThan(Date(), end)

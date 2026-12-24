@@ -18,6 +18,8 @@ struct SecurityKeyTools: Sendable {
   let create: SystemTool
   /// A false key can write a line that looks like another device. Tests give their own check.
   var exists: @Sendable (String) -> Bool = Self.isCharacterDevice
+  /// How long a tool may take that waits for nobody. Tests give a busy computer more.
+  var patience: TimeInterval = 10
   var isSomethingElse: @Sendable (String) -> Bool = { path in
     isSomethingElse(at: "/sys/class/hidraw/\(path.dropFirst("/dev/".count))/device/report_descriptor")
   }
@@ -46,7 +48,7 @@ struct SecurityKeyTools: Sendable {
   /// The keys that are plugged in, such as /dev/hidraw3. What else the tool prints comes from the key and can
   /// contain anything, so it is not shown.
   func devices(meanwhile: () throws -> Void = {}) throws -> [String] {
-    let result = try list.run(["-L"], seconds: 10, meanwhile: meanwhile)
+    let result = try list.run(["-L"], seconds: patience, meanwhile: meanwhile)
     guard result.status == 0 else { throw Self.problem(result.errors) }
     var devices: [String] = []
     for line in String(decoding: result.output, as: UTF8.self).split(separator: "\n") {
@@ -65,7 +67,7 @@ struct SecurityKeyTools: Sendable {
   func has(_ credential: Data, on device: String, meanwhile: () throws -> Void = {}) throws -> Bool? {
     do {
       _ = try answer(
-        Data(count: 32), credential, ["-t", "up=false"], device, seconds: 10, meanwhile: meanwhile)
+        Data(count: 32), credential, ["-t", "up=false"], device, seconds: patience, meanwhile: meanwhile)
       return true
     } catch let problem as Problem {
       return problem == .otherKey ? false : nil
