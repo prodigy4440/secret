@@ -137,9 +137,9 @@ package struct ServiceKey {
     process.standardInput = given
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
+    // Little enough to fit. Written first, because a program that ends without reading it would end this one.
+    try given.fileHandleForWriting.write(contentsOf: input)
     try process.run()
-    // Little enough to fit, even if nobody reads it.
-    try? given.fileHandleForWriting.write(contentsOf: input)
     try? given.fileHandleForWriting.close()
     let result = try output.fileHandleForReading.readToEnd() ?? Data()
     process.waitUntilExit()
