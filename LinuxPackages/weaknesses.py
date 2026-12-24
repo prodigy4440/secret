@@ -6,6 +6,7 @@ from the static SDK of Swift, which has a list of its parts. Fails for every wea
 weaknesses-reviewed.txt, for another SDK than the one in there, and for everything that it cannot look up.
 Usage: weaknesses.py [LIST_OF_THE_SDK]
 """
+import hashlib
 import io
 import json
 import pathlib
@@ -39,10 +40,14 @@ def sdk_parts():
         # The same SDK as in the container that builds the program.
         dockerfile = (here.parent / "Integration/linux/Dockerfile").read_text()
         url = re.search(r"https://download\.swift\.org/\S+static-linux\S+\.tar\.gz", dockerfile).group()
+        checksum, received = re.search(r"--checksum (\w+)", dockerfile).group(1), hashlib.sha256()
         with tempfile.TemporaryFile() as file:
             with urllib.request.urlopen(url, timeout=600) as reply:
                 while part := reply.read(1 << 20):
                     file.write(part)
+                    received.update(part)
+            if received.hexdigest() != checksum:
+                raise SystemExit("FAILED  The SDK is not the one that the Dockerfile names")
             file.seek(0)
             with tarfile.open(fileobj=file) as archive:
                 name = next(entry for entry in archive if entry.name.endswith("sbom.spdx.json"))
