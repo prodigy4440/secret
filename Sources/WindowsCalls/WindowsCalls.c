@@ -509,8 +509,8 @@ uint32_t win_pipe_wait(win_pipe *pipe, win_handle event) {
   if (!ReadFile(pipe->pipe, &early, 1, NULL, &work) && (error = failed()) != ERROR_IO_PENDING) return error;
   error = finish(pipe, &work, event, INFINITE, &count);
   if (error) return error;
-  // A write of nothing also ends the read, and leaves no byte behind.
-  // Not seen on Windows Server 2022, where an empty write does not end the read. No check proves this line.
+  // If a write of nothing ended the read, that would not be the answer either. On Windows Server 2022 it
+  // does not end it, so no check proves this line.
   return count > 0 || WaitForSingleObject(event, 0) != WAIT_OBJECT_0 ? ERROR_INVALID_DATA : 0;
 }
 
