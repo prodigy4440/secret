@@ -21,6 +21,13 @@ package enum SecurityKey {
       case .windowsHello: return "Windows Hello"
       }
     }
+    /// At the start of a sentence, for one that was set up before.
+    var earlier: String {
+      switch self {
+      case .securityKey: return "The security key"
+      case .windowsHello: return "The key of Windows Hello"
+      }
+    }
   }
 
   /// The name that a credential belongs to. No website can have it, so no browser ever signs for it.

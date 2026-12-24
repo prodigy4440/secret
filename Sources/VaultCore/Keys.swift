@@ -13,16 +13,19 @@ package struct UserKeys: Codable, Equatable {
   package let signingHandle: Data
   /// Nil for Touch ID, and left out of files and messages then.
   package let signingKind: SecurityKey.Kind?
+  /// True if the fingerprint reader of this computer can approve too, and left out otherwise.
+  package let finger: Bool?
   package let unlocking: Data
   package let unlockingHandle: Data
 
   package init(
-    signing: Data, signingHandle: Data, signingKind: SecurityKey.Kind? = nil, unlocking: Data,
-    unlockingHandle: Data
+    signing: Data, signingHandle: Data, signingKind: SecurityKey.Kind? = nil, finger: Bool? = nil,
+    unlocking: Data, unlockingHandle: Data
   ) {
     self.signing = signing
     self.signingHandle = signingHandle
     self.signingKind = signingKind
+    self.finger = finger
     self.unlocking = unlocking
     self.unlockingHandle = unlockingHandle
   }

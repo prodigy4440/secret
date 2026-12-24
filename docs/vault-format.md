@@ -180,7 +180,8 @@ A name with a `prod` or `production` part and a `code` always ask, whatever the 
 use it. Both are missing without Touch ID. `signingKind` is there only if the key belongs to something else:
 `security-key` for a FIDO2 security key, or `windows-hello`. `signingHandle` is then the credential's ID, at most
 1,023 bytes, and the signatures are [others](#signatures-of-security-keys-and-windows-hello). v0.8.0 and v0.8.1
-do not know this field, so they refuse to use such a vault. A Mac never writes it. Without a chip, `passphrase` is missing too, because the lock file
+do not know this field, so they refuse to use such a vault. A Mac never writes it. `finger` is `true` if the
+service may ask the fingerprint reader of the computer, and missing otherwise. The same holds for it. Without a chip, `passphrase` is missing too, because the lock file
 checks it. `mode` and `minutes` are the default for new credentials.
 
 `passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`

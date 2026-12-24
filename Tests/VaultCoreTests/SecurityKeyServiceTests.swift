@@ -171,12 +171,12 @@ final class SecurityKeyServiceTests: ServiceTestCase {
 
   func testTheAdministratorSeesWhatTheyConfirm() throws {
     let hello = SoftwareAuthenticator(.windowsHello)
-    for key in [key, hello] {
+    for (key, replaced) in [(key, nil), (hello, .securityKey)] as [(_, SecurityKey.Kind?)] {
       let code = try propose(key)
       guard case .change(let shown) = try send(.proposal(uid: alice.uid, code: code), from: admin) else {
         return XCTFail("Not shown")
       }
-      XCTAssertEqual(shown, ProposedChange(action: .newKey(key.kind), code: code))
+      XCTAssertEqual(shown, ProposedChange(action: .newKey(key.kind), code: code, replaced: replaced))
       XCTAssertTrue(shown.text.contains(ProposedChange.fingerprint(of: code)), shown.text)
       XCTAssertEqual(try send(.confirm(uid: alice.uid, code: shown.code), from: admin), .done)
     }
@@ -498,8 +498,8 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     XCTAssertEqual(
       text, #"{"mode":"ask","signing":"AQ==","signingHandle":"Ag==","signingKind":"security-key"}"#)
     XCTAssertEqual(try Settings.decode(content), settings)
-    // v0.8.0 and v0.8.1 know every field but this one, and refuse such a file.
-    let old = Settings.fields.subtracting(["signingKind"])
+    // v0.8.0 and v0.8.1 know every field but these, and refuse such a file.
+    let old = Settings.fields.subtracting(["finger", "signingKind"])
     XCTAssertEqual(old, ["minutes", "mode", "moved", "passphrase", "signing", "signingHandle"])
     XCTAssertThrowsError(try Record.decode(Settings.self, from: content, fields: old)) {
       XCTAssertTrue($0 is NeedsNewerVersion)

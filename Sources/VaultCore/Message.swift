@@ -115,6 +115,9 @@ package enum Proposal: Codable, Equatable {
   case create(Data)
   /// One way to approve always stays.
   case removeSigning, removePassphrase
+  /// Whether the fingerprint reader can approve, where the service asks it itself. The answer to the first
+  /// one is a challenge that a finger has to approve.
+  case finger, removeFinger
   /// Files that v0.7.0 can use, made from the vault.
   case downgrade
 }
@@ -206,6 +209,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case ways(touchID: Bool, passphrase: Bool)
   /// The same if a security key or Windows Hello is set up in place of Touch ID.
   case waysWithKey(SecurityKey.Kind, passphrase: Bool)
+  /// The same if the fingerprint reader can approve too, with or without a security key.
+  case waysWithFinger(SecurityKey.Kind?, passphrase: Bool)
   case notices([Notice])
   /// `lost` if earlier ones were damaged, `unreadable` if there are others that cannot be read now. One
   /// without a name is about backups, which ask for every decoy.
@@ -313,6 +318,8 @@ package struct Challenge: Codable, Equatable {
   package let signingKind: SecurityKey.Kind?
   /// Whether a passphrase can approve this too.
   package let takesPassphrase: Bool
+  /// True if the service can ask the fingerprint reader, and left out otherwise.
+  package let takesFinger: Bool?
   /// What went wrong with the last try.
   package private(set) var note: String?
   package let unlockingHandle: Data
@@ -321,10 +328,11 @@ package struct Challenge: Codable, Equatable {
 
   package init(
     id: UUID, text: String, nonce: Data, expires: TimeInterval, signingHandle: Data,
-    signingKind: SecurityKey.Kind? = nil, takesPassphrase: Bool = false,
+    signingKind: SecurityKey.Kind? = nil, takesPassphrase: Bool = false, takesFinger: Bool? = nil,
     unlockingHandle: Data, locks: [Data]
   ) {
     self.takesPassphrase = takesPassphrase
+    self.takesFinger = takesFinger
     self.id = id
     self.text = text
     self.nonce = nonce
@@ -342,7 +350,7 @@ package struct Challenge: Codable, Equatable {
   }
 }
 
-/// Either a signature or a passphrase.
+/// Either a signature, a passphrase, or the wish to use the fingerprint reader.
 package struct Proof: Codable, Equatable {
   package let id: UUID
   /// 64 bytes from Touch ID. From a security key or Windows Hello in DER, as they return it.
@@ -351,6 +359,8 @@ package struct Proof: Codable, Equatable {
   var authenticatorData: Data?
   /// As UTF-8.
   var passphrase: Data?
+  /// True if the service should ask the fingerprint reader now. This proves nothing itself.
+  var finger: Bool?
   /// The key for each entry, in the order of `locks`.
   package let keys: [Data]
 
@@ -364,6 +374,12 @@ package struct Proof: Codable, Equatable {
   package init(id: UUID, passphrase: Data, keys: [Data]) {
     self.id = id
     self.passphrase = passphrase
+    self.keys = keys
+  }
+
+  package init(id: UUID, finger: Bool, keys: [Data]) {
+    self.id = id
+    self.finger = finger
     self.keys = keys
   }
 }
