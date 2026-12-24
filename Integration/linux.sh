@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks what the design for Linux relies on: that no other program of the user can become the real
 # `secret`. Makes accounts and files, so it only runs on a computer that is thrown away afterwards.
+# Also starts the service as systemd would, and tries its keys.
 # Usage: linux.sh --disposable. Needs root or sudo without a password, swift and clang.
 # SWIFT_SDK names an installed static Linux SDK, which makes a program that cannot load any library.
 set -euo pipefail
@@ -11,22 +12,33 @@ cd "$(dirname "$0")/.."
   echo "Usage: Integration/linux.sh --disposable, only on a Linux computer made for tests" >&2
   exit 64
 }
-root() { if [[ $(id -u) = 0 ]]; then "$@"; else sudo "$@"; fi; }
+root() {
+  if [[ $(id -u) = 0 ]]; then "$@"; else sudo --preserve-env=SYSTEMD_TPM2_DEVICE,TPM2TOOLS_TCTI "$@"; fi
+}
 scratch=${SCRATCH:-.build}
 work=$(mktemp -d)
-installed=/usr/local/lib/secret-check
+installed=/usr/lib/secret
 user=secret-check-user
-service=secret-check-service
-group=secret-check-client
+service=secret-service
+group=secret-client
+units=/etc/systemd/system
+key=/etc/credstore.encrypted/secret.index-key
+[[ ! -e $installed && ! -e $units/secret.service ]] || { echo "secret is installed here" >&2; exit 1; }
 started=()
+# shellcheck disable=SC2329
 cleanup() {
   for pid in ${started[@]+"${started[@]}"}; do root kill -KILL "$pid" 2>/dev/null || true; done
-  root pkill -KILL -u "$user" 2>/dev/null || true
-  root userdel "$user" 2>/dev/null || true
-  root userdel "$service" 2>/dev/null || true
+  root systemctl stop secret.socket secret.service 2>/dev/null || true
+  root rm -rf "$units/secret.service" "$units/secret.socket" "$key" /var/lib/secret
+  root systemctl daemon-reload 2>/dev/null || true
+  [[ ! ${chip:-} ]] || root pkill -x swtpm || true
+  root pkill -KILL -u "$user,$service" 2>/dev/null || true
+  # Forced, because a process that was just ended can still count for a moment.
+  root userdel --force "$user" 2>/dev/null || true
+  root userdel --force "$service" 2>/dev/null || true
   root groupdel "$group" 2>/dev/null || true
   root rm -rf "$installed" "$work"
-  [[ ${scope:-0} = 0 ]] || echo "$scope" | root tee $yama >/dev/null
+  [[ ${scope:-0} = 0 ]] || echo "$scope" | root tee "$yama" >/dev/null
 }
 trap cleanup EXIT
 failed=0
@@ -37,12 +49,16 @@ skip() { echo "skipped $1"; }
 expect() { # what it shows, expected text, output
   if [[ $3 = *"$2"* && ( $2 = made-up-value || $3 != *made-up-value* ) ]]; then ok "$1"; else bad "$1: $3"; fi
 }
-as() { root setpriv --reuid "$1" --regid "$1" --init-groups --reset-env "${@:2}"; }
+as() { # account, command
+  # sudo switches core dumps off, which would hide a problem.
+  root sh -c 'ulimit -c unlimited 2>/dev/null; name=$0; exec setpriv --reuid "$name" --regid "$name" \
+    --init-groups --reset-env "$@"' "$@"
+}
 
 # Where only a parent may debug a program, most of these attacks would fail for that reason alone.
 yama=/proc/sys/kernel/yama/ptrace_scope
-scope=$(cat $yama 2>/dev/null || echo 0)
-[[ $scope = 0 ]] || echo 0 | root tee $yama >/dev/null
+scope=$(cat "$yama" 2>/dev/null || echo 0)
+[[ $scope = 0 ]] || echo 0 | root tee "$yama" >/dev/null
 
 echo "Building"
 build=(--scratch-path "$scratch" -c release --product linux-check)
@@ -65,6 +81,8 @@ root useradd --user-group --shell /bin/bash "$user"
 number=$(id -u "$service") group_number=$(getent group "$group" | cut -d: -f3)
 root mkdir -p "$installed" "$work/run" "$work/user"
 root cp "$program" "$installed/secret"
+# Other accounts may not be able to look into this folder.
+cp "$program" "$work/plain"
 root chown "root:$group" "$installed/secret"
 root chmod 2755 "$installed/secret"
 root chown "$service" "$work/run"
@@ -72,9 +90,10 @@ root chown "$user" "$work/user"
 real=$installed/secret copy=$work/user/copy socket=$work/run/socket
 as "$user" cp "$real" "$copy"
 
-if readelf -l "$real" | grep -q INTERP; then bad "one static file"; else ok "one static file"; fi
+parts=$(readelf -l "$real")
+if [[ $parts = *LOAD* && $parts != *INTERP* ]]; then ok "one static file"; else bad "one static file"; fi
 
-as "$service" "$program" listen "$socket" "$group_number" >"$work/listen" 2>&1 &
+as "$service" "$work/plain" listen "$socket" "$group_number" >"$work/listen" 2>&1 &
 started+=($!)
 until grep -q listening "$work/listen"; do sleep 0.1; done
 
@@ -118,7 +137,7 @@ expect "no_new_privs" "without the permission" "$(run "$work/attack" no-new-priv
 expect "no_new_privs, if the program checks nothing itself" "not recognised" \
   "$(run "$work/attack" no-new-privileges "$real" "${raw[@]}")"
 result=$(run "$work/attack" user-namespace "$real" "${raw[@]}")
-if [[ $result = "unshare: "* || $result = *"_map: "* ]]; then
+if [[ $result = "unshare: "* || $result = *"_map: "* || $result = *"setgroups: "* ]]; then
   skip "a user namespace, which is switched off here"
 else
   expect "a user namespace" "" "$result"
@@ -221,13 +240,137 @@ if [[ $result = "has the group" ]]; then ok "a fork that keeps the group"; else
   bad "a fork that keeps the group: $result"
 fi
 expect "a program that it starts is not recognised" "not recognised" \
-  "$(run "$real" child "$socket" "$number" "$copy" raw)"
+  "$(cd / && run "$real" child "$socket" "$number" "$copy" raw)"
 expect "and gets neither the group nor the connection" "group gone connections 0" \
-  "$(run "$real" child "$socket" "$number" "$copy" files)"
+  "$(cd / && run "$real" child "$socket" "$number" "$copy" files)"
 status=0
 as "$user" "$work/attack" closed "$real" number "$socket" "$number" || status=$?
 if [[ $status = 10 ]]; then ok "a start without input and output"; else
   bad "a start without input and output: the connection took their place ($status)"
 fi
+
+[[ -d /run/systemd/system ]] || {
+  skip "the service, because systemd does not run here"
+  exit $failed
+}
+
+echo "The service"
+root cp Linux/secret.service Linux/secret.socket $units
+root systemctl daemon-reload
+start() { # stops the service and forgets earlier failures, as after a new start of the computer
+  root systemctl stop secret.socket secret.service 2>/dev/null || true
+  root systemctl reset-failed secret.socket secret.service 2>/dev/null || true
+  root systemctl start secret.socket
+}
+ask() { run "$real" ask "$1"; }
+lines() { root journalctl -u secret.service --no-pager -o cat -n 20; }
+if [[ $(systemd-analyze verify $units/secret.service 2>&1) ]]; then
+  bad "the unit: $(systemd-analyze verify $units/secret.service 2>&1)"
+else
+  ok "the unit"
+fi
+start
+expect "nothing runs before somebody connects" inactive "$(systemctl is-active secret.service || true)"
+expect "the service starts and answers" "enrolled: false" "$(ask status)"
+expect "without a chip, it says so" "the passphrase locks each vault" "$(lines)"
+expect "a passphrase can be prepared there" "proposed(" "$(ask create)"
+expect "a copy cannot even connect" "without the permission" "$(run "$copy" ask status)"
+root chmod 666 /run/secret.socket
+expect "and is refused if it could" "refused: " "$(run "$copy" raw /run/secret.socket "$number")"
+expect "the folder is closed" "Permission denied" "$(run ls /var/lib/secret)"
+expect "and belongs to the service" "700 $service" "$(root stat -c '%a %U' /var/lib/secret)"
+main=$(systemctl show -P MainPID secret.service)
+facts=$(root cat "/proc/$main/status")
+for fact in "NoNewPrivs:	1" "Seccomp:	2" "CapEff:	0000000000000000" "CapBnd:	0000000000000000"; do
+  expect "restricted ($fact)" "$fact" "$facts"
+done
+expect "no network" "network lo only" "network $(root cat "/proc/$main/net/dev" | grep : | cut -d: -f1 | tr -d ' ' | sort | tr '\n' ' ')only"
+inside() { root nsenter -t "$main" -m setpriv --reuid "$service" --regid "$service" --clear-groups "$@" 2>&1 || true; }
+as "$user" script -qc "sleep 30" /dev/null </dev/null >/dev/null 2>&1 &
+sleep 1
+sleeper=$(pgrep -u "$user" -x sleep | head -1)
+expect "it sees the terminal of a caller" "leader " "$(inside "$real" terminal "${sleeper:-0}")"
+expect "it cannot write outside its folder" "Read-only file system" "$(inside touch /etc/secret-check)"
+root systemctl kill --signal=KILL secret.service
+sleep 0.5
+expect "it starts again after a crash" "enrolled: false" "$(ask status)"
+echo "        $(systemd-analyze security --no-pager secret.service 2>/dev/null | tail -1)"
+
+echo "Keys"
+enroll() {
+  root systemctl stop secret.socket secret.service
+  root systemd-run --quiet --wait --pipe -p User="$service" -p StateDirectory=secret -p StateDirectoryMode=0700 \
+    -p LoadCredentialEncrypted=secret.index-key "$real" enroll "$(id -u "$user")" 2>&1
+}
+vault() { root find /var/lib/secret -type f ! -name 'history*' -exec sha256sum {} + | sort; }
+unchanged() {
+  if [[ $(vault) = "$before" ]]; then ok "the vault did not change"; else bad "the vault changed"; fi
+}
+with_key() { # what locks it
+  expect "a key locked with $1" chip "$(root "$real" key "$1" 2>&1)"
+  expect "an existing key is never replaced" "There is a key already" "$(root "$real" key "$1" 2>&1 || true)"
+  expect "only root can read it" "600 root" "$(root stat -c '%a %U' $key)"
+  expect "a new vault" "" "$(enroll)"
+  start
+  expect "the key opens it without the user" "entries(" "$(ask list)"
+  start
+  expect "also after another start" "entries(" "$(ask list)"
+  expect "the service says so" "opens the vaults" "$(lines)"
+}
+with_key host
+before=$(vault)
+root mv $key "$work/key"
+start
+expect "a key that is gone is reported" "Nothing was deleted" "$(ask list)"
+head -c 200 /dev/urandom | root tee $key >/dev/null
+start
+mkdir -m 700 "$work/closed"
+expect "a key that systemd cannot open is reported, also in a folder closed to the user" \
+  "Nothing was deleted" "$(cd "$work/closed" && ask list)"
+root cp "$work/key" $key
+start
+unchanged
+expect "and works again with its key" "entries(" "$(ask list)"
+root rm -rf $key /var/lib/secret
+
+chip=$(root cat /proc/1/environ | tr '\0' '\n' | sed -n 's/^SYSTEMD_TPM2_DEVICE=swtpm:path=//p')
+if [[ ! $chip ]]; then
+  if [[ ! -e /dev/tpmrm0 ]]; then
+    expect "a computer without a chip" 'passphrase("This computer has no security chip")' \
+      "$(root "$real" key host+tpm2 2>&1)"
+  fi
+  skip "a security chip. Integration/linux/Dockerfile has a simulated one"
+  exit $failed
+fi
+plug() { # folder of the chip
+  root pkill -x swtpm || true
+  root mkdir -p "$1"
+  [[ -e $1/tpm2-00.permall ]] || root swtpm_setup --tpm2 --tpmstate "$1" >/dev/null
+  root swtpm socket --tpm2 --tpmstate "dir=$1" --server "type=unixio,path=$chip" \
+    --ctrl "type=unixio,path=$chip.ctrl" --flags not-need-init,startup-clear --daemon
+}
+export TPM2TOOLS_TCTI=swtpm:path=$chip SYSTEMD_TPM2_DEVICE=swtpm:path=$chip
+expect "a missing chip is reported before anything is made" "passphrase(" "$(root "$real" key host+tpm2 2>&1)"
+root test ! -e $key || bad "a key without a chip"
+plug /var/lib/chip-one
+# If this were used, the next version of the system could need a new signature.
+openssl genrsa 2048 2>/dev/null | openssl rsa -pubout 2>/dev/null | root tee /etc/systemd/tpm2-pcr-public-key.pem >/dev/null
+with_key host+tpm2
+before=$(vault)
+for register in 0 4 7 11; do root tpm2_pcrextend "$register:sha256=$(printf '%064d' 1)"; done
+start
+expect "an update of the system changes nothing" "entries(" "$(ask list)"
+plug /var/lib/chip-two
+start
+expect "another or a cleared chip is reported" "Nothing was deleted" "$(ask list)"
+root pkill -x swtpm
+start
+expect "a missing chip is reported" "Nothing was deleted" "$(ask list)"
+plug /var/lib/chip-one
+start
+unchanged
+expect "and works again with its chip" "entries(" "$(ask list)"
+root pkill -x swtpm
+root rm -rf /var/lib/chip-one /var/lib/chip-two /etc/systemd/tpm2-pcr-public-key.pem
 
 exit $failed

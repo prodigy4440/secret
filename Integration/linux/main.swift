@@ -25,6 +25,9 @@ func attempt(_ work: () throws -> Void) -> Never {
   exit(0)
 }
 
+let noNetwork = Web(
+  fetch: { _, _, _ in throw Failure("No network") }, send: { _, _, _, _ in throw Failure("No network") })
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "listen" where arguments.count == 3:
@@ -108,6 +111,33 @@ case "raw" where arguments.count == 3:
     let connection = try Connection.open(arguments[1], account: UserID(arguments[2])!)
     print(String(decoding: try connection.receive(limit: 100, start: 5, seconds: 5), as: UTF8.self))
   }
+case "service" where arguments == ["service", "run"]:
+  attempt { try LinuxService.serve(web: noNetwork) }
+case "key" where arguments.count == 2:
+  Program.giveUpGroup()
+  attempt { print(try ServiceKey.setUp(lockedWith: arguments[1])) }
+case "enroll" where arguments.count == 2:
+  // Needs the same account, folder and key as the service.
+  attempt {
+    let environment = ProcessInfo.processInfo.environment
+    guard let key = try ServiceKey.given(environment) else { throw Failure("No key") }
+    let root = URL(fileURLWithPath: environment["STATE_DIRECTORY"]!)
+    try key.enroll(UserID(arguments[1])!, in: Vault(root: root, sealing: true))
+  }
+case "ask" where arguments.count == 2:
+  attempt {
+    _ = try Program.prepare()
+    let client = try ServiceClient.installed()
+    client.seconds = 60
+    switch arguments[1] {
+    case "status": print(try client.exchange(.status))
+    case "create": print(try client.exchange(.request(.propose(.create(Data("a made-up passphrase".utf8))))))
+    default: print(try client.exchange(.request(.list(after: ""))))
+    }
+  }
+case "terminal" where arguments.count == 2:
+  print(
+    LinuxComputer(hasChip: false).terminal(of: Int32(arguments[1])!).map { "leader \($0.leader)" } ?? "none")
 default:
   fputs("Usage: see Integration/linux.sh\n", stderr)
   exit(64)
