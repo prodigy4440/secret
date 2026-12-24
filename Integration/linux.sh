@@ -527,7 +527,17 @@ unchanged() {
   if [[ $(vault) = "$before" ]]; then ok "the vault did not change"; else bad "the vault changed"; fi
 }
 with_key() { # what locks it
+  local folder left
+  folder=$(dirname "$key")
+  left=$folder/.tmp-$(cat /proc/sys/kernel/random/uuid)
+  root mkdir -p "$folder"
+  root touch "$left" "$folder/.tmp-of-somebody-else"
   expect "a key locked with $1" chip "$(root "$real" key "$1" 2>&1)"
+  if root test -e "$left"; then bad "what an interrupted setup left is removed"; else
+    ok "what an interrupted setup left is removed"
+  fi
+  if root test -e "$folder/.tmp-of-somebody-else"; then ok "but nothing else"; else bad "but nothing else"; fi
+  root rm "$folder/.tmp-of-somebody-else"
   expect "an existing key is never replaced" "There is a key already" "$(root "$real" key "$1" 2>&1 || true)"
   expect "only root can read it" "600 root" "$(root stat -c '%a %U' $key)"
   expect "a new vault" "made 0" "$(enroll "$user" 0)"
