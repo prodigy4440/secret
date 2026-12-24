@@ -41,6 +41,18 @@ package enum AdministratorWarning {
   }
 }
 
+/// What setup says before it makes a key, because Windows shows its own window for that in the user's account.
+/// Integration/windows-screen.ps1 checks that this is still how Windows does it.
+package enum KeyWindowWarning {
+  package static let text = """
+    This is weaker than on a Mac. Windows shows its window for Windows Hello and security keys in your own \
+    account, so a program running as you can read what is being signed there. Nobody has verified that such \
+    a program cannot change it to forge an approval. On a Mac, that window is isolated.
+
+    Windows Hello, real security keys and security chips have not been tested with secret on Windows.
+    """
+}
+
 /// Sets up, replaces and removes how a user approves. The user's own programs can neither ask for this nor
 /// take part. The service proposes and confirms the change by itself, after the person at the computer has
 /// seen and confirmed it on the separate screen.
@@ -138,7 +150,7 @@ final class Setup: @unchecked Sendable {
     let isHello = kind == .windowsHello
     _ = try shown.ask(
       Question(
-        text: start
+        text: start + KeyWindowWarning.text + "\n\n"
           + (isHello
             ? "Windows Hello will approve what programs ask for."
             : "A security key will approve what programs ask for. Plug it in, or have it ready.")

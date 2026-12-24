@@ -153,7 +153,7 @@ static void place(void) {
   int count = sizeof order / sizeof *order, needed = 2 * edge;
   for (int i = 1; i < count; i++)
     if (control(order[i])) needed += line + (order[i] >= HELLO || order[i] == IDCANCEL ? scale(8) : 0) + gap;
-  int height = min(needed + scale(230), all.bottom - 2 * edge), y = edge;
+  int height = min(needed + scale(400), all.bottom - 2 * edge), y = edge;
   for (int i = 0; i < count; i++) {
     HWND one = control(order[i]);
     if (!one) continue;

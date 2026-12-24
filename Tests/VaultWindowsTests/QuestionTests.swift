@@ -149,6 +149,8 @@ final class QuestionTests: HostTestCase {
     let texts = screen.questions.map(\.text)
     XCTAssertEqual(screen.questions.map(\.ways), [.key, .key, .confirm])
     for text in texts { XCTAssertTrue(text.contains("\\"), "says for which account: \(text)") }
+    XCTAssertTrue(texts[0].contains("This is weaker than on a Mac."), texts[0])
+    XCTAssertTrue(texts[0].contains("have not been tested"), texts[0])
     XCTAssertTrue(texts.last!.contains("a new security key will approve requests"), texts.last!)
     XCTAssertEqual(try setUp(.show), .waysWithKey(.securityKey, passphrase: false))
     XCTAssertEqual(try client().send(read), .values(["made-up"]))
@@ -223,6 +225,7 @@ final class QuestionTests: HostTestCase {
     screen.key = SoftwareAuthenticator(.windowsHello)
     XCTAssertEqual(try setUp(.windowsHello), .done)
     XCTAssertTrue(screen.questions[0].text.contains("is an administrator of this computer"))
+    XCTAssertTrue(screen.questions[0].text.contains("This is weaker than on a Mac."))
     XCTAssertEqual(try setUp(.show), .waysWithKey(.windowsHello, passphrase: false))
     // Nobody can be set up who is not a person.
     for user in ["S-1-5-18", "S-1-5-32-544", "S-1-1-0", "nobody", ServiceAccount.sid] {
