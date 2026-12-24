@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 // The CI build replaces this file.
 extension Platform {

@@ -39,8 +39,9 @@ part() { # name, source files
     -emit-module-path "$work/new/$1.swiftmodule" "${@:2}" -o "$work/new/lib$1.a"
 }
 part VaultCore Sources/VaultCore/*.swift
+part VaultUnix Sources/VaultUnix/*.swift
 part VaultMac Integration/{Fixture,SoftwareKeys}.swift Sources/VaultMac/!(Store|Review|Platform|PassphraseWindow).swift
-swiftc "${options[@]}" "$work/source/Exchange/main.swift" -L "$work/new" -lVaultMac -lVaultCore -lArgon2 \
+swiftc "${options[@]}" "$work/source/Exchange/main.swift" -L "$work/new" -lVaultMac -lVaultUnix -lVaultCore -lArgon2 \
   -o "$work/exchange-new"
 wait "$older"
 

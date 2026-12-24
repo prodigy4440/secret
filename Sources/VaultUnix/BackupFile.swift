@@ -34,7 +34,7 @@ extension Backup {
   package static func write(_ data: Data, to target: URL, verify: (Data) throws -> Bool) throws {
     let temporary = target.deletingLastPathComponent()
       .appendingPathComponent(".secret-backup-\(UUID().uuidString)").path
-    let fd = Darwin.open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    let fd = createPrivately(temporary)
     guard fd >= 0 else { throw Failure("Cannot write to the backup folder") }
     defer { unlink(temporary) }
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -44,7 +44,7 @@ extension Backup {
       try file.close()
     } catch { throw Failure("Cannot write the backup") }
     guard try verify(read(temporary)) else { throw Failure("The backup could not be verified") }
-    if renamex_np(temporary, target.path, UInt32(RENAME_EXCL)) == 0 { return }
+    if moveWithoutReplacing(temporary, target.path) == 0 { return }
     // Some drives, such as exFAT, cannot refuse to replace a file in one step.
     guard errno == ENOTSUP || errno == EINVAL, isFree(target.path),
       rename(temporary, target.path) == 0
@@ -62,4 +62,21 @@ extension Backup {
     }
     return data
   }
+}
+
+// Outside the extension, where `open` is the one for backups.
+private func createPrivately(_ path: String) -> Int32 {
+  open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+}
+
+private func moveWithoutReplacing(_ old: String, _ new: String) -> Int32 {
+  #if os(macOS)
+    return renamex_np(old, new, UInt32(RENAME_EXCL))
+  #else
+    // The caller deletes the old name.
+    guard link(old, new) != 0 else { return 0 }
+    // What drives without links answer.
+    if errno == EPERM { errno = ENOTSUP }
+    return -1
+  #endif
 }

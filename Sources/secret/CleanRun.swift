@@ -1,5 +1,4 @@
 import Foundation
-import Prompt
 import VaultCore
 
 /// `run --clean-env [--keep NAME ...]`. The command gets only the credentials, these variables and the
@@ -51,16 +50,5 @@ struct CleanRun {
     return names.filter { !credentials.contains($0) }.compactMap { name in
       value(name).map { Array("\(name)=".utf8CString.dropLast()) + $0 }
     }
-  }
-
-  /// Built from nothing, so that no unusual entry of the old environment can stay.
-  static func replaceEnvironment(_ variables: [[CChar]]) throws {
-    let entries = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: variables.count + 1)
-    for (index, variable) in variables.enumerated() {
-      guard let copy = strdup(variable) else { throw Failure("Cannot set environment") }
-      entries[index] = copy
-    }
-    entries[variables.count] = nil
-    _NSGetEnviron().pointee = entries
   }
 }

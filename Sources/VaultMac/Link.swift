@@ -145,11 +145,6 @@ package final class ServiceHost: NSObject, NSXPCListenerDelegate, @unchecked Sen
   }
 }
 
-/// The service may or may not have acted on the message.
-package struct Unanswered: Error, CustomStringConvertible {
-  package let description = "The secret service did not answer. Run secret service status"
-}
-
 package final class ServiceClient {
   package typealias Prove = (Challenge, Data) throws -> Proof
   package typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data

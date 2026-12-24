@@ -1,7 +1,5 @@
 import Foundation
-import LocalAuthentication
 import VaultCore
-import VaultMac
 
 func emitJSON<T: Encodable>(_ value: T) throws {
   let encoder = JSONEncoder()
@@ -17,13 +15,20 @@ func password(length: Int) throws -> String {
 }
 
 struct Diagnostics: Encodable {
-  let keychain: Bool
+  /// Nil where there is no login Keychain.
+  let keychain: Bool?
   let biometrics: Bool
   let skills: [String: Bool]
+  /// Why the vault cannot be used, where credentials are nowhere else.
+  let vaultProblem: String?
 
-  init(store: Store) {
-    keychain = (try? store.names()) != nil
-    biometrics = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+  init(store: Store, places: Places) {
+    keychain = hasLoginKeychain ? (try? store.names()) != nil : nil
+    biometrics = Platform.hasBiometrics
+    do {
+      if !hasLoginKeychain { _ = try places.entries() }
+      vaultProblem = nil
+    } catch { vaultProblem = "\(error)" }
     skills = Dictionary(
       uniqueKeysWithValues: Agents().status().filter { $0.name != "orca" }.map {
         ($0.name, $0.skill == "present")
@@ -75,20 +80,26 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
     if json { try emitJSON(review) } else { print(review.lines().joined(separator: "\n")) }
     return review.unreadable.isEmpty ? 0 : 1
   case ("doctor", 0):
-    let report = Diagnostics(store: store)
+    let report = Diagnostics(store: store, places: places)
     if json {
       try emitJSON(report)
     } else {
-      print(
-        "Keychain metadata:",
-        report.keychain ? "available" : "unavailable — check your login Keychain and sandbox")
+      if let keychain = report.keychain {
+        print(
+          "Keychain metadata:",
+          keychain ? "available" : "unavailable — check your login Keychain and sandbox")
+      }
       print("Biometrics:", report.biometrics ? "available" : "unavailable")
       for key in report.skills.keys.sorted() {
         print("\(key) global skill:", report.skills[key] == true ? "found" : "missing")
       }
-      if Platform.sealing { places.recommendVault() }
+      if let problem = report.vaultProblem {
+        print("Vault: \(problem)")
+      } else if Platform.sealing {
+        places.recommendVault()
+      }
     }
-    return report.keychain ? 0 : 1
+    return report.keychain == false || report.vaultProblem != nil ? 1 : 0
   case ("list", 0...1), ("search", 1):
     let term = args.first ?? ""
     let entries = try places.allNames().filter {
