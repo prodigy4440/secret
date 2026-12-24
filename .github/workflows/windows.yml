@@ -39,43 +39,15 @@ jobs:
         shell: powershell
         run: Integration/trials/hello-attack.ps1
   windows:
-    name: off (${{ matrix.name }})
+    # Not while a trial is being worked on.
+    if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
     strategy:
       fail-fast: false
-      max-parallel: 14
       matrix:
-        include:
-          - { name: web-level, part: service }
-          - { name: web-process, part: service }
-          - { name: web-threads, part: service }
-          - { name: web-one-process, part: service }
-          - { name: web-memory, part: service }
-          - { name: web-clients, part: service }
-          - { name: web-first, part: service }
-          - { name: web-owner, part: service }
-          - { name: web-caller, part: service }
-          - { name: web-maximum, part: service }
-          - { name: web-rights, part: service }
-          - { name: clip-history, part: service }
-          - { name: clip-other, part: service }
-          - { name: one-line, part: service }
-          - { name: console-restored, part: service }
-          - { name: current-folder, part: service }
-          - { name: batch-signs, part: service }
-          - { name: batch-quotes, part: service }
-          - { name: batch-delayed, part: service }
-          - { name: backup-replaces, part: service }
-          - { name: backup-access, part: service }
-          - { name: change-lock, part: service }
-          - { name: program-ends, part: service }
-          - { name: program-breakaway, part: service }
-          - { name: small-threads, part: screen }
-          - { name: small-turn, part: screen }
-          - { name: small-here, part: screen }
-          - { name: nothing-service, part: service }
-          - { name: nothing-screen, part: screen }
+        # The shared part takes long, because each file is really put on the disk.
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen"]' || '["service", "screen", "vault"]') }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -87,8 +59,6 @@ jobs:
         with:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
-      - name: Switch it off
-        run: python Integration/trials/sabotage.py ${{ matrix.name }}
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
@@ -98,6 +68,7 @@ jobs:
         shell: pwsh
         run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
       - name: Test the Windows part
+        if: matrix.part == 'service'
         shell: pwsh
         run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
         timeout-minutes: 5
@@ -107,7 +78,7 @@ jobs:
         run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
         timeout-minutes: 15
       - name: Build what stands in for the person, the key and the attacker
-        if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'screen'
+        if: matrix.part == 'screen'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
@@ -119,14 +90,14 @@ jobs:
           cl %how% /LD Integration\windows-screen\stand-in.c /Fe:programs\secret-stand-in.dll user32.lib bcrypt.lib /link /DEF:Integration\windows-screen\stand-in.def || exit /b 1
           cl %how% /DSECRET_STAND_IN /ISources\WindowsCalls\include Sources\SecretScreen\*.c Sources\WindowsCalls\*.c /Fe:programs\secret-screen-test.exe %libraries% kernel32.lib ncrypt.lib comctl32.lib imm32.lib || exit /b 1
       - name: Ask on the separate screen, and attack it
-        if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'screen'
+        if: matrix.part == 'screen'
         shell: powershell
         run: |
           $built = swift build -c release --show-bin-path
           Integration/windows-screen.ps1 -Program "$built\windows-check.exe" -Screen "$built\secret-screen.exe" -Programs "$PWD\programs" -Pictures "$PWD\pictures"
         timeout-minutes: 20
       # Made-up questions only.
-      - if: false
+      - if: always() && matrix.part == 'screen'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pictures

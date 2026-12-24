@@ -237,6 +237,16 @@ func programs(_ name: String) -> [DWORD] {
   return numbers
 }
 
+/// The number and name of a program, or only the number.
+func image(_ number: DWORD) -> String {
+  guard let open = OpenProcess(0x1000, false, number) else { return "\(number)" }
+  defer { CloseHandle(open) }
+  var path = [UInt16](repeating: 0, count: 1000), count = DWORD(path.count)
+  guard QueryFullProcessImageNameW(open, 0, &path, &count) else { return "\(number)" }
+  return "\(number) "
+    + (String(decoding: path.prefix(Int(count)), as: UTF16.self).split(separator: "\\").last ?? "")
+}
+
 /// Takes the place of a helper that a website has taken over. What it finds goes back as the answer.
 func spy(_ number: String) -> Never {
   let pipe = win_pipe_adopt(win_handle(bitPattern: UInt(number)!)!)!
@@ -254,7 +264,7 @@ func spy(_ number: String) -> Never {
     for number in stride(from: DWORD(4), to: 100_000, by: 4) where number != GetCurrentProcessId() {
       for right in rights {
         if let handle = open(right, number) {
-          found.append("\(kind) right \(String(right, radix: 16))")
+          found.append("\(kind) \(kind == "process" ? image(number) : "") right \(String(right, radix: 16))")
           CloseHandle(handle)
         } else if GetLastError() == ERROR_ACCESS_DENIED {
           if right == rights[0] { closed += 1 }
@@ -265,8 +275,10 @@ func spy(_ number: String) -> Never {
     }
     return closed
   }
-  // End, start a thread, read, write, take handles, look at, change the rights.
-  let programs = open("process", [0x1, 0x2, 0x10, 0x20, 0x40, 0x400, 0x40000]) { OpenProcess($0, false, $1) }
+  // End, start a thread, change its memory, read, write, take handles, look at, change the rights.
+  let programs = open("process", [0x1, 0x2, 0x8, 0x10, 0x20, 0x40, 0x400, 0x40000]) {
+    OpenProcess($0, false, $1)
+  }
   // Stop, change its registers, let it use another token, change the rights. Reading the registers is
   // possible, as Commands.c says.
   let threads = open("thread", [0x2, 0x10, 0x80, 0x40000]) { OpenThread($0, false, $1) }
@@ -286,6 +298,9 @@ func spy(_ number: String) -> Never {
     if FileManager.default.createFile(atPath: folder + "/secret-spy", contents: Data()) {
       found.append("a file in \(folder)")
     }
+  }
+  if VirtualAlloc(nil, 600 << 20, DWORD(MEM_COMMIT | MEM_RESERVE), DWORD(PAGE_READWRITE)) != nil {
+    found.append("much memory")
   }
   var how = STARTUPINFOW(), made = PROCESS_INFORMATION()
   how.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)

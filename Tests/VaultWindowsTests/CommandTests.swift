@@ -315,6 +315,7 @@ final class UserFileTests: XCTestCase {
     // Only this user, the system and administrators.
     let access = try windows("icacls", native(target))
     XCTAssertFalse(access.contains("(I)"), access)
+    XCTAssertEqual(access.components(separatedBy: ":(").count, 4, access)
     XCTAssertEqual(access.components(separatedBy: ":(F)").count, 4, access)
   }
 

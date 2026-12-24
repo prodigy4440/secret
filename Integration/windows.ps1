@@ -574,6 +574,8 @@ $time = [int]((Get-Date) - $start).TotalSeconds
 Result 'neither waits for the other' ($time -lt 19) "$time s"
 Expect 'an endless redirect has an unknown outcome' 'unknown\(' "POST $url/endless 1"
 Expect 'the next one is not affected' '^web: fetched 200 ' "GET $url/ 1"
+# The one with the endless redirect has a minute.
+try { Until { @(Helpers).Count -eq 0 } 70 } catch {}
 Result 'no helper stays' (@(Helpers).Count -eq 0) "$(@(Helpers).Count)"
 Begin-As-Service "web POST $url/slow 1"
 Until { @(Helpers).Count -eq 1 } 30
@@ -593,11 +595,15 @@ Expect 'a change is not sent to a false one' '^web: notSent' "POST $url/ 1"
 $count = 0
 try { $count = $false1.ReadAsync((New-Object byte[] 100), 0, 100).Result } catch {}
 Result 'which gets nothing' ($count -eq 0) "$count bytes"
+$false1.Dispose()
+# One that everybody may share, so that only being the first one matters.
+$false1 = [Calls]::Listen($web, 'D:(A;;GA;;;WD)')
 Result 'it does not start beside a false one' (-not (Web-Starts)) ''
 $false1.Dispose()
 # A helper that a website has taken over. Two of them, which also try each other.
 $null = Web-Starts 'web-spy 64'
 Expect 'a taken over helper reaches nothing else' '^web: (fetched 200 spied on \d\d+ programs and \d\d+ threads, found nothing( \| )?){2}$' "GET $url/ 2"
+Get-CimInstance Win32_Process | Where-Object SessionId -eq 0 | ForEach-Object { "$($_.ProcessId) $($_.Name)" } | Out-String -Width 500 | ForEach-Object { $_ -replace '\s*\n', '; ' }
 Stop-Service $web
 & sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
 Result 'it does not start with more rights' (-not (Web-Starts)) ''
