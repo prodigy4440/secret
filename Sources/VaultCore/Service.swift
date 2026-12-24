@@ -464,7 +464,7 @@ package final class Service: @unchecked Sendable {
         throw Denied("No approval is waiting, or it expired")
       }
       return try respond(to: message, from: user)
-    case .request(.ways), .cancel, .waiting, .askingForPassphrase, .notTyped, .unlock:
+    case .status, .request(.ways), .cancel, .waiting, .askingForPassphrase, .notTyped, .unlock:
       return try respond(to: message, from: user)
     case .proposal(uid, _), .confirm(uid, _): return try respond(to: message, from: peer)
     default: throw Failure("Unsupported message")
@@ -524,7 +524,7 @@ package final class Service: @unchecked Sendable {
     case .request(.propose(let change)):
       // On a Mac the verified `secret` proposes for itself. Elsewhere the user's half is not trusted to.
       guard computer.usesTouchID else {
-        throw Denied("Only an administrator can set up approvals. Run sudo secret service enroll")
+        throw Denied("Only an administrator can set up approvals. Run \(Words.enroll)")
       }
       return try propose(change, from: peer)
     case .request(.lock):
@@ -1306,7 +1306,7 @@ package final class Service: @unchecked Sendable {
     if !isFree, !leased {
       if !canSign, !takesFinger {
         guard takesPassphrase else {
-          throw Failure("There is no way to approve this yet. Run secret service enroll")
+          throw Failure("There is no way to approve this yet. Run \(Words.enroll)")
         }
         // The try that is being checked right now may be the right one.
         let wait = deriving.contains(peer.uid) ? 0 : try passphraseWait(peer.uid)
@@ -2394,7 +2394,7 @@ extension ServiceRequest {
       return isShort && text.utf8.count + list.utf8.count + (isIncomplete ? 40 : 2) <= maximumPrompt
         ? text + ": " + list : text
     case .compare: return "compare \(list) with its copy in the login Keychain"
-    case .check: return "check that Touch ID works with isolated credentials"
+    case .check: return Words.check
     case .read(_, .output): return "give \(list) to another program or file"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"

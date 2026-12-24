@@ -12,7 +12,14 @@ struct Agents {
   private let fm = FileManager.default
   let home: URL
   let paths: [String]
-  var source: URL { home.appendingPathComponent(".local/share/secret/skills/secret") }
+  var source: URL {
+    #if os(macOS)
+      return home.appendingPathComponent(".local/share/secret/skills/secret")
+    #else
+      // For every user, and only an administrator can change it.
+      return URL(fileURLWithPath: "/usr/share/secret/skills/secret")
+    #endif
+  }
 
   init(
     home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -54,7 +61,9 @@ struct Agents {
     let target = try destination(name)
     let guide = source.appendingPathComponent("SKILL.md")
     guard fm.isReadableFile(atPath: guide.path) else {
-      throw Failure("Missing shared skill. Run ./install.sh first.")
+      throw Failure(
+        "Missing shared skill"
+          + (hasLoginKeychain ? ". Run ./install.sh first." : " at \(source.path). Install secret again"))
     }
     if fm.contentsEqual(atPath: guide.path, andPath: target.appendingPathComponent("SKILL.md").path) {
       return
@@ -83,6 +92,9 @@ struct Agents {
           print("\(client.rawValue): \(error)")
           failed = true
         }
+      }
+      if failed, Words.agentVerified == false {
+        throw Denied("Agents cannot be verified here, so every prompt says \"agent not verified\"")
       }
       if failed { throw Denied("Unverified clients cannot call MCP tools") }
       return

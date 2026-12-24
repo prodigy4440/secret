@@ -110,7 +110,7 @@ extension Places {
     print("Any program that runs as you will be able to \(action), without asking you.")
     if !Platform.hasChip {
       print(
-        "This \(Words.computer) has no security chip, so the key of your vault then stays in memory until it restarts\n"
+        "\(Words.withoutChip) in memory until it restarts\n"
           + "or you run secret lock, even while the screen is locked.")
     }
     print("Type open to continue: ", terminator: "")
@@ -195,6 +195,20 @@ extension Places {
   }
 
   // MARK: Setup
+
+  /// Empty without a vault.
+  func waysToApprove() throws -> [String] {
+    guard try client() != nil else { return [] }
+    let ways: (key: Bool, finger: Bool, passphrase: Bool)
+    switch try request(.ways) {
+    case .ways(let touchID, let passphrase): ways = (touchID, false, passphrase)
+    case .waysWithKey(_, let passphrase): ways = (true, false, passphrase)
+    case .waysWithFinger(let kind, let passphrase): ways = (kind != nil, true, passphrase)
+    default: throw Failure("Unexpected answer from the secret service")
+    }
+    return (ways.key ? ["security key"] : []) + (ways.finger ? ["fingerprint reader"] : [])
+      + (ways.passphrase ? ["passphrase"] : [])
+  }
 
   /// For `doctor`.
   func recommendVault() {

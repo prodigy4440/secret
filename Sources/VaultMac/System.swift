@@ -16,6 +16,9 @@ extension Platform {
     LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
 
+  /// Touch ID and the passphrase have windows that no agent can answer.
+  package static let asksForAgents = true
+
   /// Shows the service's text to the user, and returns what proves their approval to the service.
   package static func prove(
     _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil

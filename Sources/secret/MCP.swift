@@ -304,6 +304,11 @@ final class MCPServer {
       how = .act(choices: choices.compactMapValues(Action.Value.init))
     }
     guard !call.isCancelled else { throw Denied("Cancelled") }
+    // Not left to the service, because every refusal there makes the user wait for their own approvals.
+    let mode = try places.entry(name)?.mode ?? .ask
+    if !Platform.asksForAgents, changing || coding || mode == .ask {
+      throw Denied(ServiceClient.noAgent)
+    }
     let use = GrantUse(grant: rule.id, agent: agent, workspace: workspace, how: how)
     var sent = false
     let reply: ServiceMessage
@@ -356,7 +361,11 @@ final class MCPServer {
       lock()
       let denied = error is Denied
       store.audit.finish(denied ? "denied" : "failed")
-      return result(denied ? "access_denied" : "operation_failed", true)
+      // It says nothing about the credential, and nobody would see it elsewhere.
+      let isUnasked = (error as? Denied)?.description == ServiceClient.noAgent
+      return result(
+        isUnasked ? "access_denied. " + ServiceClient.noAgent : denied ? "access_denied" : "operation_failed",
+        true)
     }
   }
 

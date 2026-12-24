@@ -36,6 +36,14 @@ package enum Platform {
     }
   }
 
+  /// For what an administrator does for a user.
+  static func exchange(_ message: Data, seconds: TimeInterval) throws -> Data {
+    do { return try link.get().exchange(message, seconds: seconds) } catch let error as Connection.NotRunning
+    {
+      throw Failure(ServiceKey.problem() ?? error.description)
+    }
+  }
+
   /// Not `dispatchMain`, which ends the main thread. Hidden input is read there.
   package static func waitForCommand() -> Never {
     while true { _ = RunLoop.main.run(mode: .default, before: .distantFuture) }
@@ -54,8 +62,29 @@ package enum ServiceCommand {
           .send(.status)
       else { throw Failure("Unexpected answer from the service") }
       print("The service is running, version \(version).")
-      print(isEnrolled ? "You have \(entries) credentials." : "It is not set up for you yet.")
-    default: throw Failure("On Linux, only secret service status works yet")
+      print(
+        isEnrolled
+          ? "You have \(entries) credentials."
+          : "It is not set up for you yet. Run \(Words.enroll), with your name")
+    case _ where args.count == 2 && args[0] == "enroll": try enroll(args[1])
+    case ["enroll"]: throw Failure("Run \(Words.enroll), with the name of the user to set up")
+    case ["check"]:
+      guard let client = try Platform.connect(seconds: 30) else { throw Connection.NotRunning() }
+      _ = try client.perform(
+        .check, prove: { try Platform.prove($0, request: $1, seconds: max(1, $0.expires - Service.clock())) },
+        unlock: { _, _ in Data() })
+      print("Approving works with isolated credentials.")
+    default: throw Failure("On Linux, secret service has only status, check and enroll so far")
     }
+  }
+
+  /// The name has to be given. What sudo says about its caller would be the wrong person, if somebody else
+  /// uses it.
+  private static func enroll(_ name: String) throws {
+    guard getuid() == 0 else { throw Failure("Only an administrator can do this. Use sudo") }
+    guard let found = getpwnam(name)?.pointee, found.pw_uid != 0 else {
+      throw Failure("This computer has no such user, or secret cannot be set up for them")
+    }
+    try SetupPlace.setUp(found.pw_uid, name: String(cString: found.pw_name))
   }
 }

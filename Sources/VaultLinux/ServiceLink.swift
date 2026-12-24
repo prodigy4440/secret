@@ -23,7 +23,7 @@ package final class ServiceLink: @unchecked Sendable {
       clock: Service.clock,
       // The service opens a vault itself if the computer has a key for it.
       openVault: { _ in throw Failure("Only the service has the key of the vault") },
-      askPassphrase: { _ in throw Platform.cannotAsk },
+      askPassphrase: { try Platform.approver.askPassphrase($0) },
       exchange: { try use.link.exchange($0, seconds: $1) })
   }
 

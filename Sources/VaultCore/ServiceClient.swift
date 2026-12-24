@@ -24,6 +24,10 @@ package final class ServiceClient {
   package static let noDesktop = "A passphrase needs a logged-in desktop session"
   /// The same where the passphrase is typed into the terminal.
   package static let noTerminal = "This needs an approval, and secret can only ask for it in a terminal"
+  /// The terminal of an agent belongs to the agent. It could answer there, read along, or show another text.
+  package static let noAgent =
+    "This needs an approval, and secret cannot ask for one in the terminal of an agent. On Linux, an agent can "
+    + "use only what needs no approval at that moment"
   /// When asking for it last did not help. One command asks the service several things, and must not ask
   /// the user again for each of them.
   private var refused: TimeInterval?
@@ -82,7 +86,8 @@ package final class ServiceClient {
       do { typed = try askPassphrase(note) } catch {
         refused = clock()
         // Nobody closed a window that could not open.
-        let nobodyAsked = [Self.noDesktop, Self.noTerminal].contains((error as? Denied)?.description)
+        let nobodyAsked = [Self.noDesktop, Self.noTerminal, Self.noAgent].contains(
+          (error as? Denied)?.description)
         if !nobodyAsked { _ = try? exchange(.notTyped) }
         throw error
       }

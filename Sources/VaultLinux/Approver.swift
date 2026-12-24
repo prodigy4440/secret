@@ -30,6 +30,12 @@ package struct Approver {
 
   package init(isAtComputer: @escaping () -> Bool) { self.isAtComputer = isAtComputer }
 
+  /// Where the user is asked, for a program that was started like this.
+  static func terminal(for arguments: [String]) -> () throws -> ControllingTerminal {
+    guard arguments.first != "mcp" else { return { throw Denied(ServiceClient.noAgent) } }
+    return { try ControllingTerminal() }
+  }
+
   /// Shows what the service sent, and nothing that the request itself contains.
   package func prove(
     _ challenge: Challenge, request: Data, seconds: TimeInterval = 60, cancellation: Cancellation? = nil
@@ -59,7 +65,7 @@ package struct Approver {
       throw Failure(
         challenge.takesFinger == true
           ? "The fingerprint reader works only at the computer itself, while its screen is not locked"
-          : "There is no way to approve this here. Run sudo secret service enroll")
+          : "There is no way to approve this here. Run \(Words.enroll)")
     }
     if challenge.note != nil, challenge.takesPassphrase {
       way = .passphrase
@@ -116,6 +122,17 @@ package struct Approver {
       guard Service.clock() < end else { throw Denied("Nobody typed the passphrase in time") }
     }
     return Data(try Passphrase.bytes(typed))
+  }
+
+  /// Shows what an agent will be able to change, before the approval of it.
+  package func review(_ text: String) throws {
+    let terminal = try terminal()
+    terminal.show("\nThis allows an agent to make changes. Read all of it:\n")
+    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      terminal.show("  " + ControllingTerminal.safe(String(line)))
+    }
+    terminal.show("\nThe agent can use any of the listed choices, and you approve each run.")
+    guard try terminal.line("Type yes to continue: ") == "yes" else { throw Denied("Action not approved") }
   }
 
   // MARK: Other ways

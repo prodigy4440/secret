@@ -342,6 +342,11 @@ final class Places {
       }
       try change(.allow(rule))
       print("Allowed \(rule.id)")
+      if !Platform.asksForAgents, rule.kind != .metadata {
+        note(
+          "secret cannot check which agent asks, and cannot ask you in the terminal of an agent. So the agent can "
+            + "use this only while \(rule.name) needs no approval, and never for a change or a code")
+      }
       return true
     default: return false
     }

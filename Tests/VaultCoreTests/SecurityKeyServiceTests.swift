@@ -338,7 +338,7 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     let good = try proof(key, asked, read("app/key"))
     for message: ClientMessage in [
       .request(read("app/key")), .request(.list(after: "")), .request(.delete(name: "app/key")),
-      .unlocked(id: asked.id, keys: []), .status, .open(keys: []), .proposal(uid: bob.uid, code: "x"),
+      .unlocked(id: asked.id, keys: []), .open(keys: []), .proposal(uid: bob.uid, code: "x"),
       .asUser(alice.uid, .request(.ways)),
     ] {
       assertFailed(try send(.asUser(alice.uid, message), from: sameConnection), "Unsupported message")
@@ -346,6 +346,9 @@ final class SecurityKeyServiceTests: ServiceTestCase {
     assertDenied(try send(.asUser(alice.uid, .proof(good)), from: sameConnection), "No approval is waiting")
     XCTAssertEqual(try send(.proof(good)), .values(["value-one"]))
     XCTAssertNotEqual(try settings(), before)
+    guard case .status(_, true, _) = try send(.asUser(alice.uid, .status), from: admin),
+      case .status(_, false, _) = try send(.asUser(4242, .status), from: admin)
+    else { return XCTFail("An administrator has to know whether there is a vault") }
     // On a Mac, all this stays as it was.
     computer.usesTouchID = true
     assertFailed(try send(.asUser(alice.uid, .request(.ways)), from: admin), "Unsupported message")
