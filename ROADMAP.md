@@ -136,9 +136,11 @@ Mac and Chromium browsers first. Built in parallel with v0.8.2 to v0.8.4, withou
 - [ ] Let an agent ask for a fill through MCP by the name of a login the user allowed, for one agent and project directory. It cannot supply an address
 - [ ] Ask for approval of every fill, showing the agent, the login and the website. Password and code need separate approvals
 - [ ] Authenticate the native messaging host, supported browser and installed extension; do not trust a caller-supplied origin or extension ID by itself
-- [ ] Fill only a user-approved active tab on an exact HTTPS scheme, host and port match; require explicit aliases for other login or SSO origins
-- [ ] Recheck the active tab and origin immediately before filling, including after redirects or multi-step login navigation
-- [ ] Use user-triggered, least-privilege tab access; refuse cross-origin frames and avoid auto-submit by default
+- [ ] Sign in with a tab that `secret` opens itself, never the agent's, and refuse if a debugger is attached. Tests with a local Keycloak showed that an agent can read a password filled in its own tab
+- [ ] Get omp to leave such a tab alone. It attaches to every new tab, so sign-in is refused without this
+- [ ] Fill only on an exact HTTPS scheme, host and port match, and on the saved path, because Keycloak realms can share a host; require explicit addresses for other login or SSO origins
+- [ ] Recheck the page and its address immediately before filling, including after redirects or multi-step login navigation
+- [ ] Use least-privilege site access; refuse cross-origin frames, and fill and submit in one step
 - [ ] Return fill status to agents without returning password or OTP values, and document limits when an agent can inspect the browser through debugging tools
 - [ ] Fail closed on cancellation, origin changes, native-host or service restarts, and browser protocol version mismatches
 - [ ] Test multiple accounts, subdomain and port mismatches, redirects, SSO origins, dynamic fields, iframes, private browsing, OTP time-step rollover and install/update/removal
