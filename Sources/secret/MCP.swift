@@ -409,7 +409,8 @@ final class MCPServer {
       settled = nil
       settleIsolated = nil
       if let response = await respond(item.line, item.call), !item.call.isCancelled || inbox.isClosed {
-        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: response) + Data([10]))
+        try FileHandle.standardOutput.write(
+          contentsOf: JSONSerialization.data(withJSONObject: response) + Data([10]))
         // A client that has gone may never have read the result, so the next prompt warns the user.
         guard !item.call.isCancelled else { continue }
         if let settled { unresolved.remove(settled) }

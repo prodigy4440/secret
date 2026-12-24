@@ -77,7 +77,7 @@ if "$link" protect "$two" https://service.example/me; then ok "broker-only rule"
 before=$(sum "$one") || before=
 
 step "3 of 7. An update. Type yes and your password."
-if "$work/second" service update; then ok "update"; else bad "update"; fi
+if "$work/second" service update --no-import; then ok "update"; else bad "update"; fi
 check "new version answers" test "$("$link" service health)" = "99.0.0 2"
 
 step "4 of 7. Back up. Choose a passphrase of 12 or more characters and type it twice."

@@ -1,10 +1,12 @@
-#!/bin/bash
+#!/bin/bash -p
 # Tries to get past the installed service as another program running as you. Every attack must fail.
 # It changes nothing and reads no credential.
 # Usage: attack.sh [--live] [--old PROGRAM] [--second-user USER ENTRY]
 #   --live          also tries a debugger as root. Asks for your administrator password.
 #   --old           a version that was approved before the last update
 #   --second-user   also asks for your ENTRY as another macOS user. Needs sudo without a password.
+# With -p, bash ignores functions that another program could have put in its settings.
+if [[ $- != *p* ]]; then exec /bin/bash -p "$0" "$@"; fi
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # A program could put its own sudo or lldb in front of the real ones.
@@ -53,6 +55,12 @@ echo "Reading or changing the service's files"
 refuse "list the credentials" ls "$data"
 refuse "read the keys" cat "$data/users/$(id -u)/keys.json"
 refuse "read the encrypted vault" cat "$data/users/$(id -u)/vault/key"
+for part in records notes history; do
+  refuse "list the vault's $part" ls "$data/users/$(id -u)/vault/$part"
+done
+for part in settings lock tries alerts; do
+  refuse "read the vault's $part" cat "$data/users/$(id -u)/vault/$part"
+done
 changeable() { [[ -w $1 || -O $1 || -w $(dirname "$1") ]]; }
 for path in "$folder" "$folder/bin" "$program" "$folder/approved.json" "$launch" "$data"; do
   check "control: $path exists" test -e "$path"

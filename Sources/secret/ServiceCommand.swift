@@ -5,7 +5,7 @@ import VaultMac
 /// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
 enum ServiceCommand {
   static let usage =
-    "secret service install | status | check | update | enroll"
+    "secret service install | status | check | update [--no-import] | enroll"
     // The files of v0.7.0 know only Touch ID.
     + (Platform.sealing ? " [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase]" : "")
     + " | uninstall"
@@ -15,6 +15,8 @@ enum ServiceCommand {
     case ["install"]: try install()
     case ["status"]: try status()
     case ["update"]: try update()
+    // For scripts. The rest of the update is the same.
+    case ["update", "--no-import"]: try update(importing: false)
     case ["enroll"]: try enroll(nil)
     case _ where args.count == 2 && args[0] == "enroll":
       guard Platform.sealing, let way = Way(rawValue: args[1]) else { throw Failure(usage) }
@@ -30,6 +32,7 @@ enum ServiceCommand {
     #if FIXTURE
       // Parts of `install` that need no administrator.
       case ["finish-setup"]: finishSetup()
+      case ["finish-update"]: finishUpdate()
       case ["choose-ways"]:
         let ways = try chooseWays()
         print([ways.touchID ? "touch" : "", ways.passphrase ? "passphrase" : ""].joined(separator: " "))
@@ -45,6 +48,7 @@ enum ServiceCommand {
     case ["admin-enroll"]: try Installer.enroll()
     case ["admin-confirm"]: try Installer.confirm()
     case ["admin-uninstall"]: try Installer.uninstall()
+    case ["admin-downgrade"]: try Installer.downgrade()
     case _ where args.count == 2 && args[0] == "store-keys":
       guard let uid = uid_t(args[1]), uid >= 500 else { throw Failure(usage) }
       try Installer.saveKeys(uid: uid)
@@ -142,7 +146,7 @@ enum ServiceCommand {
       With both, either one is enough, so your credentials are only as safe as the weaker one. A program can
       show a false window and learn a passphrase, but not a fingerprint.
       """)
-    FileHandle.standardOutput.write(Data("Type a number, or press Return for 1: ".utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data("Type a number, or press Return for 1: ".utf8))
     switch readLine() {
     case "", "1": return (true, false)
     case "2": return (false, true)
@@ -156,6 +160,22 @@ enum ServiceCommand {
     do { try Places(Store()).setUpVault() } catch {
       print("\(error)")
       print("The service works. To continue later, run secret vault default and secret vault import")
+    }
+  }
+
+  /// The last question of an update. By then the update has succeeded, whatever happens here.
+  private static func finishUpdate() {
+    guard Platform.sealing else { return }
+    let later = "To move what is in the login Keychain into the vault, run secret vault import"
+    do {
+      let store = Store()
+      guard try !store.names().isEmpty else { return }
+      // Without a terminal, nobody could answer.
+      guard isatty(STDIN_FILENO) == 1 else { return print(later) }
+      try Move(places: Places(store)).offerImport()
+    } catch {
+      print("\(error)")
+      print("The update is finished. \(later)")
     }
   }
 
@@ -177,7 +197,7 @@ enum ServiceCommand {
     }
   }
 
-  private static func update() throws {
+  private static func update(importing: Bool = true) throws {
     try checkUser()
     let old = try InstallRecord.installed()
     // An approved version that does not answer, or an unfinished update, needs the full update.
@@ -225,6 +245,7 @@ enum ServiceCommand {
     print("Version \(version) is approved.")
     showLeftBehind()
     linkProgram()
+    if importing { finishUpdate() }
   }
 
   /// After a return from v0.7.0, or if the vault's own version is damaged.
@@ -330,7 +351,7 @@ enum ServiceCommand {
     }
     print("How do you want to approve?")
     for (index, way) in ways.enumerated() { print("  \(index + 1)  \(way.text)") }
-    FileHandle.standardOutput.write(Data("Type a number: ".utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data("Type a number: ".utf8))
     guard let number = readLine().flatMap(Int.init), ways.indices.contains(number - 1) else {
       throw Denied("Cancelled")
     }
@@ -373,9 +394,7 @@ enum ServiceCommand {
   /// user proposes it, and the administrator's half repeats the code that the service gave.
   /// While installing, the half that is already running does that.
   private static func confirm(_ change: Proposal, _ message: String, during install: Command? = nil) throws {
-    let reply = try ServiceClient.installed().send(.request(.propose(change)))
-    if case .failed(let text, _) = reply { throw Failure(text) }
-    guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    let code = try propose(change)
     if let install {
       try? install.input.write(contentsOf: Data("confirm \(code)\n".utf8))
       guard install.line() == "confirmed" else { throw Failure(message) }
@@ -386,25 +405,31 @@ enum ServiceCommand {
     guard admin.wait() == 0 else { throw Failure(message) }
   }
 
+  private static func propose(_ change: Proposal) throws -> String {
+    let reply = try ServiceClient.installed().send(.request(.propose(change)))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard case .proposed(let code) = reply else { throw Failure("Unexpected answer from the service") }
+    return code
+  }
+
   private static func expectDone(_ reply: ServiceMessage) throws {
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard reply == .done else { throw Failure("Unexpected answer from the service") }
   }
 
-  /// Prepares the return to v0.7.0. Opens no value, and changes nothing that this version uses.
+  /// Returns to v0.7.0 with the copy that the update kept. Without one, or while other users of this Mac
+  /// are not ready, it only prepares the credentials, which changes nothing that this version uses.
   private static func downgrade() throws {
     try checkUser()
-    func plan() throws -> DowngradePlan {
-      let reply = try ServiceClient.installed().send(.request(.downgradePlan))
-      if case .failed(let text, _) = reply { throw Failure(text) }
-      guard case .downgrade(let plan) = reply else { throw Failure("Unexpected answer from the service") }
-      return plan
-    }
-    let before = try plan()
-    if !before.isPrepared {
+    let before = try downgradePlan()
+    // Shown for the same reason as in an update. Only an administrator can change this file.
+    let kept = before.others.isEmpty ? Installer.keptHashes() : nil
+    var code = ""
+    // Shown again if this was prepared earlier, perhaps days ago.
+    if !before.isPrepared || kept != nil {
       print(
         """
-        This prepares your credentials for v0.7.0, including those you added or changed since.
+        This \(kept == nil ? "prepares your credentials for" : "goes back to") v0.7.0\(kept == nil ? "" : " with your credentials"), including those you added or changed since.
 
         With v0.7.0:
           every credential asks for approval each time
@@ -417,19 +442,36 @@ enum ServiceCommand {
         print("\nThese cannot be included, because they are damaged or need a newer version:")
         for name in before.left { print("  " + name) }
       }
-      print("\nDecoys cannot be included either. Approve the next prompt to see which ones are decoys.")
-      print("Nothing is prepared before you have also entered your password.")
+      print("\nDecoys cannot be included either.")
+      if let kept {
+        print("\nv0.7.0 will then run for every user of this Mac. The update saved this copy of it:")
+        for hash in kept { print("     " + hash) }
+        print()
+      }
+      if before.isPrepared {
+        print("Your credentials are ready for it already.")
+      } else {
+        print("Approve the next prompt to see which ones are decoys.")
+      }
+      print("Nothing changes before you have also entered your password.")
       try ask("yes", "Type yes to continue: ")
+    }
+    if !before.isPrepared {
       // Always asked, or this would tell any program whether there are some.
       let reply = try ServiceClient.installed().perform(.decoys) {
         try EnclaveKeys.prove($0, request: $1, uid: getuid())
       }
       guard case .names(let decoys) = reply else { throw Failure("Unexpected answer from the service") }
       print(decoys.isEmpty ? "You have no decoys." : decoys.map { "  " + $0 }.joined(separator: "\n"))
-      try confirm(.downgrade, "Nothing was prepared")
+      if kept == nil {
+        try confirm(.downgrade, "Nothing was prepared")
+      } else {
+        code = try propose(.downgrade)
+      }
     }
+    if kept != nil { return try goBack(code) }
     print("Your credentials are ready for v0.7.0.")
-    let others = try plan().others
+    let others = try downgradePlan().others
     guard others.isEmpty else {
       let names = others.map { getpwuid($0).map { String(cString: $0.pointee.pw_name) } ?? String($0) }
       throw Failure(
@@ -439,6 +481,37 @@ enum ServiceCommand {
     print("Now run this with the program of v0.7.0:")
     print("  ./secret service update")
     print("To stay with this version, run secret service downgrade --cancel")
+  }
+
+  private static func downgradePlan() throws -> DowngradePlan {
+    let reply = try ServiceClient.installed().send(.request(.downgradePlan))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard case .downgrade(let plan) = reply else { throw Failure("Unexpected answer from the service") }
+    return plan
+  }
+
+  /// `code` is empty if the credentials are ready already.
+  private static func goBack(_ code: String) throws {
+    let admin = try administrator("downgrade")
+    try? admin.input.write(contentsOf: Data((code + "\n").utf8))
+    guard admin.line() == "prepared" else { throw stopped(admin, "Nothing was changed") }
+    print("Your credentials are ready. Installing v0.7.0...")
+    guard admin.wait() == 0 else {
+      if (try? InstallRecord.installed().version) == Installer.keptVersion {
+        throw Failure("Installing v0.7.0 did not finish. Look at secret service status")
+      }
+      // If v0.7.0 has run, this version has already ended the preparation.
+      let isPrepared = (try? downgradePlan().isPrepared) ?? true
+      throw Failure(
+        "v0.7.0 was not installed. "
+          + (isPrepared
+            ? "Your credentials may still be ready for it, and then nothing in the vault can be changed. Run "
+              + "secret service downgrade to try again, or add --cancel to stay with this version"
+            : "This version is running again, and all agent access has ended. Check your credentials with "
+              + "secret list. If v0.7.0 changed something, approval settings and expiry dates may be lost"))
+    }
+    print("v0.7.0 is running with your credentials. Allow agents again where you need them.")
+    print("To return to this version, run ./install.sh from its release.")
   }
 
   private static func uninstall() throws {
@@ -485,7 +558,7 @@ enum ServiceCommand {
   }
 
   private static func ask(_ answer: String, _ question: String) throws {
-    FileHandle.standardOutput.write(Data(question.utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data(question.utf8))
     guard readLine() == answer else { throw Denied("Cancelled") }
   }
 

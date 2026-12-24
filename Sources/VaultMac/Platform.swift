@@ -35,9 +35,9 @@ package enum Platform {
     return try ServiceClient.installed(seconds: seconds)
   }
 
-  /// Releases keep the files of v0.7.0 until v0.8.0 is complete, because the new format can still
-  /// change.
-  package static let sealing = false
+  /// Whether credentials are kept in the encrypted vault. The test build can also keep the files of
+  /// v0.7.0, to test the change between them.
+  package static let sealing = true
 
   /// The CI build stops here to test that every stage can be undone.
   static func reached(_ stage: Installer.Stage) throws {}
@@ -71,21 +71,28 @@ package enum EnclaveKeys {
   private static func asksForPassphrase(_ challenge: Challenge, _ context: LAContext) throws -> Bool {
     // After a wrong passphrase, the user is still typing.
     guard !challenge.signingHandle.isEmpty, challenge.note == nil, Platform.hasTouchID else { return true }
-    guard let fingerprint else { throw Failure("This Mac has no Secure Enclave") }
     context.localizedFallbackTitle = "Use Passphrase…"
     let done = DispatchSemaphore(value: 0)
     final class Result: @unchecked Sendable { var error: Error? }
     let result = Result()
-    // The signature below then needs no second fingerprint.
-    context.evaluateAccessControl(fingerprint, operation: .useKeySign, localizedReason: challenge.text) {
+    // Not evaluateAccessControl, because macOS then leaves out the button. This alone approves nothing:
+    // the key still signs only after a fingerprint, for which it accepts this one.
+    context.evaluatePolicy(
+      .deviceOwnerAuthenticationWithBiometrics, localizedReason: challenge.text
+    ) {
       result.error = $1
       done.signal()
     }
     done.wait()
     switch (result.error as? LAError)?.code {
-    case .userFallback, .biometryLockout, .biometryNotAvailable, .biometryNotEnrolled: return true
+    case .userFallback, .biometryLockout, .biometryNotAvailable, .biometryNotEnrolled,
+      // A keyboard with Touch ID that has gone away.
+      .biometryDisconnected, .biometryNotPaired:
+      return true
     default:
       guard result.error == nil else { throw Denied("Authentication failed") }
+      // Should the key ask again, only a fingerprint helps.
+      context.localizedFallbackTitle = ""
       return false
     }
   }

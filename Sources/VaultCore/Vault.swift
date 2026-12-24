@@ -19,12 +19,15 @@ package struct Vault: Sendable {
     let lock = NSLock()
     var users: [UserID: SealedVault] = [:]
     var aside: [UserID: SealedVault] = [:]
+    /// Who has a vault that v0.7.0 did not touch, while the update that brought this version back can still
+    /// fail. Then v0.7.0 goes on, and what it changes has to be noticed.
+    var unsettled: Set<UserID> = []
     /// History lines from while a vault was locked.
     var unwritten: [UserID: [String]] = [:]
   }
   var plain: PlainVault
   private let known = Known()
-  /// Whether to give every user an encrypted vault. Off in releases until v0.8.0.
+  /// Whether to give every user an encrypted vault. Off only in tests of the files of v0.7.0.
   let sealing: Bool
   /// Whether an update of the service can still be taken back.
   let isUpdating: @Sendable () -> Bool
@@ -69,9 +72,19 @@ package struct Vault: Sendable {
     try known.lock.withLock {
       if let vault = known.users[uid] {
         vault.reached = plain.reached
+        if known.unsettled.contains(uid), !isUpdating() {
+          // v0.7.0 cannot have run since, because this start of the service still goes on.
+          try plain.cancelPrepared(uid: uid)
+          known.unsettled.remove(uid)
+          if vault.isUnlocked {
+            // If this fails, access stays off until it succeeds.
+            try? noticeOldVersion(vault, uid)
+            try? vault.takeBack()
+          }
+        }
         return vault
       }
-      try settleDowngrade(uid)
+      if try !settleDowngrade(uid) { known.unsettled.insert(uid) }
       let vault: SealedVault
       if plain.files.exists(folder(Self.sealedName, uid)) {
         vault = SealedVault(folder: folder(Self.sealedName, uid), files: plain.files, uid: uid)
@@ -303,37 +316,72 @@ package struct Vault: Sendable {
     // An update counts these files before and after.
     guard !isUpdating(), let vault = try? open(uid), let moved = try? vault.settings().moved,
       StoredEntry.Details.now() / 1000 - moved / 1000 > Self.keptSeconds,
-      (try? checkOldFiles(vault, uid)) != nil,
-      let replaced = try? plain.files.list(plain.user(uid)).filter({ $0.hasPrefix(Self.asideName) }),
-      // Those can have a credential that nobody could read so far. Only the user decides about it.
-      !replaced.contains(where: {
-        SealedVault(folder: folder($0, uid), files: plain.files, uid: uid).hasSetAside()
-      })
+      (try? checkOldFiles(vault, uid)) != nil
     else { return }
-    try? forgetOld(uid: uid)
+    // Their names are readable. An older vault stays if it could have the only copy of a credential,
+    // because only the user decides about that.
+    let isKnown = areOldVaultsKnown(uid) && (try? namesLeftBehind(uid: uid)) == []
+    try? forgetOld(uid: uid, withVaults: isKnown)
+  }
+
+  private func oldVaults(_ uid: UserID) throws -> [String] {
+    try plain.files.list(plain.user(uid)).filter { $0.hasPrefix(Self.asideName) }
+  }
+
+  func hasOldFiles(uid: UserID) throws -> Bool {
+    try plain.files.list(plain.user(uid)).contains { ![Self.sealedName, Self.arrivingName].contains($0) }
+  }
+
+  /// Whether `namesLeftBehind` can name everything that only an older vault has. Those with a number are
+  /// never opened.
+  func areOldVaultsKnown(_ uid: UserID) -> Bool {
+    guard let names = try? oldVaults(uid) else { return false }
+    if names.isEmpty { return true }
+    guard names == [Self.asideName], let old = aside(uid), old.isUnlocked, !old.hasSetAside(),
+      let all = try? old.all()
+    else { return false }
+    return all.problems.isEmpty
+  }
+
+  /// Whether the user can be told everything that would be lost.
+  func areOldFilesKnown(uid: UserID) throws -> Bool {
+    guard let vault = try open(uid) else { return true }
+    return areOldVaultsKnown(uid) && (try? checkUnnamedOldFiles(vault, uid)) != nil
   }
 
   /// Deletes the files that v0.7.0 left. They must not outlive their usefulness, because the names in
   /// them are readable.
-  func forgetOld(uid: UserID) throws {
+  func forgetOld(uid: UserID, withVaults: Bool = true) throws {
     guard let vault = try open(uid), !isArriving(vault), !plain.isPrepared(uid: uid) else {
       throw Failure("Nothing to delete")
     }
     // These files also show that v0.7.0 was started.
     try checkNoticed(vault, uid)
     try plain.removeAll(uid: uid)
+    guard withVaults else { return }
     known.lock.withLock { known.aside[uid] = nil }
-    for name in try plain.files.list(plain.user(uid)) where name.hasPrefix(Self.asideName) {
+    for name in try oldVaults(uid) {
       try plain.files.removeAll(folder(name, uid))
     }
   }
 
   /// A changed or deleted credential must not come back with the old files.
-  private func dropOld(_ name: String, _ uid: UserID) throws {
+  /// Another credential with this name, which was `created` at another time, stays, and so does every
+  /// copy if the time is not known. Nobody was asked about those, and `namesLeftBehind` names them.
+  private func dropOld(_ name: String, created: Int?, _ uid: UserID) throws {
     guard !plain.isPrepared(uid: uid) else { throw Failure("This is ready to go back to v0.7.0") }
-    if plain.contains(name, uid: uid) { try plain.delete(id: Self.id(name), uid: uid) }
+    let copy = try? plain.entry(name, uid: uid)
+    if let created, copy?.details.created == created { try plain.delete(id: Self.id(name), uid: uid) }
     for rule in (try? plain.grants(uid: uid).rules) ?? [] where rule.name == name {
       try plain.deleteGrant(rule.id.uuidString, uid: uid)
+    }
+    // A problem with the vault that v0.7.0 replaced must not keep anyone from the one in use.
+    guard let created, let aside = aside(uid), aside.isUnlocked, let items = try? aside.all().items else {
+      return
+    }
+    for item in items
+    where item.details.name == name && item.details.created == created {
+      try aside.delete(.record(item.id))
     }
   }
 
@@ -433,9 +481,9 @@ package struct Vault: Sendable {
     let details = try JSONDecoder().decode(StoredEntry.Details.self, from: entry.details)
     guard details.name == name else { throw Failure("Unexpected name") }
     if replacing {
-      let id = try vault.credential(old ?? name).id
-      try dropOld(old ?? name, uid)
-      try vault.replace(id, with: entry, limits: limits)
+      let current = try vault.credential(old ?? name)
+      try dropOld(old ?? name, created: current.details.created, uid)
+      try vault.replace(current.id, with: entry, limits: limits)
     } else {
       let note = try old.map { try vault.credential($0).note } ?? nil
       try vault.add(
@@ -448,7 +496,11 @@ package struct Vault: Sendable {
     guard let vault = try open(uid) else { return try plain.delete(id: id, uid: uid) }
     let file = try vault.resolve(id)
     // Without a name, nobody can tell which older copy belongs to it. Those are named as left behind.
-    if let name = vault.name(of: file) { try dropOld(name, uid) }
+    if let name = vault.name(of: file) {
+      var created: Int?
+      if case .record(let id) = file { created = try? vault.credential(id: id).details.created }
+      try dropOld(name, created: created, uid)
+    }
     if case .old(let id) = file, plain.contains(id: id, uid: uid) { try plain.delete(id: id, uid: uid) }
     try vault.delete(file)
   }

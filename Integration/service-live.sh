@@ -75,7 +75,7 @@ step "3 of 6. A new Touch ID key. Type your password, then approve Touch ID."
 if "$link" service enroll; then ok "new Touch ID key"; else bad "new Touch ID key"; fi
 
 step "4 of 6. An update. Type yes and your password. Touch ID is not needed."
-if "$work/second" service update; then ok "update"; else bad "update"; fi
+if "$work/second" service update --no-import; then ok "update"; else bad "update"; fi
 check "new version answers" test "$("$link" service health)" = "99.0.0 0"
 refuse "old version is refused" "$work/first" service health
 

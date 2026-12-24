@@ -114,6 +114,11 @@ package enum Installer {
   package static let launchPath = "/Library/LaunchDaemons/\(label).plist"
   package static let data = "/private/var/db/local.secret"
   /// macOS itself uses group IDs just below 400.
+  /// The last version without the vault. An update from it keeps a copy, to go back with. The copy is not
+  /// in `folder`, because the uninstall of v0.7.0 stops at files that it does not know.
+  package static let keptVersion = "0.7.0"
+  static let keptFolder = folder + " " + keptVersion
+  static let kept = keptFolder + "/secret"
   static let accountIDs: ClosedRange<uid_t> = 200...390
   private static let files = [program, record, launchPath]
 
@@ -186,6 +191,8 @@ package enum Installer {
       ] as [String: Any], format: .xml, options: 0)
   }
 
+  private nonisolated(unsafe) static var lock: Int32 = -1
+
   /// The user who typed the administrator password, as reported by `sudo`.
   static func caller() throws -> uid_t {
     guard geteuid() == 0, let text = ProcessInfo.processInfo.environment["SUDO_UID"],
@@ -194,7 +201,7 @@ package enum Installer {
     // Ctrl-C must not stop the work halfway. The other half closes the pipe instead.
     for number in [SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGQUIT, SIGTSTP] { signal(number, SIG_IGN) }
     // Held until this program ends. Only root can open this folder, so nobody else can block it.
-    let lock = open("/private/var/root", O_RDONLY | O_CLOEXEC)
+    lock = open("/private/var/root", O_RDONLY | O_CLOEXEC)
     guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
       throw Failure("Another change to the service is in progress")
     }
@@ -331,6 +338,8 @@ package enum Installer {
       }
       throw Failure("\(error). Version \(old.version) is running again")
     }
+    // Going back is then still possible by hand, so a problem here does not undo a good update.
+    if old.version == keptVersion { try? keepOld() }
     // The program's old copy goes first. From then on, the update counts as finished.
     for path in paths { try? remove(path + ".old") }
   }
@@ -352,6 +361,54 @@ package enum Installer {
     try start()
   }
 
+  // MARK: Downgrade
+
+  /// While the update can still be taken back, the old program has its second name.
+  private static func keepOld() throws {
+    if !exists(keptFolder) { try makeFolder(keptFolder, mode: 0o755) }
+    try checkFolders(keptFolder)
+    try remove(kept + ".new")
+    guard link(program + ".old", kept + ".new") == 0, rename(kept + ".new", kept) == 0 else {
+      throw Failure("Cannot keep the old version")
+    }
+    // Does nothing if both names were for the same file.
+    try remove(kept + ".new")
+  }
+
+  private static func removeKept() throws {
+    guard exists(keptFolder) else { return }
+    for path in [kept, kept + ".new"] { try remove(path) }
+    guard rmdir(keptFolder) == 0 || errno == ENOENT else {
+      throw Failure("\(keptFolder) has files that secret did not create")
+    }
+  }
+
+  /// Nil unless there is a copy that only root can change.
+  package static func keptHashes() -> [String]? {
+    var info = stat()
+    guard (try? checkFolders(keptFolder)) != nil, lstat(kept, &info) == 0,
+      info.st_mode & S_IFMT == S_IFREG, info.st_uid == 0, info.st_mode & 0o022 == 0
+    else { return nil }
+    return try? CodeHash.of(kept)
+  }
+
+  /// Confirms that the credentials are ready, unless they already are. Then v0.7.0 updates the service to
+  /// itself, which checks its work and otherwise puts this version back.
+  package static func downgrade() throws {
+    let uid = try caller()
+    guard keptHashes() != nil else { throw Failure("The copy of v\(keptVersion) cannot be used") }
+    guard let code = readLine() else { throw Failure("Nothing was changed") }
+    if !code.isEmpty { try confirm(code, uid: uid) }
+    try say("prepared")
+    // v0.7.0 takes it itself.
+    close(lock)
+    // A started program gets no settings, and v0.7.0 needs this one, which `sudo` gave.
+    let result = try Command.run("/usr/bin/env", ["SUDO_UID=\(uid)", kept, "service", "admin-update"])
+    guard result.status == 0 else { throw Failure("v\(keptVersion) was not installed") }
+    // It does not know this copy, so its uninstall would leave it here.
+    try? removeKept()
+  }
+
   // MARK: Enroll
 
   /// Replaces the Touch ID key, or sets up another user of this Mac.
@@ -370,7 +427,7 @@ package enum Installer {
     guard code.utf8.count == 64 else { throw Failure("Nothing was changed") }
     var reply = try ServiceClient.installed().send(.confirm(uid: uid, code: code))
     if case .warning(let text, let rest) = reply {
-      FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+      try? FileHandle.standardError.write(contentsOf: Data("secret: \(text)\n".utf8))
       reply = rest
     }
     if case .failed(let text, _) = reply { throw Failure(text) }
@@ -426,6 +483,7 @@ package enum Installer {
     }
     for path in ["", ".new", ".old"].map({ launchPath + $0 }) { try remove(path) }
     if exists(data) { try FileManager.default.removeItem(atPath: data) }
+    try removeKept()
     // Without our record, an account of this name could belong to something else.
     if let saved {
       try removeAccount(saved.account)

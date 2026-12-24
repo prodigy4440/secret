@@ -134,17 +134,21 @@ extension Vault {
   /// A vault that v0.7.0 has replaced. Kept as long as the files of v0.7.0 are after an update.
   static let asideName = "vault.old"
 
-  /// After a return from v0.7.0. Runs before anything else looks at a user's files.
-  func settleDowngrade(_ uid: UserID) throws {
-    guard sealing, plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return }
+  /// After a return from v0.7.0. Runs before anything else looks at a user's files. False if that has to
+  /// wait for the end of the update.
+  func settleDowngrade(_ uid: UserID) throws -> Bool {
+    guard sealing, plain.isPrepared(uid: uid), plain.hasStarted(uid: uid) else { return true }
     let folder = plain.user(uid).appendingPathComponent(Self.sealedName)
     let vault = SealedVault(folder: folder, files: plain.files, uid: uid)
     // Its files can hold newer values, or be all that is left, so they are converted again. Otherwise the
     // vault goes on, and `noticeOldVersion` ends all access.
     if try vault.exists && (plain.hasTakenOver(uid: uid) || vault.hasLostKey()) {
       try plain.files.rename(folder, to: free(Self.asideName, uid))
+    } else if vault.exists, isUpdating() {
+      return false
     }
     try plain.cancelPrepared(uid: uid)
+    return true
   }
 
   /// v0.7.0 has run beside this vault, for example because this version did not start any more. What it
@@ -168,6 +172,9 @@ extension Vault {
   /// Before anything about access. A problem with one file must not keep the user from the credentials,
   /// but access that ended with v0.7.0 must not go on either.
   func checkNoticed(_ vault: SealedVault, _ uid: UserID) throws {
+    guard !plain.isPrepared(uid: uid) || !plain.hasStarted(uid: uid) else {
+      throw Failure("Agent access is off until the update of the service is finished")
+    }
     do { try noticeOldVersion(vault, uid) } catch {
       throw Failure("Agent access is off, because v0.7.0 was started and this cannot be saved. \(error)")
     }
@@ -242,6 +249,10 @@ extension Vault {
 
   func cancelDowngrade(uid: UserID) throws {
     guard plain.isPrepared(uid: uid) else { throw Failure("Nothing was prepared") }
+    // Then v0.7.0 has run since, and may go on if the update fails.
+    guard !plain.hasStarted(uid: uid) else {
+      throw Failure("The update of the service is not finished. Try again in a moment")
+    }
     try plain.cancelPrepared(uid: uid)
   }
 
@@ -251,19 +262,23 @@ extension Vault {
     guard let vault = try open(uid) else { return [] }
     let changed = try onlyInOldFiles(vault, uid)
     guard let old = aside(uid), old.isUnlocked else { return changed }
-    let now = Set(try vault.all().items.map(\.details.name))
+    let now = try vault.all().items.map(\.details)
     let decoys = try old.decoysSetAside()
     let aside = try old.oldDamagedEntries().filter { $0.reason == .setAside && !decoys.contains($0.id) }
       .map { $0.name ?? $0.id }
     let items = try old.all().items.filter { $0.details.kind != .decoy }
-    return Set((items.map(\.details.name) + aside).filter { !now.contains($0) } + changed)
-      .sorted()
+    // A new one with the same name is not the same credential. Only a new one has another date.
+    let gone = items.map(\.details).filter { old in
+      !now.contains { $0.name == old.name && $0.created == old.created }
+    }
+    let lost = aside.filter { name in !now.contains { $0.name == name } }
+    return Set(gone.map(\.name) + lost + changed).sorted()
   }
 
   /// Names of older copies that are not also in the vault. Every change here removes the older copy, so
   /// v0.7.0 has changed or added them, or the vault's own is damaged. What cannot be compared now is not
   /// named.
-  private func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
+  func onlyInOldFiles(_ vault: SealedVault, _ uid: UserID) throws -> [String] {
     guard !isArriving(vault), !plain.isPrepared(uid: uid), plain.isEnrolled(uid: uid) else { return [] }
     let all = try vault.all()
     let unreadable = all.problems.filter(\.isTemporary).map(\.name)
@@ -291,6 +306,15 @@ extension Vault {
         "Only the older files have the current version of \(names.joined(separator: ", ")). Restore what "
           + "you need from a backup or save it again. Then run secret vault forget-old, which deletes the older "
           + "files")
+    }
+    try checkUnnamedOldFiles(vault, uid)
+  }
+
+  /// Fails if an older file cannot be read, unless it is damaged and the vault has it too.
+  func checkUnnamedOldFiles(_ vault: SealedVault, _ uid: UserID) throws {
+    guard plain.isEnrolled(uid: uid) else { return }
+    guard try !vault.all().problems.contains(where: \.isTemporary) else {
+      throw Failure("Some credentials cannot be read now. Try again")
     }
     for entry in try plain.all(uid: uid).entries {
       // Fails if one cannot be read now.

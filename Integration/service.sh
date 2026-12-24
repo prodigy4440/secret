@@ -13,6 +13,7 @@ work=$(mktemp -d)
 folder="/Library/Application Support/Secret"
 data=/private/var/db/local.secret
 launch=/Library/LaunchDaemons/local.secret.service.plist
+kept="$folder 0.7.0/secret"
 link="$HOME/.local/bin/secret"
 plan=/private/tmp/secret-fixture-software-keys
 failed=0
@@ -28,7 +29,7 @@ service() { # program, typed answer, command
 quiet() { ! grep -qE "DS Error|Could not find service|Bad request" "$work/output"; }
 says() { grep -qF "$1" "$work/output"; }
 absent() {
-  ! sudo test -e "$folder" && ! sudo test -e "$data" && ! test -e "$launch" &&
+  ! sudo test -e "$folder" && ! test -e "$(dirname "$kept")" && ! sudo test -e "$data" && ! test -e "$launch" &&
     ! dscl . -read /Users/_secret && ! dscl . -read /Groups/_secret &&
     ! sudo launchctl print system/local.secret.service
 }
@@ -64,15 +65,23 @@ variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
 variant blind VaultCore/PlainVault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Released versions, for the updates that people will really do.
-released() { # name, tag
+released() { # name, tag, sed expression for its commands
   mkdir "$work/$1.src"
   # Not through a pipe, because tar can stop reading before git has written the end.
   git archive -o "$work/$1.tar" "$2"
   tar -xf "$work/$1.tar" -C "$work/$1.src"
+  if [[ ${3:-} ]]; then
+    local commands="$work/$1.src/Sources/secret/ServiceCommand.swift"
+    cp "$commands" "$work/$1.commands"
+    sed -i '' "$3" "$commands"
+    if cmp -s "$commands" "$work/$1.commands"; then echo "No change for $1"; return 1; fi
+  fi
   "$work/$1.src/Integration/build.sh" "$work/$1" "$work/$1.src"
 }
 released released v0.6.0 & jobs+=($!)
 released previous v0.7.0 & jobs+=($!)
+# Works, but finds one credential too few.
+released forgetful v0.7.0 's/^      print(version, entries)$/      print(version, entries - 1)/' & jobs+=($!)
 # Claims to be approved, so only the service itself can refuse it.
 # Lets in every program, treats every user as this one and trusts any program with its name.
 weak() {
@@ -90,7 +99,7 @@ weak & jobs+=($!)
 variant liar VaultMac/Install.swift 's/^    return SecCodeCheckValidity(code.*/    return true/' & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 secret="$work/secret"
-# Until the update from v0.7.0 below, the test versions keep its files, as releases do for now.
+# Until the update from v0.7.0 below, the test versions keep its files.
 touch "$plan-plain"
 
 echo "Checking the release build"
@@ -301,7 +310,7 @@ live() { FIXTURE_STORE="$work/commands/store.json" python3 Integration/login_liv
 if service "$work/released" yes update; then ok "v0.6.0 runs"; else bad "v0.6.0 runs"; fi
 check "an entry saved by v0.6.0" isolated generate moving/kept
 value() { isolated run --env V=moving/kept -- /bin/sh -c 'printf %s "$V" | shasum -a 256'; }
-kept=$(value)
+kept_value=$(value)
 if live "$work/broken" broken; then ok "live check with a broken version"; else bad "live check with a broken version"; fi
 check "v0.6.0 still answers" answers 0.6.0
 refuse "nothing saved is left" test -e "$saved"
@@ -320,7 +329,7 @@ for choice in back keep; do
   else bad "live check, then $choice"; fi
   if [[ $choice = back ]]; then expected=0.6.0; else expected=$current; fi
   check "then version $expected answers" answers "$expected"
-  check "the entry is unchanged" test "$(value)" = "$kept"
+  check "the entry is unchanged" test "$(value)" = "$kept_value"
   refuse "nothing saved is left" test -e "$saved"
   # The second time with agent access that must survive.
   if [[ $choice = back ]]; then check "agent access" isolated access allow codex moving/kept; fi
@@ -349,19 +358,24 @@ done
 printf 'kill healthy' > "$plan-stage"
 service "$secret" yes update || true
 rm "$plan-stage"
+refuse "no copy of v0.7.0 before the update is finished" test -e "$kept"
 check "after a crash, the new version answers" isolated exists moving/previous
 if ! isolated generate moving/lost > "$work/output" 2>&1 && says "is not finished"; then ok "but nothing changes"; else bad "but nothing changes"; fi
 check "and the old files are unchanged" test "$(old_files)" = "$old"
 if service "$secret" yes update; then ok "update from v0.7.0"; else bad "update from v0.7.0"; fi
 check "it is this version" sudo cmp "$folder/bin/secret" "$secret"
+check "v0.7.0 is kept to go back" cmp "$kept" "$work/previous"
+check "only root can change it" test "$(stat -f '%Su %Lp' "$kept" "$(dirname "$kept")" | sort -u)" = "root 755"
 check "the vault is encrypted" isolated exists moving/previous
 check "it replaced the older files" sudo test -d "$mine/vault"
 refuse "names are not readable" sudo grep -rq moving/ "$mine/vault"
-check "the older entry is unchanged" test "$(value)" = "$kept"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
 check "the entry from v0.7.0 opens" isolated run --env V=moving/previous -- /bin/sh -c 'test ${#V} = 32'
 check "agent access is unchanged" grep -q moving/kept <<< "$(isolated access list)"
 
 echo "Checking the way back to v0.7.0"
+# By hand first, as after an update that could not keep a copy.
+sudo rm -rf "$(dirname "$kept")"
 check "a new credential" isolated generate moving/new
 new=$(isolated run --env V=moving/new -- /bin/sh -c 'printf %s "$V" | shasum -a 256')
 check "its value can be read" test "${#new}" -gt 60
@@ -381,18 +395,63 @@ check "changes work again" isolated generate moving/later
 if service "$link" yes downgrade; then ok "prepared again"; else bad "prepared again"; fi
 if service "$work/previous" yes update; then ok "back to v0.7.0"; else bad "back to v0.7.0"; fi
 check "it is v0.7.0" sudo cmp "$folder/bin/secret" "$work/previous"
-check "the older entry is unchanged" test "$(value)" = "$kept"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
 check "the new one came along" test "$(isolated run --env V=moving/new -- /bin/sh -c 'printf %s "$V" | shasum -a 256')" = "$new"
 if isolated access list > "$work/output" 2>&1; then ok "v0.7.0 can list access"; else bad "v0.7.0 can list access"; fi
 refuse "agent access ended" grep -q moving/kept "$work/output"
 check "v0.7.0 deletes one" isolated delete moving/later --yes
 check "and adds one" isolated generate moving/seven
-if service "$secret" yes update && says "moving/later"; then ok "forward again, naming what v0.7.0 no longer had"; else bad "forward again, naming what v0.7.0 no longer had"; fi
+# As from a release. The link to the approved program must stay one.
+mkdir -p "$work/new release/skills/secret"
+cp "$secret" "$work/new release/secret"
+cp install-binary.sh "$work/new release/install.sh"
+cp skills/secret/SKILL.md "$work/new release/skills/secret/"
+if printf 'yes\n' | "$work/new release/install.sh" > "$work/output" 2>&1 && says "moving/later"; then
+  ok "install.sh updates the service, naming what v0.7.0 no longer had"
+else bad "install.sh updates the service, naming what v0.7.0 no longer had"; fi
+check "it is this version again" sudo cmp "$folder/bin/secret" "$secret"
+check "the command is still a link" test "$(readlink "$link")" = "$folder/bin/secret"
+if printf '' | "$work/new release/install.sh" > "$work/output" 2>&1 && says "already approved"; then ok "install.sh again changes nothing"; else bad "install.sh again changes nothing"; fi
 check "the one that v0.7.0 added" isolated exists moving/seven
 refuse "the one that it deleted" isolated exists moving/later
-check "the older entry is unchanged" test "$(value)" = "$kept"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
 if service "$link" '' enroll --touch-id; then ok "a new Touch ID key for the vault"; else bad "a new Touch ID key for the vault"; fi
-check "it opens the older entry" test "$(value)" = "$kept"
+check "it opens the older entry" test "$(value)" = "$kept_value"
+
+echo "Checking the way back to v0.7.0 with one command"
+check "v0.7.0 was kept again" cmp "$kept" "$work/previous"
+sudo chmod 777 "$(dirname "$kept")"
+if ! service "$link" no downgrade && says "This prepares"; then ok "a copy that others can change is not used"; else bad "a copy that others can change is not used"; fi
+sudo chmod 755 "$(dirname "$kept")"
+if ! service "$link" no downgrade && says "This goes back to v0.7.0"; then ok "going back needs confirmation"; else bad "going back needs confirmation"; fi
+check "nothing was prepared" isolated generate moving/last
+# v0.7.0 stops before it has replaced anything, and then after it has run.
+printf 'fail folder' > "$plan-stage"
+if ! service "$link" yes downgrade && says "add --cancel"; then ok "a failure before the change is reported"; else bad "a failure before the change is reported"; fi
+rm "$plan-stage"
+if ! service "$link" no downgrade && says "ready for it already" && says "all agent access ends"; then ok "the details are shown again"; else bad "the details are shown again"; fi
+check "it can be cancelled" "$link" service downgrade --cancel
+# v0.7.0 runs, and then misses a credential.
+sudo mv "$kept" "$work/kept.good"
+sudo cp "$work/forgetful" "$kept"
+if ! service "$link" yes downgrade && says "This version is running again"; then ok "a failure after v0.7.0 has run is reported"; else bad "a failure after v0.7.0 has run is reported"; fi
+sudo mv "$work/kept.good" "$kept"
+check "this version still runs" sudo cmp "$folder/bin/secret" "$secret"
+refuse "no files left behind" leftovers
+check "changes work again" isolated delete moving/last --yes
+check "v0.7.0 is still kept" cmp "$kept" "$work/previous"
+if service "$link" yes downgrade && says "v0.7.0 is running"; then ok "back with one command"; else bad "back with one command"; fi
+check "it is v0.7.0" sudo cmp "$folder/bin/secret" "$work/previous"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
+refuse "nothing is left that v0.7.0 does not know" test -e "$(dirname "$kept")"
+
+echo "Checking the guided live check of the vault, from v0.7.0"
+# The first run is stopped while its passphrase is set. The second one removes what is left of it.
+for run in passphrase keep; do
+  if python3 Integration/vault_live.py "$secret" $run > "$work/output" 2>&1; then ok "live check: $run"; else bad "live check: $run"; fi
+done
+check "the new version stays" sudo cmp "$folder/bin/secret" "$secret"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
 
 echo "Checking a passphrase"
 pass() { printf '%s' "$1" > "$plan-passphrase"; }
@@ -403,12 +462,12 @@ if ! service "$link" '' enroll --passphrase && says "12 characters"; then ok "a 
 if ! service "$link" '' enroll --remove-touch-id && says "There is no passphrase"; then ok "the only way stays"; else bad "the only way stays"; fi
 pass "$one"
 if service "$link" '' enroll --passphrase; then ok "a passphrase as a second way"; else bad "a passphrase as a second way"; fi
-check "it approves" test "$(value)" = "$kept"
+check "it approves" test "$(value)" = "$kept_value"
 rm "$plan-passphrase"
-check "Touch ID still approves" test "$(value)" = "$kept"
+check "Touch ID still approves" test "$(value)" = "$kept_value"
 pass "$one"
 if service "$link" '' enroll --remove-touch-id; then ok "only the passphrase"; else bad "only the passphrase"; fi
-check "it still approves" test "$(value)" = "$kept"
+check "it still approves" test "$(value)" = "$kept_value"
 rm "$plan-passphrase"
 refuse "nothing else does" value
 if ! service "$link" yes downgrade && says "needs Touch ID"; then ok "no way back to v0.7.0 without Touch ID"; else bad "no way back to v0.7.0 without Touch ID"; fi
@@ -425,16 +484,16 @@ pass "$one"
 refuse "a restart does not end the wait" wrong
 check "it says so" says "Too many wrong passphrases. Try again in 1 minute"
 sleep 62
-check "after the wait, the right one works" test "$(value)" = "$kept"
+check "after the wait, the right one works" test "$(value)" = "$kept_value"
 pass "$two"
 if service "$link" '' enroll --passphrase; then ok "another passphrase"; else bad "another passphrase"; fi
-check "it approves" test "$(value)" = "$kept"
+check "it approves" test "$(value)" = "$kept_value"
 pass "$one"
 refuse "the old one does not" wrong
 rm "$plan-passphrase"
 if service "$link" '' enroll --touch-id; then ok "Touch ID again"; else bad "Touch ID again"; fi
 if service "$link" '' enroll --remove-passphrase; then ok "without the passphrase"; else bad "without the passphrase"; fi
-check "Touch ID approves" test "$(value)" = "$kept"
+check "Touch ID approves" test "$(value)" = "$kept_value"
 found() { sudo grep -rlF -e "$1" "$data" > "$work/output"; }
 check "control: the search finds what is there" found '"type":"settings"'
 refuse "no passphrase in any file" found "$one"
@@ -461,7 +520,7 @@ if python3 Integration/sessions.py "$link" "$work/commands/store.json" "$plan" >
 
 check "the old files can be deleted" "$link" vault forget-old
 refuse "they are gone" sudo test -e "$mine/entries"
-check "the older entry is unchanged" test "$(value)" = "$kept"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
 for name in kept new seven; do check "delete" isolated delete moving/$name --yes; done
 if service "$work/newer" yes update; then ok "normal service installed again"; else bad "normal service installed again"; fi
 # Nobody can tell what this one was. The agent checks delete it.

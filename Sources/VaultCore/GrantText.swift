@@ -8,7 +8,7 @@ extension AccessRule {
     switch kind {
     case .otp:
       return "Allow \(agent.rawValue) to ask for sign-in codes of \(name), which it will see, "
-        + "in \(workspace.path)\(until). Touch ID every time"
+        + "in \(workspace.path)\(until). Asks every time"
     case .metadata: scope = "see the name only of \(name)"
     case .check: scope = "check \(url ?? "") using \(name)"
     case .fetch:

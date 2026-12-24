@@ -238,7 +238,7 @@ final class Places {
   }
 
   func note(_ text: String) {
-    FileHandle.standardError.write(Data("secret: \(text)\n".utf8))
+    try? FileHandle.standardError.write(contentsOf: Data("secret: \(text)\n".utf8))
   }
 
   // MARK: Agents and history
@@ -556,7 +556,7 @@ final class Places {
 
   // MARK: Commands
 
-  /// Releases do not know decoys until v0.8.0 is complete.
+  /// Decoys need the encrypted vault.
   private static let commands = known.union(Platform.sealing ? ["decoy"] : [])
   private static let known: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
@@ -726,7 +726,12 @@ final class Places {
     case ("lock", 1):
       // Must work at once, whatever else is going on.
       try change(.lock)
-      print("Every session and every approval of an agent has ended")
+      print("Every session and every approval of an agent for the vault has ended")
+      if (try? AccessFile().rules())?.contains(where: { $0.minutes > 0 }) == true {
+        print(
+          "An agent that you approved for a credential in the login Keychain can go on until its minutes are "
+            + "over. To stop it now, revoke its access")
+      }
       return (true, args)
     case ("notices", _):
       try notices(Array(args.dropFirst()))
@@ -822,7 +827,7 @@ final class Places {
     }
     if !copying { print(digits) }
     fflush(stdout)
-    FileHandle.standardError.write(Data("Valid for \(Self.duration(seconds))\n".utf8))
+    try? FileHandle.standardError.write(contentsOf: Data("Valid for \(Self.duration(seconds))\n".utf8))
     if copying { try copyValue(digits) }
   }
 

@@ -6,9 +6,11 @@ import hmac
 import json
 import os
 import pathlib
+import pty
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -26,7 +28,7 @@ os.chdir(work)
 store = work / "store.json"
 vault = work / "service"
 URL = "https://service.example/me"
-# Releases keep the files of v0.7.0 for now, and everything that belongs to them.
+# The test build can also keep the files of v0.7.0, and everything that belongs to them.
 SEALED = not os.environ.get("FIXTURE_PLAIN")
 MOVING = "Service prompt: move " if SEALED else "\nPrompt: Move to the isolated service: "
 
@@ -764,7 +766,7 @@ def refused_setup_keys():
     assert set(login()) == {"taken"}
 
 
-USER = "Username (optional, visible without Touch ID): "
+USER = "Username (optional, visible without an approval): "
 PASSWORD = "Password: "
 OPTIONAL = "Setup key for codes (optional, Return to skip): "
 
@@ -1643,6 +1645,26 @@ def later_groups():
     assert "Nothing was moved" not in out and list(login()) == ["many/065"] and len(isolated()) == 69
 
 
+def stays_before_a_failure():
+    """What stays is also shown if a later one in the same group stops the move."""
+    if not SEALED:
+        return
+    reset()
+    put(a=("v", "", ""), b=("v", "", ""))
+    process, _ = start("vault", "import", "--apply", FIXTURE_CHANGE_MOVE="a", FIXTURE_PAUSE_MOVE="saved")
+    process.stdin.write("yes\n")
+    process.stdin.flush()
+    wait_until_paused(process)
+    (work / "paused").unlink()
+    wait_until_paused(process)
+    for file in vault.glob("users/*/vault/records/*"):
+        file.write_text("junk")
+    (work / "paused").unlink()
+    out = process.communicate(timeout=20)[0]
+    assert process.returncode and "then stopped at b" in out, out
+    assert out.count("  a: The two copies of a differ") == 1 and set(login()) == {"a", "b"}, out
+
+
 def approved_modes():
     if not SEALED:
         return
@@ -1762,6 +1784,30 @@ def setting_up():
     run("service", "choose-ways", steps=[default("4")], ok=False)
     out = run("service", "choose-ways", FIXTURE_NO_TOUCH="1")
     assert out.strip().splitlines()[-1].strip() == "passphrase" and "Type a number" not in out, out
+
+
+def after_an_update():
+    """What `service update` offers at the end."""
+    if not SEALED:
+        return
+    reset()
+    assert "Type yes" not in run("service", "finish-update"), "nothing to move"
+    put(a=("value-a", "", ""), b=("value-b", "", "touch"))
+    out = run("service", "finish-update", steps=[("Type yes to move them", "\n")])
+    assert "a  ask\n" in out and "secret vault import" in out and "rompt: " not in out, out
+    assert set(login()) == {"a", "b"} and isolated() == []
+    # The update has succeeded, so a refusal here is not a failure of it.
+    out = run("service", "finish-update", steps=[("Type yes to move them", "yes\n")] + BACKED_UP, FIXTURE_SERVICE_DENY="1")
+    assert "Authentication failed" in out and "secret vault import" in out and set(login()) == {"a", "b"}, out
+    # A script cannot answer, and must not wait.
+    settings = {**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)}
+    done = subprocess.run([program, "service", "finish-update"], input="yes\nyes\n", env=settings,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "Type yes" not in done.stdout and "secret vault import" in done.stdout, done
+    assert set(login()) == {"a", "b"}
+    (work / "audit" / "audit.log").unlink(missing_ok=True)  # Otherwise, it asks about that too.
+    out = run("service", "finish-update", steps=[("Type yes to move them", "yes\n")] + BACKED_UP)
+    assert login() == {} and set(isolated()) == {"a", "b"}, out
 
 
 def ending_access():
@@ -1884,12 +1930,30 @@ def unreadable_access():
         assert names() == [] and "new" in login()
 
 
-def help_is_unchanged():
-    for args in (["help"], ["__complete", "vault", ""], ["doctor"], ["service", "other"]):
+def closed_terminal():
+    """Closing the window at a question ends the command, without a crash or a change."""
+    reset()
+    put(x=("v", "", ""))
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ.update(FIXTURE_STORE=str(store), FIXTURE_SERVICE=str(vault))
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        os.execv(program, [program, "move", "x", "--to", "service"])
+    out = b""
+    while b"Type yes" not in out:
+        out += os.read(fd, 4096)
+    os.close(fd)
+    status = os.waitpid(pid, 0)[1]
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and list(login()) == ["x"], status
+
+
+def help_names_the_vault():
+    for args in (["doctor"], ["service", "other"]):
         out = run(*args, ok=args[0] != "service")
-        assert ("vault" in out or "passphrase" in out) == (SEALED and args[0] != "") or args[0] == "__complete", out
-    assert run("__complete", "vault", "").split() == (["default", "import"] if SEALED else [])
-    assert run("__complete", "vault", "import", "").split() == (["--apply"] if SEALED else [])
+        assert ("vault" in out or "passphrase" in out) == SEALED, out
+    help = run("help")
+    for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices", "decoy add"):
+        assert f"\nsecret {command} " in help, command
 
 
 def allowed_programs():
@@ -2293,8 +2357,8 @@ def existing_names_get_no_advice_from_decoys():
 failed = 0
 for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
-              later_groups, approved_modes, imports_keep_what_differs, setting_up, ending_access,
-              old_access_and_new_entries, unreadable_access, help_is_unchanged,
+              later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, after_an_update, ending_access,
+              old_access_and_new_entries, unreadable_access, closed_terminal, help_names_the_vault,
               honest_output, backup_without_service, backups_cover_both_places, restoring_without_the_service,
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,

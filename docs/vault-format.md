@@ -280,7 +280,7 @@ copy, or removed all of it.
 | Name | Meaning |
 |---|---|
 | `vault.new` | Made from the files of v0.7.0. Those stay the real ones until the user's own chip has opened it and the update is finished. Then it is renamed to `vault` |
-| `vault.old` | Replaced after v0.7.0 had taken over again. Kept only to say which credentials it alone has. Older ones get a number, as in `vault.old.2` |
+| `vault.old` | Replaced after v0.7.0 had taken over again. Kept only to say which credentials it alone has. Older ones get a number, as in `vault.old.2`. Deleting or changing a credential removes its copy from `vault.old`, but not from those. A copy stays if it is another credential with the same name, which `created` tells |
 | `downgrade.json` | The files beside it were made for v0.7.0. `digest` and `history` tell whether it has used them. Until then, nothing in `vault` can be changed |
 | `entries/.tmp-downgrade` | v0.7.0 deletes it when it starts, so its absence beside `vault` shows that it did |
 
@@ -350,7 +350,6 @@ The content is a JSON object in UTF-8 with one field, `entries`, a list of objec
 - If the settings of a credential are damaged, the prompt for the backup says that limits are unknown. The
   file has the mode `ask` and the programs that were saved with the value, if there are any.
 - Agent access, history and last use are not in a backup.
-- Until v0.8.0 is complete, releases write versions 1 to 3 as v0.7.0 does, and refuse version 4.
 
 ### Restoring
 

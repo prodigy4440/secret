@@ -171,7 +171,7 @@ package final class ServiceClient {
   package var asks = true
   /// Tells the user about something that did not stop the request.
   package var warn: (String) -> Void = {
-    FileHandle.standardError.write(Data("secret: \($0)\n".utf8))
+    try? FileHandle.standardError.write(contentsOf: Data("secret: \($0)\n".utf8))
   }
   /// Tab completion must not make the user wait.
   package var seconds: TimeInterval = 30

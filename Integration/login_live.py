@@ -86,12 +86,12 @@ if mode == "broken":
 elif mode == "interrupt":
     steps = [START, APPROVE, YES, ("macOS needs your administrator password.", interrupt)]
 elif mode == "leave":
-    steps = [START, APPROVE, YES, ("Touch ID): ", "made-up\n"), ("Password: ", shown_password),
+    steps = [START, APPROVE, YES, ("approval): ", "made-up\n"), ("Password: ", shown_password),
              ("skip): ", KEY + "\n"), ("Is it the same? Type yes or no: ", "\x03")]
 else:
     # The run before "back" stopped after it updated the service, so nothing is left to approve.
     steps = [START, *([APPROVE, YES] if mode == "keep" else []),
-             ("Touch ID): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
+             ("approval): ", "made-up\n"), ("Password: ", shown_password), ("skip): ", KEY + "\n"),
              ("Is it the same? Type yes or no: ", "yes\n"), COPIED, COPIED,
              ("6 of 9.", cancel), ("7 of 9.", approve),
              ("Did the prompt say that? Type yes or no: ", "yes\n"),

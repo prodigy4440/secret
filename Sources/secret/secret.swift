@@ -24,7 +24,20 @@ let usage = """
   secret rotate NAME                   Replace an existing value with hidden input
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
-                                         Keep credentials away from other programs
+                                         Keep credentials in an encrypted vault, away from other programs
+  secret service downgrade [--cancel]    Go back to v0.7.0 with your credentials
+  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default
+  secret vault default [ask | session [--minutes N] | open]
+                                         How often new credentials ask for approval
+  secret vault forget-old                Delete the older files that an update left behind
+  secret edit NAME --mode ask | session [--minutes N] | open
+  secret edit NAME --program PATH [--program PATH ...] [--only] | --program any
+                                         Let only secret run with these programs use it
+  secret edit NAME --expires YYYY-MM-DD | none
+  secret lock                            End every session and agent approval now
+  secret notices [--clear]               Show uses of open credentials
+  secret decoy add [NAME] | list | clear
+                                         Made-up credentials that tell you when something asks for them
   secret move NAME... --to service|keychain Move entries in or out of the service
                                          New entries go to the service if it is installed. Add
                                          --keychain to add, set, generate or import to avoid that
@@ -33,7 +46,7 @@ let usage = """
   secret otp NAME [--copy]               Show or copy the current code. Needs the service
   secret login add NAME [--generate]     Save a username, password and optional code together
   secret login list | NAME               Show usernames and what is saved. Needs the service
-  secret login NAME --password | --otp   Copy one part after Touch ID
+  secret login NAME --password | --otp   Copy one part after your approval
   secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
@@ -52,10 +65,6 @@ let usage = """
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
   """
-  // Releases have no encrypted vault yet.
-  + (Platform.sealing
-    ? "\n  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"
-    : "")
 
 func mappings(_ options: [String], config: () throws -> String) throws -> [String: String] {
   var result = [String: String]()
@@ -137,7 +146,7 @@ struct CLI {
   static func main() {
     Task.detached {
       do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
-        FileHandle.standardError.write(Data("secret: \(error)\n".utf8))
+        try? FileHandle.standardError.write(contentsOf: Data("secret: \(error)\n".utf8))
         exit(1)
       }
       exit(0)
@@ -156,7 +165,14 @@ struct CLI {
     if args == ["vault", "forget-old"] {
       defer { Places(Store()).mentionAlerts() }
       let client = try ServiceClient.installed()
-      if case .failed(let text, _) = try client.send(.request(.forgetOld)) { throw Failure(text) }
+      if case .names(let names) = try client.send(.request(.leftBehind)), !names.isEmpty {
+        print("Only the older files have a version of these. It will be gone for good:")
+        for name in names { print("  " + name) }
+      }
+      let reply = try client.perform(.forgetOld) {
+        try EnclaveKeys.prove($0, request: $1, uid: getuid())
+      }
+      if case .failed(let text, _) = reply { throw Failure(text) }
       return print("The files from v0.7.0 were deleted.")
     }
     let native = args.first == "--native"
@@ -245,7 +261,7 @@ struct CLI {
         }
       }
     case ("history", 1):
-      FileHandle.standardOutput.write(try places.history())
+      try FileHandle.standardOutput.write(contentsOf: places.history())
     case ("info", 2):
       try validate(name)
       let attrs = try store.attributes(name)
@@ -269,7 +285,7 @@ struct CLI {
         let reply = try await Broker().fetch(url, token: token)
         let output = try JSONSerialization.data(
           withJSONObject: reply.json ?? [:], options: [.sortedKeys])
-        FileHandle.standardOutput.write(output + Data([10]))
+        try FileHandle.standardOutput.write(contentsOf: output + Data([10]))
       } catch {
         throw Failure("Broker request failed or response rejected")
       }

@@ -43,7 +43,8 @@ package final class Audit {
   package func finish(_ result: String) {
     for (action, name) in pending {
       do { try Self.record(action, name, result) } catch {
-        FileHandle.standardError.write(Data("Warning: audit outcome could not be recorded\n".utf8))
+        try? FileHandle.standardError.write(
+          contentsOf: Data("Warning: audit outcome could not be recorded\n".utf8))
       }
     }
     pending.removeAll()
