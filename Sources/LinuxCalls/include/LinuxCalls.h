@@ -4,6 +4,8 @@
 // What Swift cannot call itself: functions with a variable number of arguments, and options that
 // older header files do not have.
 
+// A new local socket, which programs that this one starts do not inherit.
+int secret_socket(void);
 // The process at the other end, as the kernel recorded it at connect() or listen(). 0 if known.
 int secret_peer(int socket, pid_t *pid, uid_t *uid, gid_t *gid);
 // Whether the other end's supplementary groups had this one: 1 or 0, or -1 if that cannot be told.

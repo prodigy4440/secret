@@ -2,6 +2,7 @@
 # Checks what the design for Linux relies on: that no other program of the user can become the real
 # `secret`. Makes accounts and files, so it only runs on a computer that is thrown away afterwards.
 # Usage: linux.sh --disposable. Needs root or sudo without a password, swift and clang.
+# SWIFT_SDK names an installed static Linux SDK, which makes a program that cannot load any library.
 set -euo pipefail
 # Some computers start with a mask that lets everybody write.
 umask 022
@@ -44,8 +45,15 @@ scope=$(cat $yama 2>/dev/null || echo 0)
 [[ $scope = 0 ]] || echo 0 | root tee $yama >/dev/null
 
 echo "Building"
-build=(--scratch-path "$scratch" -c release --product linux-check --static-swift-stdlib --disable-dead-strip)
-swift build "${build[@]}" -Xswiftc -static-executable 2>&1 | grep -v "warning: \(Using\|the use of\)"
+build=(--scratch-path "$scratch" -c release --product linux-check)
+if [[ ${SWIFT_SDK:-} ]]; then
+  build+=(--swift-sdk "$SWIFT_SDK")
+else
+  # The linker cannot remove unused parts of the C library.
+  build+=(--static-swift-stdlib --disable-dead-strip -Xswiftc -static-executable)
+fi
+# The linker warns about functions that could load a library. None of them is used here.
+swift build "${build[@]}" 2>&1 | grep -v "warning: \(Using\|the use of\)"
 program=$(swift build "${build[@]}" --show-bin-path)/linux-check
 clang -Wall -Werror -o "$work/attack" Integration/linux/attack.c
 clang -shared -fPIC -o "$work/evil.so" Integration/linux/evil.c

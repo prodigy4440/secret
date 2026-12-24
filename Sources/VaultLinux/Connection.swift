@@ -1,5 +1,4 @@
 import Foundation
-import Glibc
 import LinuxCalls
 import VaultCore
 
@@ -21,7 +20,7 @@ package final class Connection: @unchecked Sendable {
   /// the service's own.
   package static func open(_ path: String, account: UserID) throws -> Connection {
     let connection = Connection(try stream())
-    guard try withAddress(path, { Glibc.connect(connection.socket, $0, $1) }) == 0 else {
+    guard try withAddress(path, { Foundation.connect(connection.socket, $0, $1) }) == 0 else {
       switch errno {
       case EPERM, EACCES: throw Denied(Program.sandboxed)
       default: throw Failure("The secret service is not running. Run secret service status")
@@ -41,7 +40,7 @@ package final class Connection: @unchecked Sendable {
   /// Only tests listen themselves. Otherwise systemd does.
   package static func listen(_ path: String) throws -> Int32 {
     let socket = try stream()
-    guard try withAddress(path, { bind(socket, $0, $1) }) == 0, Glibc.listen(socket, 64) == 0 else {
+    guard try withAddress(path, { bind(socket, $0, $1) }) == 0, Foundation.listen(socket, 64) == 0 else {
       close(socket)
       throw Failure("Cannot open the socket of the service")
     }
@@ -50,8 +49,7 @@ package final class Connection: @unchecked Sendable {
 
   private static func stream() throws -> Int32 {
     // Programs that `secret` starts must never inherit it.
-    let kind = Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue)
-    let socket = Glibc.socket(AF_UNIX, kind, 0)
+    let socket = secret_socket()
     guard socket >= 0 else { throw Failure("Cannot open a connection") }
     return socket
   }
@@ -82,7 +80,7 @@ package final class Connection: @unchecked Sendable {
     while !rest.isEmpty {
       // Without the flag, a closed connection would end the whole program.
       let flags = Int32(MSG_NOSIGNAL) | Int32(MSG_DONTWAIT)
-      let sent = rest.withUnsafeBytes { Glibc.send(socket, $0.baseAddress, $0.count, flags) }
+      let sent = rest.withUnsafeBytes { Foundation.send(socket, $0.baseAddress, $0.count, flags) }
       if sent > 0 {
         rest = Data(rest.dropFirst(sent))
       } else if errno == EAGAIN {

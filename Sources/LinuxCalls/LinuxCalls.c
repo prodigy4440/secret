@@ -7,6 +7,7 @@
 #include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #ifndef SO_PEERGROUPS
@@ -15,6 +16,8 @@
 #ifndef SO_PEERPIDFD
 #define SO_PEERPIDFD 77
 #endif
+
+int secret_socket(void) { return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0); }
 
 int secret_peer(int socket, pid_t *pid, uid_t *uid, gid_t *gid) {
     struct ucred peer;
@@ -60,7 +63,8 @@ int secret_drop_group(void) {
 }
 
 int secret_rename_new(const char *from, const char *to) {
-    return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE);
+    // Not every C library has a function for it. 1 means not to replace.
+    return syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1) == 0 ? 0 : -1;
 }
 
 int secret_is_closed(int socket) {
