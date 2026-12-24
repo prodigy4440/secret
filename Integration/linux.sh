@@ -313,7 +313,8 @@ chmod 666 "$work/hold"
 result=$(as "$user" bash -c '
   exec 3<>"$1"
   "$2" fork <&3 >"$3" 2>&1 &
-  until grep -q "^forked" "$3"; do sleep 0.02; done
+  # Quietly, because the file may not be there yet.
+  until grep -qs "^forked" "$3"; do sleep 0.02; done
   pid=$(sed -n "s/^forked //p" "$3")
   grep -q "^Gid:.*$5" /proc/$pid/status && echo "has the group"
   "$4" running $pid
