@@ -182,12 +182,10 @@ back() { systemctl stop secret.socket secret.service 2>/dev/null || true; rm -rf
 # The tool that talks to the service needs the permission of the real program for this.
 tool=/usr/local/bin/secret-check-tool
 install -o root -g secret-client -m 2755 "$work/linux-check" $tool
-try as $tool ask create
-code=$(sed -n 's/^proposed(.*"\(.*\)".*/\1/p' <<<"$output")
-[[ $code ]] || bad "nothing was proposed: $output"
-try $tool confirm "$(id -u "$user")" wrong
+try $tool ask confirm "$(id -u "$user")" wrong
+expect "not without a proposal" "was not prepared" "$output"
 [[ ! -s $known ]] && ok "a refused one is not remembered" || bad "remembered: $(cat $known)"
-try $tool confirm "$(id -u "$user")" "$code"
+try $tool ask setup "$(id -u "$user")"
 expect "a new one" "confirmed done" "$output"
 rm $tool
 [[ $(cat $known) = "$(id -u "$user")" ]] && ok "is remembered at once" || bad "it is not remembered: $(cat $known)"

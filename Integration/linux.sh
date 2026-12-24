@@ -24,7 +24,7 @@ other="secret-check-other"
 service="secret-service"
 group="secret-client"
 units=/etc/systemd/system
-key=/etc/credstore.encrypted/secret.index-key
+key=/etc/credstore.encrypted/secret.index-key known=/etc/credstore.encrypted/secret.vaults
 [[ ! -e $installed && ! -e $units/secret.service ]] || { echo "secret is installed here" >&2; exit 1; }
 started=()
 # shellcheck disable=SC2329
@@ -33,7 +33,7 @@ cleanup() {
   [[ ! ${covered:-} ]] || root umount "$covered"
   root systemctl stop secret.socket secret.service secret-web.socket 'secret-web@*' 2>/dev/null || true
   [[ ! ${authority:-} ]] || { root rm -f "$authority"; root update-ca-certificates >/dev/null 2>&1; }
-  root rm -rf "$units/secret.service" "$units/secret-web.socket" "$units/secret-web@.service" "$units/secret.socket" "$key" /var/lib/secret
+  root rm -rf "$units/secret.service" "$units/secret-web.socket" "$units/secret-web@.service" "$units/secret.socket" "$key" "$known" /var/lib/secret
   root systemctl daemon-reload 2>/dev/null || true
   [[ ! ${chip:-} ]] || root pkill -x swtpm || true
   root pkill -KILL -u "$user,$other,$service" 2>/dev/null || true
@@ -450,9 +450,20 @@ if [[ $result = end ]]; then ok "and stays closed to its parent"; else
 fi
 root pkill -KILL -u "$user" -x secret || true
 expect "without a chip, it says so" "the passphrase locks each vault" "$(lines)"
-expect "a passphrase can be prepared there" "proposed(" "$(ask create)"
+prepared=$(root "$real" ask create "$(id -u "$user")")
+expect "an administrator can prepare a passphrase there" "proposed(" "$prepared"
+code=$(sed -n 's/.*"\([^"]*\)".*/\1/p' <<<"$prepared")
+expect "a user cannot" "Only an administrator" "$(ask create)"
+for whose in "$user" "$other"; do
+  expect "nor in the name of $whose" "Only an administrator" "$(run "$real" ask create "$(id -u "$whose")")"
+done
+expect "nor confirm it" "Only an administrator" "$(run "$real" ask confirm "$(id -u "$user")" "$code")"
+expect "an administrator's setup" "confirmed done" "$(root "$real" ask setup "$(id -u "$other")")"
+expect "is remembered beside the key" "$(id -u "$other")" "$(root cat $known)"
+expect "works for that user" "enrolled: true" "$(as "$other" "$real" ask status 2>&1)"
+expect "and nobody else" "enrolled: false" "$(ask status)"
 # Preparing one takes a moment, and the service is asked to end in the middle of it.
-ask create >"$work/last" 2>&1 &
+root "$real" ask create "$(id -u "$user")" >"$work/last" 2>&1 &
 last=$!
 sleep 0.15
 root systemctl stop secret.socket secret.service
@@ -714,7 +725,7 @@ with_key() { # what locks it
 with_key host
 echo "Load"
 root systemctl stop secret.socket secret.service
-root rm -rf /var/lib/secret
+root rm -rf /var/lib/secret "$known"
 expect "a large vault" "made 600 made 3" "$(enroll "$user" 600) $(enroll "$other" 3)"
 start
 lists() { as "$1" "$real" lists "$2" "$3" 2>&1; } # account, connections, seconds
@@ -722,10 +733,11 @@ each() { sed -n 's/^lists [0-9]* each //p' <<<"$1"; }
 expect "with a long list" "made-up/entry-599" "$(ask list | cut -c1-2000000)"
 large=$(each "$(lists "$user" 1 3)") alone=$(each "$(lists "$other" 1 1)")
 main=$(systemctl show -P MainPID secret.service)
-# Almost as many as one user may have, each with one list after the other. And one that prepares passphrases.
+# Almost as many as one user may have, each with one list after the other. And an administrator who prepares
+# passphrases for an account without a vault.
 lists "$user" 60 12 >"$work/lists" &
 load=$!
-as "$user" sh -c 'while :; do "$0" ask create >/dev/null; done' "$real" 2>/dev/null &
+root timeout 30 sh -c 'while :; do "$0" ask create "$1" >/dev/null; done' "$real" "$(id -u "$service")" 2>/dev/null &
 started+=($!)
 sleep 2
 busy=$(each "$(lists "$other" 1 5)")
@@ -741,7 +753,7 @@ fi
 root pkill -KILL -u "$user" || true
 expect "the service is still the same one" "$main" "$(systemctl show -P MainPID secret.service)"
 root systemctl stop secret.socket secret.service
-root rm -rf /var/lib/secret
+root rm -rf /var/lib/secret "$known"
 expect "the vault can be made again" "made 0" "$(enroll "$user" 0)"
 start
 expect "and a new vault opens" "entries(" "$(ask list)"
@@ -758,7 +770,7 @@ root cp "$work/key" $key
 start
 unchanged
 expect "and works again with its key" "entries(" "$(ask list)"
-root rm -rf $key /var/lib/secret
+root rm -rf $key $known /var/lib/secret
 
 chip=$(root cat /proc/1/environ | tr '\0' '\n' | sed -n 's/^SYSTEMD_TPM2_DEVICE=swtpm:path=//p')
 if [[ ! $chip ]]; then

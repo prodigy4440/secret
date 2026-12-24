@@ -22,6 +22,8 @@ package final class ServiceClient {
   package var askPassphrase: (_ note: String?) throws -> Data
   package var clock: () -> TimeInterval
   package static let noDesktop = "A passphrase needs a logged-in desktop session"
+  /// The same where the passphrase is typed into the terminal.
+  package static let noTerminal = "This needs an approval, and secret can only ask for it in a terminal"
   /// When asking for it last did not help. One command asks the service several things, and must not ask
   /// the user again for each of them.
   private var refused: TimeInterval?
@@ -80,7 +82,8 @@ package final class ServiceClient {
       do { typed = try askPassphrase(note) } catch {
         refused = clock()
         // Nobody closed a window that could not open.
-        if (error as? Denied)?.description != Self.noDesktop { _ = try? exchange(.notTyped) }
+        let nobodyAsked = [Self.noDesktop, Self.noTerminal].contains((error as? Denied)?.description)
+        if !nobodyAsked { _ = try? exchange(.notTyped) }
         throw error
       }
       reply = try exchange(.unlock(typed))

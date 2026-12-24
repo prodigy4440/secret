@@ -25,7 +25,7 @@ package enum Approval {
 
   /// The kind of the saved key decides which signature it must be. Any other is refused.
   package static func isSigned(_ proof: Proof, statement: Data, by keys: UserKeys) -> Bool {
-    guard proof.passphrase == nil, let signature = proof.signature else { return false }
+    guard proof.passphrase == nil, proof.finger == nil, let signature = proof.signature else { return false }
     if let kind = keys.signingKind {
       guard let data = proof.authenticatorData else { return false }
       return SecurityKey.isSigned(signature, data, statement: statement, by: keys.signing, kind: kind)

@@ -80,6 +80,19 @@ final class LinkTests: XCTestCase {
     assertClosed(try connect(), "accepts nobody new")
   }
 
+  /// Before each, the user is written down, so that nobody can lose a vault without noticing it.
+  func testKnowsWhichMessageMakesAVault() throws {
+    func user(_ message: ClientMessage) throws -> UserID? {
+      ServiceLink.confirmed(in: try Wire.encode(message))
+    }
+    let confirm = ClientMessage.confirm(uid: 1234, code: "made-up")
+    XCTAssertEqual(try user(confirm), 1234)
+    XCTAssertEqual(try user(.asUser(1234, confirm)), 1234)
+    XCTAssertNil(try user(status))
+    XCTAssertNil(try user(.asUser(1234, status)))
+    XCTAssertNil(ServiceLink.confirmed(in: Data()))
+  }
+
   func testMessagesInTurn() throws {
     let client = try client()
     for _ in 0..<3 {

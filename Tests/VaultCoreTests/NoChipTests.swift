@@ -54,12 +54,21 @@ class NoChipTests: XCTestCase {
     service.costs = { _ in SavedPassphrase.Cost.minimum }
   }
   fileprivate func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
-    try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: peer ?? user))
+    var message = message
+    switch message {
+    case .proposal, .confirm: break
+    // What an administrator sends for the user has its own wrapper.
+    default: if peer?.uid == 0, !computer.usesTouchID { message = .asUser(user.uid, message) }
+    }
+    return try Wire.decode(
+      ServiceMessage.self, from: service.handle(Wire.encode(message), from: peer ?? user))
   }
   fileprivate func bytes(_ text: String) -> Data { Data(text.utf8) }
+  /// Who sets up: the user's own verified `secret` on a Mac, and an administrator elsewhere.
+  private var setter: Peer { computer.usesTouchID ? user : admin }
   @discardableResult
   private func change(_ proposal: Proposal) throws -> ServiceMessage {
-    let reply = try send(.request(.propose(proposal)))
+    let reply = try send(.request(.propose(proposal)), from: setter)
     guard case .proposed(let code) = reply else { return reply }
     return try confirm(code)
   }
@@ -520,9 +529,17 @@ class NoChipTests: XCTestCase {
     try setUpVault()
     let key = SoftwareAuthenticator()
     func sign(_ request: ServiceRequest) throws -> ServiceMessage {
-      guard case .challenge(let asked) = try send(.request(request)) else { throw Failure("Not asked") }
+      // A proposal is driven by the administrator off a Mac; a use stays with the user.
+      let on: Peer, message: ClientMessage
+      if case .propose(let proposal) = request {
+        (on, message) = (setter, .request(.propose(proposal)))
+      } else {
+        (on, message) = (user, .request(request))
+      }
+      guard case .challenge(let asked) = try send(message, from: on) else { throw Failure("Not asked") }
       return try send(
-        .proof(key.proof(asked, request: Wire.encode(ClientMessage.request(request)), uid: user.uid)))
+        .proof(key.proof(asked, request: Wire.encode(ClientMessage.request(request)), uid: user.uid)),
+        from: on)
     }
     guard case .proposed(let code) = try sign(.propose(key.proposal)) else {
       return XCTFail("Not proposed")

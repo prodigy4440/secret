@@ -636,13 +636,22 @@ package struct Vault: Sendable {
   }
 
   /// None if the settings are damaged, because then neither can be used.
-  func ways(uid: UserID) throws -> (signing: Bool, kind: SecurityKey.Kind?, passphrase: Bool) {
-    guard let vault = try open(uid) else { return (try !plain.keys(uid: uid).signing.isEmpty, nil, false) }
+  func ways(uid: UserID) throws -> (
+    signing: Bool, kind: SecurityKey.Kind?, passphrase: Bool, finger: Bool
+  ) {
+    guard let vault = try open(uid) else {
+      return (try !plain.keys(uid: uid).signing.isEmpty, nil, false, false)
+    }
     let settings = try vault.settingsOrNil()
     return try (
       settings?.signing != nil, settings?.signingKind,
-      settings?.passphrase != nil || vault.passphraseLock() != nil
+      settings?.passphrase != nil || vault.passphraseLock() != nil, settings?.finger == true
     )
+  }
+
+  func useFinger(uid: UserID) throws {
+    guard let vault = try open(uid) else { throw Failure("Only an encrypted vault can use a fingerprint") }
+    try change(vault) { $0.finger = true }
   }
 
   func replacePassphrase(_ new: SavedPassphrase, uid: UserID) throws {
@@ -655,30 +664,53 @@ package struct Vault: Sendable {
   /// Nothing could be approved any more without one of them.
   func checkCanRemove(_ way: Proposal, uid: UserID, on computer: any Computer) throws {
     guard try hasChip(uid: uid) else {
-      // A security key only approves there, so it can go. A Mac without a chip never has a key.
-      if way == .removeSigning, !computer.usesTouchID, try open(uid)?.settings().signing != nil { return }
+      // Anything but the passphrase only approves there, so it can go. A Mac without a chip has nothing else.
+      if !computer.usesTouchID, way != .removePassphrase, let settings = try open(uid)?.settings(),
+        way == .removeFinger ? settings.finger == true : settings.signing != nil
+      {
+        return
+      }
       throw Failure("Without a security chip, the vault needs its passphrase")
     }
-    let settings = try open(uid)?.settings()
-    guard let settings, settings.passphrase != nil else { throw Failure("There is no passphrase") }
-    // A key that cannot be used here can go, but does not count as a way that stays.
-    guard settings.signing != nil, way == .removeSigning || computer.signs(with: settings.signingKind) else {
-      let name = computer.usesTouchID ? "Touch ID" : "another way"
-      throw Failure(
-        way == .removeSigning
-          ? computer.usesTouchID ? "Touch ID is not set up" : "No key is set up"
-          : "The passphrase is the only way to approve. Set up \(name) first")
+    guard let settings = try open(uid)?.settings() else { throw Failure("There is no passphrase") }
+    let isThere: Bool, missing: String, only: String
+    switch way {
+    case .removeFinger:
+      isThere = settings.finger == true
+      missing = "No fingerprint reader is set up"
+      only = "The fingerprint reader is the only way to approve. Set up another way first"
+    case .removePassphrase:
+      isThere = settings.passphrase != nil
+      missing = "There is no passphrase"
+      only =
+        "The passphrase is the only way to approve. Set up \(computer.usesTouchID ? "Touch ID" : "another way") "
+        + "first"
+    default:
+      isThere = settings.signing != nil
+      missing = computer.usesTouchID ? "Touch ID is not set up" : "No key is set up"
+      only =
+        computer.usesTouchID
+        ? "There is no passphrase"
+        : "The key is the only way to approve. Set up a passphrase or another way first"
     }
+    guard isThere else { throw Failure(missing) }
+    // A way that cannot be used here can go, but does not count as one that stays.
+    let staying = [
+      way != .removeSigning && settings.signing != nil && computer.signs(with: settings.signingKind),
+      way != .removePassphrase && settings.passphrase != nil,
+      way != .removeFinger && settings.finger == true && computer.reader != nil,
+    ]
+    guard staying.contains(true) else { throw Failure(only) }
   }
 
   func remove(_ way: Proposal, uid: UserID, on computer: any Computer) throws {
     try checkCanRemove(way, uid: uid, on: computer)
     guard let vault = try open(uid) else { return }
     try change(vault) {
-      if way == .removeSigning {
-        ($0.signing, $0.signingHandle, $0.signingKind) = (nil, nil, nil)
-      } else {
-        $0.passphrase = nil
+      switch way {
+      case .removeSigning: ($0.signing, $0.signingHandle, $0.signingKind) = (nil, nil, nil)
+      case .removeFinger: $0.finger = nil
+      default: $0.passphrase = nil
       }
     }
   }
@@ -714,7 +746,7 @@ package struct Vault: Sendable {
     guard let lock = try vault.locks().first else { throw Damaged() }
     return UserKeys(
       signing: settings.signing ?? Data(), signingHandle: settings.signingHandle ?? Data(),
-      signingKind: settings.signingKind, unlocking: lock.unlocking,
+      signingKind: settings.signingKind, finger: settings.finger, unlocking: lock.unlocking,
       unlockingHandle: lock.handle)
   }
 
