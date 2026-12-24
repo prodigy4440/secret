@@ -1,0 +1,34 @@
+import Foundation
+import Glibc
+import LinuxCalls
+import VaultCore
+
+/// Who is at the other end of a connection. The kernel records it when they connect, so nothing they do
+/// or send later changes it.
+package struct Caller {
+  let uid: UserID
+  let process: Int32
+  /// Stays with that process, even if its number is used again. Nil before Linux 6.5.
+  private let handle: FileHandle?
+
+  /// Accepts only the installed program, which alone gets this group from the kernel.
+  package init(_ socket: Int32, group: gid_t) throws {
+    var process: pid_t = 0
+    var uid: uid_t = 0
+    var gid: gid_t = 0
+    guard secret_peer(socket, &process, &uid, &gid) == 0, gid == group, group != 0,
+      // Every program of a member of this group could look like the real one.
+      secret_peer_has_group(socket, group) == 0
+    else { throw Denied("Only the installed secret can use the service") }
+    (self.uid, self.process) = (uid, process)
+    let fd = secret_peer_pidfd(socket)
+    handle = fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+  }
+
+  /// Whether that process still exists, as far as this kernel can tell.
+  var isRunning: Bool {
+    guard let handle else { return true }
+    var state = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    return poll(&state, 1, 0) == 0
+  }
+}

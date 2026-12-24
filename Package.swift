@@ -23,7 +23,21 @@ import PackageDescription
       revision: "df01f95c89b1e93435419ed15ffd51c9d98293db")
   ]
   let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
-  let system: [Target] = []
+  #if os(Linux)
+    let system: [Target] = [
+      // A few kernel functions that Swift cannot call.
+      .target(name: "LinuxCalls"),
+      // The isolated service, its files and keys, and how it recognises the real program.
+      .target(name: "VaultLinux", dependencies: ["LinuxCalls", "VaultCore"]),
+      // Only for Integration/linux.sh.
+      .executableTarget(
+        name: "linux-check", dependencies: ["LinuxCalls", "VaultLinux"], path: "Integration/linux",
+        exclude: ["attack.c", "evil.c"]),
+      .testTarget(name: "VaultLinuxTests", dependencies: ["LinuxCalls", "VaultCore", "VaultLinux"]),
+    ]
+  #else
+    let system: [Target] = []
+  #endif
   let macTests: [Target.Dependency] = []
 #endif
 
