@@ -410,7 +410,7 @@ Install-Service "service software $me"
 $web = 'SecretWeb'
 New-Service $web -StartupType Manual -BinaryPathName "`"$installed\windows-check.exe`" web-service web-helper 64" | Out-Null
 & sc.exe config $web obj= "NT SERVICE\$web" | Write-Output
-& sc.exe sidtype $web restricted | Write-Output
+& sc.exe sidtype $web unrestricted | Write-Output
 & sc.exe privs $web SeChangeNotifyPrivilege | Write-Output
 function Web-Starts([string]$words = 'web-helper 64') {
   if ((Get-Service $web).Status -eq 'Running') { Stop-Service $web }
@@ -526,13 +526,31 @@ Write-Output '--- Websites'
 $site = "$env:ProgramData\SecretSite"
 New-Item -ItemType Directory $site | Out-Null
 $openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
-& cmd /c "`"$openssl`" req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout $site\key -out $site\site.crt >nul 2>nul"
-$authority = Import-Certificate "$site\site.crt" -CertStoreLocation Cert:\LocalMachine\Root
-$server = Start-Process python "-I $PSScriptRoot\linux\website.py $site\site.crt $site\key" -PassThru -NoNewWindow `
-  -RedirectStandardOutput "$site\log" -RedirectStandardError "$site\errors"
-Until { (Get-Content "$site\log" -Raw) -match 'port \d+' }
-$port = [regex]::Match((Get-Content "$site\log" -Raw), 'port (\d+)').Groups[1].Value
-$url = "https://localhost:$port"
+# An authority of its own, with a list of withdrawn certificates that Windows has to read.
+$list1 = 8089
+Set-Content -Encoding ASCII "$site\ca.cnf" "[ca]`ndefault_ca=d`n[d]`ndatabase=$($site -replace '\\', '/')/index`ndefault_md=sha256`n[req]`ndistinguished_name=n`n[n]`n"
+New-Item "$site\index" | Out-Null
+$new = 'req -x509 -newkey rsa:2048 -nodes -days 1'
+$name = "-CA $site\ca.crt -CAkey $site\ca.key -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE"
+foreach ($words in "$new -subj /CN=SecretCheck -keyout $site\ca.key -out $site\ca.crt",
+  "$new $name -keyout $site\bare.key -out $site\bare.crt",
+  "$new $name -addext crlDistributionPoints=URI:http://127.0.0.1:$list1/ca.crl -keyout $site\site.key -out $site\site.crt",
+  "ca -config $site\ca.cnf -gencrl -crldays 1 -keyfile $site\ca.key -cert $site\ca.crt -out $site\ca.pem",
+  "crl -in $site\ca.pem -outform DER -out $site\ca.crl") {
+  & cmd /c "`"$openssl`" $words >nul 2>nul"
+  if ($LASTEXITCODE -ne 0) { throw "openssl $words" }
+}
+$authority = Import-Certificate "$site\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+$servers = @(Start-Process python "-I -m http.server $list1 --bind 127.0.0.1 --directory $site" -PassThru -NoNewWindow `
+    -RedirectStandardOutput "$site\list-log" -RedirectStandardError "$site\list-errors")
+$ports = @{}
+foreach ($one in 'site', 'bare') {
+  $servers += Start-Process python "-I $PSScriptRoot\linux\website.py $site\$one.crt $site\$one.key" -PassThru -NoNewWindow `
+    -RedirectStandardOutput "$site\$one-log" -RedirectStandardError "$site\$one-errors"
+  Until { (Get-Content "$site\$one-log" -Raw) -match 'port \d+' }
+  $ports[$one] = [regex]::Match((Get-Content "$site\$one-log" -Raw), 'port (\d+)').Groups[1].Value
+}
+$url = "https://localhost:$($ports.site)"
 function Expect([string]$name, [string]$expected, [string]$words) {
   $reply = As-Service "web $words"
   Result $name ($reply -match $expected) $reply
@@ -543,11 +561,13 @@ function Helpers {
 }
 Expect 'it reads' '^web: fetched 200 .*GET' "GET $url/ 1"
 Expect 'it changes' 'succeeded.*POST' "POST $url/ 1"
-Expect 'it refuses a website that nobody vouches for' '^web: refused: ' "GET https://127.0.0.1:$port/ 1"
+Expect 'it refuses a website that nobody vouches for' '^web: refused: ' "GET https://127.0.0.1:$($ports.site)/ 1"
+# The README says so.
+Expect 'and one whose certificate does not say how to see whether it was withdrawn' '^web: refused: ' "GET https://localhost:$($ports.bare)/ 1"
 Refused 'an administrator cannot use it' 'UnauthorizedAccess' { Connect -name $web }
 Expect 'a redirect to a harmful address is a failure' '^web: refused: ' "GET $url/crash 1"
 Expect 'and unknown after a change' 'unknown\(' "POST $url/crash 1"
-Result 'it really was sent' ((Get-Content "$site\log" -Raw) -match 'POST /crash')
+Result 'it really was sent' ((Get-Content "$site\site-log" -Raw) -match 'POST /crash')
 $start = Get-Date
 Expect 'two at the same time' '^web: fetched 200 .* \| fetched 200 ' "GET $url/slow 2"
 $time = [int]((Get-Date) - $start).TotalSeconds
@@ -588,7 +608,7 @@ Stop-Service $web
 & sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
 Result 'it does not start with more rights' (-not (Web-Starts)) ''
 & sc.exe delete $web | Out-Null
-Stop-Process -Id $server.Id -Force
+$servers | Stop-Process -Force
 Remove-Item "Cert:\LocalMachine\Root\$($authority.Thumbprint)"
 Set-Service-Words "service software $me"
 

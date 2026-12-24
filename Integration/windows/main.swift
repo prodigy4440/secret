@@ -266,8 +266,9 @@ func spy(_ number: String) -> Never {
   while goesOn {
     if numbers.contains(thread.th32OwnerProcessID) {
       threads += 1
-      // Stop, read and change its registers, change the rights.
-      for right: DWORD in [0x2, 0x8, 0x10, 0x40000] {
+      // Stop, change its registers, let it use another token, change the rights. Reading the registers is
+      // possible, as Commands.c says.
+      for right: DWORD in [0x2, 0x10, 0x80, 0x40000] {
         if let open = OpenThread(right, false, thread.th32ThreadID) {
           found.append("thread right \(String(right, radix: 16))")
           CloseHandle(open)

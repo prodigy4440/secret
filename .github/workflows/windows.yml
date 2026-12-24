@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022]
+        os: [windows-2022, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -29,10 +29,15 @@ jobs:
           set kind=64
           if "%PROCESSOR_ARCHITECTURE%"=="ARM64" set kind=arm64
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars%kind%.bat"
-          cl /nologo /std:c11 /MT /D_CRT_SECURE_NO_WARNINGS /ISources\WindowsCalls\include Integration\trials\helper.c Sources\WindowsCalls\WindowsCalls.c user32.lib advapi32.lib ncrypt.lib || exit /b 1
-      - name: Helper
+          cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\identity.c user32.lib advapi32.lib secur32.lib || exit /b 1
+      - name: Identity
+        if: always()
         shell: powershell
-        run: Integration/trials/helper.ps1 -Program "$PWD\helper.exe"
+        run: Integration/trials/identity.ps1 -Program identity.exe
+      - name: Hello
+        if: always()
+        shell: powershell
+        run: Integration/trials/hello-attack.ps1
   windows:
     # Not while a trial is being worked on.
     if: ${{ !contains(github.event.head_commit.message, '[trial]') }}

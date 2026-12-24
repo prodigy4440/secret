@@ -202,7 +202,9 @@ package final class WebHost: ServicePart, @unchecked Sendable {
       else { continue }
       Thread { [self] in
         // Longer than the helper needs at most, and enough memory for the largest answer.
-        try? pipe.run(words, seconds: 60, memory: 512 << 20, stop: stopping)
+        do { try pipe.run(words, seconds: 60, memory: 512 << 20, stop: stopping) } catch {
+          win_log_error(wide(WebAccount.name), wide("A helper for websites could not start (\(error))"))
+        }
         lock.withLock { count -= 1 }
       }.start()
     }

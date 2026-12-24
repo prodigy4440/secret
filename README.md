@@ -49,6 +49,7 @@ Both ways install `~/.local/bin/secret`. Make sure `~/.local/bin` is on your PAT
 - **Windows does not let `secret` recognise itself.** Another program running as you can take over the real `secret` and get a value that you approved for it. Prefer broker-only entries.
 - **Use a standard account.** If your own account is an administrator, a harmful program can sometimes become administrator without asking, and then get around `secret`.
 - You cannot approve anything over Remote Desktop or SSH. For Remote Desktop, that refusal is not tested.
+- **Some websites inside a company do not work with broker-only entries.** Windows refuses a certificate if it cannot find out whether it was withdrawn.
 
 **Not tested:** Windows Hello with a face, finger or PIN, keys in a security chip (TPM), real security keys and fingerprint readers, anything special to Windows 11, the installer for ARM, that approvals are refused over Remote Desktop, and whether an approval can be forged as described above. The rest is tested on GitHub's computers with Windows Server 2022, with a stand-in for the security key.
 

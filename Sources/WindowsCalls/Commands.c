@@ -303,20 +303,29 @@ uint32_t win_run(win_text program, uint16_t *command, const uint16_t *environmen
 /// Only the system may open the helper or its threads. Without the last part, its account could always
 /// change this.
 static const wchar_t closed[] = L"D:P(A;;GA;;;SY)(A;;0x100000;;;OW)";
+/// The same for what the helper itself makes, such as its other threads. It must be able to look at its own
+/// tokens, or Windows makes no safe connection for it. For a thread, this only shows registers.
+static const wchar_t closed_later[] = L"D:P(A;;GA;;;SY)(A;;0x100008;;;OW)";
 
 /// This account at the lowest level. Windows does not let it change, read or stand in for anything of this
 /// program, although both have the same account. The service has no privileges that it could hand on.
-static uint32_t helper_token(PSECURITY_DESCRIPTOR access, HANDLE *token) {
+static uint32_t helper_token(HANDLE *token) {
   uint8_t sid[SECURITY_MAX_SID_SIZE];
   DWORD size = sizeof sid;
   TOKEN_MANDATORY_LABEL level = {.Label = {.Sid = sid, .Attributes = SE_GROUP_INTEGRITY}};
+  PSECURITY_DESCRIPTOR access;
   TOKEN_DEFAULT_DACL usual;
   BOOL present, is_default;
   const DWORD rights = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
   HANDLE own;
-  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &own)) return failed();
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(closed_later, SDDL_REVISION_1, &access, NULL))
+    return failed();
   uint32_t error = 0;
-  // The usual protection of a new thread comes from here.
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &own)) {
+    error = failed();
+    LocalFree(access);
+    return error;
+  }
   if (!DuplicateTokenEx(own, rights, NULL, SecurityAnonymous, TokenPrimary, token)) {
     error = failed();
     *token = NULL;
@@ -329,6 +338,7 @@ static uint32_t helper_token(PSECURITY_DESCRIPTOR access, HANDLE *token) {
     *token = NULL;
   }
   CloseHandle(own);
+  LocalFree(access);
   return error;
 }
 
@@ -350,7 +360,7 @@ uint32_t win_run_helper(
         closed, SDDL_REVISION_1, &access.lpSecurityDescriptor, NULL)) return failed();
   HANDLE job = new_job(JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY, memory);
   uint32_t error = job ? win_pipe_copy(pipe, &its) : failed();
-  if (!error) error = helper_token(access.lpSecurityDescriptor, &token);
+  if (!error) error = helper_token(&token);
   if (!error && !InitializeProcThreadAttributeList(list, 1, 0, &size)) error = failed();
   if (!error) {
     swprintf(

@@ -6,6 +6,7 @@
 - **The window for Windows Hello and security keys runs in your own account.** A program running as you can read what is being signed there. **Nobody has verified that such a program cannot change it to forge an approval.** On a Mac, that window is isolated.
 - **Windows does not let `secret` recognise itself.** Another program running as you can take over the real `secret` and get a value that you approved for it. Prefer broker-only entries.
 - **Use a standard account.** If your own account is an administrator, a harmful program can sometimes become administrator without asking, and then get around `secret`.
+- **Some websites inside a company do not work with broker-only entries.** Windows refuses a certificate if it cannot find out whether it was withdrawn.
 
 **Not tested**
 

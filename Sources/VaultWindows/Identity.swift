@@ -12,7 +12,8 @@ func readText(_ length: Int = 256, _ fill: (inout [UInt16]) -> UInt32) -> (error
   return (error, String(decoding: buffer.prefix { $0 != 0 }, as: UTF16.self))
 }
 
-/// The account that sends requests to websites. It has a network, but cannot open the vault.
+/// The account that sends requests to websites. It cannot open the vault. Its service has the type
+/// `unrestricted`, because Windows makes no safe connection for one that may write only its own files.
 package enum WebAccount {
   package static let name = "SecretWeb"
   package static let sid = "S-1-5-80-483946638-122068358-3381359883-3229547645-3011031164"
@@ -37,7 +38,7 @@ package enum ServiceAccount {
     var isRestricted: Int32 = 0
     var privileges: UInt32 = 0
     guard try current() == sid else { throw Failure("Only Windows starts the service") }
-    guard win_is_restricted_to(wide(sid), &isRestricted) == 0, isRestricted != 0,
+    guard win_is_restricted_to(wide(sid), &isRestricted) == 0, isRestricted != 0 || sid == WebAccount.sid,
       win_extra_privileges(&privileges) == 0, privileges == 0
     else { throw Failure("The service has more rights than it needs. Install it again") }
   }
