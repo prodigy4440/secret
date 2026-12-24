@@ -230,7 +230,11 @@ final class FilesTests: XCTestCase {
       let open = try hold(one, sharing: sharing)
       assertFailure(try write(new, one))
       assertFailure(try files.delete(one))
-      if sharing == 1 { XCTAssertEqual(try read(one), old) } else { assertFailure(try read(one)) }
+      if sharing == 1 {
+        XCTAssertEqual(try read(one), old)
+      } else {
+        assertFailure(try read(one))
+      }
       letGo(open)
       XCTAssertEqual(try read(one), old)
       XCTAssertEqual(try files.list(root), ["one"])

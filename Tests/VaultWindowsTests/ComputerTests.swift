@@ -39,8 +39,8 @@ final class ComputerTests: XCTestCase {
     XCTAssertNotEqual(computer.terminal(of: second.child), found)
 
     first.shell.terminate()
-    first.shell.waitUntilExit()
     XCTAssertTrue(eventually { computer.terminal(of: found.leader) == nil })
+    XCTAssertNotNil(WindowsComputer.processes()[first.child])
     XCTAssertNil(computer.terminal(of: first.child), "its shell is gone")
   }
 

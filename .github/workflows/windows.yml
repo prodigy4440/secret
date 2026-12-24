@@ -11,6 +11,11 @@ concurrency: windows-service
 
 jobs:
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shared part takes long, because each file is really put on the disk.
+        part: [service, vault]
     runs-on: windows-2022
     timeout-minutes: 35
     defaults:
@@ -27,16 +32,16 @@ jobs:
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
+      - name: Test the shared part with real files
+        if: matrix.part == 'vault'
+        run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
       - name: Test the Windows part
+        if: matrix.part == 'service'
         run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
         timeout-minutes: 5
       - name: Attack the service as another user
-        if: (success() || failure()) && steps.build.outcome == 'success'
+        if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'service'
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File Integration/windows.ps1 \
             -Program "$(cygpath -w "$(swift build -c release --show-bin-path)")\\windows-check.exe"
         timeout-minutes: 8
-      - name: Test the shared part with real files
-        if: (success() || failure()) && steps.build.outcome == 'success'
-        run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
-        timeout-minutes: 12
