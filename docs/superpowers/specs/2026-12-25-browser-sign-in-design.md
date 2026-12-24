@@ -1,6 +1,6 @@
 # Browser sign-in for agents (v0.9.0)
 
-Status: draft for the user's review. Baseline: `ec50a0f`.
+Status: approved by the user on 2026-12-25. Baseline: `ec50a0f`.
 
 ## Intent
 
@@ -25,6 +25,7 @@ Agents that control a browser need to sign in to sites. Today the user types the
 - Preventing accidental leaks is enough for the first version, with the limits stated in the README.
 - `secret` signs in with a tab of its own, a **clean tab**, even if some sites do not work at first.
 - The user's own Chrome comes first, with agents that use omp.
+- Codes are part of the first version. The user's Keycloak asks for a username and password, and in some cases a code.
 - Winning a race against omp's debugger is not good enough. omp has to leave the tab alone.
 
 ## What was measured
@@ -77,11 +78,11 @@ secret browser pair --name work            # Connects one Chrome profile, with a
 secret browser list
 secret browser remove work
 
-secret login site github --start https://app.example.com/ --sign-in https://sso.example.com/realms/staff/
+secret login edit github --start https://app.example.com/ --sign-in https://sso.example.com/realms/staff/
 secret access allow claude github --sign-in --browser work --expires 7d
 ```
 
-- `--start` is where the clean tab begins. `--sign-in` is the only place where the password may be filled. It is the same address if left out. More than one `--sign-in` needs one option each.
+- `--start` is where the clean tab begins. `--sign-in` is the only place where the password may be filled. It is the same address if left out. More than one `--sign-in` needs one option each. `--start ""` removes them all. It is part of `login edit`, because a new `login site` could be confused with a login called `site`.
 - An address must use HTTPS. Its scheme, host and port must match exactly, and the page's path must start with the given path, at a `/`. **The path matters for Keycloak**, where different realms share one host.
 - Setting an address needs an approval, because it decides where a password can go.
 - `--sign-in` on `access allow` is a new kind of grant, for a whole login. It gives neither the password nor a code to the agent. It names one paired profile.
@@ -165,12 +166,11 @@ One pull request each, each leaving `main` working:
 1. Addresses on logins, with backup and restore.
 2. The helper, pairing and the extension, which can only open a page and report.
 3. The approval, the fill and `secret_sign_in`, for a username and password.
-4. Codes, and a username and password on separate pages.
+4. Codes, and a username and password on separate pages. **The release waits for this part**, because the user's Keycloak asks for a code in some cases.
 5. Documentation, the independent review, the live check and the release.
 
 The change to omp goes to its own project first, because part 3 is of little use to omp users without it.
 
-## Open questions
+## Open question
 
-1. Does the user's Keycloak ask for a code, show the username first, or lead to another provider? This decides whether part 4 has to come with part 3.
-2. Is the extension published in the Chrome Web Store, or loaded by hand at first? The store keeps the ID and updates reliable but adds a review by Google.
+Is the extension published in the Chrome Web Store, or loaded by hand at first? The store keeps the ID and updates reliable but adds a review by Google.
