@@ -381,7 +381,7 @@ while read -r unit line; do
   # systemd gives lists in any order.
   [[ $(sorted "$found") = "$(sorted "${line#*=}")" ]] || wrong+="$unit: ${line%%=*} is \"$found\". "
 done < <(grep -v '^#' Integration/linux/units.txt)
-# The other way round: a new line has to be in that list too. `systemctl show` calls two settings something
+# The other way round: a new line has to be in that list too. `systemctl show` calls three settings something
 # else. The ones without a name in the list say nothing about protection, or are checked below.
 while IFS=: read -r file line; do
   unit=$(basename "$file")
@@ -395,6 +395,7 @@ while IFS=: read -r file line; do
       ;;
     ListenStream) setting=Listen ;;
     RuntimeMaxSec) setting=RuntimeMaxUSec ;;
+    TimeoutStopSec) setting=TimeoutStopUSec ;;
   esac
   grep -qF "$unit $setting=" Integration/linux/units.txt || wrong+="$unit: \"$line\" is not in units.txt. "
 done < <(grep -H '^[A-Za-z]*=' Linux/*)
