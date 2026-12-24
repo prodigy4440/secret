@@ -93,7 +93,7 @@ package struct ServiceKey {
     let options = ["--name=" + name, "--with-key=" + kind, "--tpm2-pcrs="]
     let locked: Data
     do {
-      locked = try run("/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret)
+      locked = try Command.check("/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret)
     } catch {
       guard !FileManager.default.fileExists(atPath: chip) else {
         // The passphrase alone would be weaker, so that must not happen by accident.
@@ -104,7 +104,7 @@ package struct ServiceKey {
       return .passphrase("This computer has no security chip")
     }
     // Before it is saved, because a vault may depend on it from then on.
-    guard try run("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked) == secret
+    guard try Command.check("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked) == secret
     else { throw Failure("The new key cannot be opened again") }
     let folder = file.deletingLastPathComponent(), files = DiskFiles()
     // An interrupted setup leaves one behind.
@@ -118,7 +118,7 @@ package struct ServiceKey {
 
   /// Why the service could not start, if systemd could not open its key.
   static func problem() -> String? {
-    let facts = try? run(
+    let facts = try? Command.check(
       "/usr/bin/systemctl", ["show", LinuxService.unit, "--property=Result,ExecMainStatus"])
     return facts.flatMap { problem(in: String(decoding: $0, as: UTF8.self)) }
   }
@@ -126,24 +126,5 @@ package struct ServiceKey {
   /// systemd ends a service with this number if it cannot prepare what the service was to be given.
   static func problem(in facts: String) -> String? {
     facts.split(separator: "\n").contains("ExecMainStatus=243") ? unopened : nil
-  }
-
-  private static func run(_ program: String, _ arguments: [String], input: Data = Data()) throws -> Data {
-    let process = Process(), given = Pipe(), output = Pipe()
-    process.executableURL = URL(fileURLWithPath: program)
-    process.arguments = arguments
-    // The current one may be closed to this user, and then nothing would start.
-    process.currentDirectoryURL = URL(fileURLWithPath: "/")
-    process.standardInput = given
-    process.standardOutput = output
-    process.standardError = FileHandle.nullDevice
-    try process.run()
-    // Little enough to fit, even if nobody reads it.
-    try? given.fileHandleForWriting.write(contentsOf: input)
-    try? given.fileHandleForWriting.close()
-    let result = try output.fileHandleForReading.readToEnd() ?? Data()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { throw Failure("\(program) failed") }
-    return result
   }
 }
