@@ -64,13 +64,15 @@ let usage = """
   secret delete NAME --yes        Remove an entry
   secret run --env KEY=NAME [--env KEY=NAME ...] -- COMMAND [ARGS...]
   secret run PROFILE -- COMMAND [ARGS...]    Read .secret.toml here
+  secret run --clean-env [--keep VARIABLE ...] (PROFILE | --env KEY=NAME ...) -- COMMAND [ARGS...]
+                                         Pass on only the credentials, a few basics and what you keep
   """
 
 func mappings(_ options: [String], config: () throws -> String) throws -> [String: String] {
   var result = [String: String]()
   func add(_ key: String, _ name: String) throws {
     try validate(name)
-    guard key.wholeMatch(of: #/[A-Za-z_][A-Za-z_0-9]*/#) != nil, result[key] == nil
+    guard CleanRun.isVariable(key), result[key] == nil
     else { throw Failure("Invalid or duplicate variable") }
     result[key] = name
   }
@@ -103,9 +105,11 @@ func mappings(_ options: [String], config: () throws -> String) throws -> [Strin
 
 func launch(_ args: [String], store: Store, places: Places) throws -> Never {
   guard let split = args.firstIndex(of: "--"), split + 1 < args.count else { throw Failure(usage) }
-  let refs = try mappings(Array(args[..<split])) {
+  let (clean, options) = try CleanRun.split(Array(args[..<split]))
+  let refs = try mappings(options) {
     try String(contentsOfFile: ".secret.toml", encoding: .utf8)
   }
+  var variables = try clean?.variables(credentials: Set(refs.keys))
   let command = args[(split + 1)...].map { strdup($0) } + [nil]
   guard command.dropLast().allSatisfy({ $0 != nil }) else {
     throw Failure("Cannot allocate arguments")
@@ -125,7 +129,10 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
   var values = try places.read(isolated, purpose)
   for name in login { values[name] = try store.read(name) }
   for (key, name) in refs {
-    guard let value = values[name], setenv(key, value, 1) == 0 else {
+    guard let value = values[name] else { throw Failure("Cannot set environment") }
+    if variables != nil {
+      variables?.append(Array("\(key)=\(value)".utf8CString))
+    } else if setenv(key, value, 1) != 0 {
       throw Failure("Cannot set environment")
     }
   }
@@ -137,6 +144,8 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
   // As late as possible, because the file can still be replaced until it starts.
   try checked?.repeatCheck()
   store.audit.finish("injected")
+  // Until here, secret itself needs the old one.
+  if let variables { try CleanRun.replaceEnvironment(variables) }
   if let checked { execv(checked.program.path, command) } else { execvp(command[0]!, command) }
   throw Failure("Cannot execute command")
 }

@@ -1,3 +1,4 @@
+#include <crt_externs.h>
 #include <readpassphrase.h>
 #include <libproc.h>
 #include <sys/stat.h>

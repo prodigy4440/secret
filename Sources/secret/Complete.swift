@@ -113,8 +113,19 @@ struct Completion {
       return try safeNames().map { current[...equals] + $0 }
     }
     if command == "init" { return ["--env"] }
-    if args.isEmpty { return ["--env"] + ((try? profiles()) ?? []) }
-    return args.first == "--env" ? ["--env", "--"] : ["--"]
+    if args.last == "--keep" {
+      // Only where `run` takes it.
+      guard let (clean, rest) = try? CleanRun.split(args.dropLast()), clean != nil, rest.isEmpty else {
+        return []
+      }
+      let used = Set(args)
+      return ProcessInfo.processInfo.environment.keys.filter { CleanRun.isVariable($0) && !used.contains($0) }
+    }
+    if args.isEmpty { return ["--clean-env", "--env"] + ((try? profiles()) ?? []) }
+    if let (clean, rest) = try? CleanRun.split(args), clean != nil, rest.isEmpty {
+      return ["--env", "--keep"] + ((try? profiles()) ?? [])
+    }
+    return args.contains("--env") ? ["--env", "--"] : ["--"]
   }
 
   private func grantOptions(_ used: [String]) -> [String] {

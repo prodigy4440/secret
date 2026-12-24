@@ -107,12 +107,14 @@ Design: `docs/superpowers/specs/2026-12-23-vault-design.md`.
 
 - [ ] Design and check how the service recognises the approved program, holds its keys and asks the user, and state what it cannot stop
 - [ ] Add the service, installer, approvals and agent checks, with attack checks and a live check
+- [ ] Keep credentials only in the vault. Before an uninstall, offer an encrypted backup or an export to the Secret Service, such as GNOME Keyring or KWallet
 - [ ] Publish a Linux release
 
 ## v0.8.3 — Windows
 
 - [ ] Design and check how the service recognises the approved program, holds its keys and asks the user, and state what it cannot stop
 - [ ] Add the service, installer, approvals and agent checks, with attack checks and a live check
+- [ ] Keep credentials only in the vault. Before an uninstall, offer an encrypted backup or an export to Windows Credential Manager
 - [ ] Publish a Windows release
 
 ## v0.9.0 — File-backed credentials
@@ -141,7 +143,7 @@ Design: `docs/superpowers/specs/2026-12-23-vault-design.md`.
 - [x] Choose a license (MIT)
 - [ ] Document troubleshooting, recovery and security boundaries
 - [ ] Pass an outside security review
-- [ ] Decide whether to keep login Keychain storage
+- [ ] Decide whether to keep login Keychain storage on macOS, or only as a place to export to before an uninstall
 - [ ] Consider Touch ID and a passphrase together for the most important credentials
 
 ## Current security boundary
