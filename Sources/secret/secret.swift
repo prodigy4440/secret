@@ -3,19 +3,23 @@ import VaultCore
 
 /// For the parts of the help about the login Keychain and the files of v0.7.0, which only a Mac has.
 private func mac(_ line: String) -> String { hasLoginKeychain ? line + "\n" : "" }
+/// Everywhere else, an administrator sets up how to approve, and no agent can use a credential yet.
+private func notMac(_ line: String) -> String { hasLoginKeychain ? "" : line + "\n" }
 
 let usage = """
   secret mcp                            Run the local stdio server
   secret access list | revoke UUID      Manage MCP workspace rules
   secret access revoke --all | --agent AGENT | --workspace FOLDER
-  secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
-                      [--minutes 0..15] [--expires 1h..90d]
+  \(mac("secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]"))\
+  \(mac("                    [--minutes 0..15] [--expires 1h..90d]"))\
+  \(notMac("secret access allow AGENT NAME [--expires 1h..90d]"))\
+  \(notMac("                                       Let an agent see this name. It cannot use a credential here"))\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
   secret add [NAME]                     Create a new credential interactively
   secret setup                          Choose detected agent skills interactively
-  secret agents verify                  Verify installed MCP client signatures
+  \(mac("secret agents verify                  Verify installed MCP client signatures"))\
   secret agents list [--json]           Check PATH and skill files
   secret agents install [AGENT...]      Link selected or detected skills
   secret doctor | version               Optional trailing --json
@@ -26,7 +30,9 @@ let usage = """
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials in an encrypted vault, away from other programs
-  secret service downgrade [--cancel]    Go back to \(Words.olderVersion) with your credentials
+  \(notMac("\(Words.enroll)"))\
+  \(notMac("                                       Set up or change how to approve: security key, finger, passphrase"))\
+  secret service downgrade\(hasLoginKeychain ? " [--cancel]" : "           ")    Go back to \(Words.olderVersion) with your credentials
   \(mac("secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"))\
   secret vault default [ask | session [--minutes N] | open]
                                          How often new credentials ask for approval
@@ -56,7 +62,7 @@ let usage = """
   secret backup FILE \(hasLoginKeychain ? "[--keychain]" : "            ")        Encrypt every credential to a new file
   secret restore FILE [--apply]\(hasLoginKeychain ? " [--keychain]" : "")   Preview by default, never overwrite.
   \(mac("                                       --keychain leaves out the service"))\
-  secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
+  secret protect NAME [HTTPS_URL]        Require \(hasLoginKeychain ? "biometrics" : "an approval"), optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
   secret completions zsh|bash|fish|powershell
