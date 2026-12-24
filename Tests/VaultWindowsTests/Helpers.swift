@@ -25,7 +25,7 @@ func temporaryFolder() -> URL {
   FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 }
 
-func wait(_ seconds: TimeInterval = 10, for condition: () -> Bool) -> Bool {
+func eventually(_ seconds: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
   let end = Date().addingTimeInterval(seconds)
   while !condition() {
     if Date() > end { return false }

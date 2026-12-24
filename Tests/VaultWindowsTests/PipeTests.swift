@@ -10,7 +10,7 @@ final class PipeTests: XCTestCase {
   private var root: URL!
   private var files: WindowsFiles!
   private var me: String!
-  private let name = "\\\\.\\pipe\\secret-test-\(UUID().uuidString)"
+  private let pipeName = "\\\\.\\pipe\\secret-test-\(UUID().uuidString)"
   private let keys = ChipKeys(
     provider: "Microsoft Software Key Storage Provider", name: "secret-test-\(UUID())")
   private let user = SoftwareKeys()
@@ -47,20 +47,21 @@ final class PipeTests: XCTestCase {
     service = Service(
       vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,
       computer: WindowsComputer(keys: self.keys))
-    host = PipeHost(service: service, accounts: accounts, keys: keys ?? self.keys, name: name, owner: me)
+    host = PipeHost(service: service, accounts: accounts, keys: keys ?? self.keys, name: pipeName, owner: me)
     host.seconds = 1
-    XCTAssertTrue(wait { (try? host.start()) != nil }, "the old host lets go of the name")
+    XCTAssertTrue(eventually { (try? host.start()) != nil }, "the old host lets go of the name")
   }
 
-  private func client() throws -> PipeClient { try PipeClient(name: name, owner: me, seconds: 10) }
-  private func raw() throws -> VaultWindows.Pipe { try .connect(name, owner: me, seconds: 5) }
+  private func client() throws -> PipeClient { try PipeClient(name: pipeName, owner: me, seconds: 10) }
+  private func raw() throws -> VaultWindows.Pipe { try .connect(pipeName, owner: me, seconds: 5) }
   private func names(_ reply: ServiceMessage) -> [String]? {
     if case .entries(let entries, _, _) = reply { return entries.map(\.name) }
     return nil
   }
   private func add(_ name: String) throws {
     XCTAssertEqual(
-      try client().send(.request(.add(name: name, value: "made-up", description: "", rule: "touch"))), .done)
+      try client().send(.request(.add(name: pipeName, value: "made-up", description: "", rule: "touch"))),
+      .done)
   }
 
   // MARK: Messages
@@ -101,13 +102,13 @@ final class PipeTests: XCTestCase {
   }
 
   func testTheNameCanBeTakenOnlyOnce() throws {
-    XCTAssertThrowsError(try VaultWindows.Pipe.listen(name, owner: me, first: true))
-    let second = PipeHost(service: service, accounts: accounts, keys: keys, name: name, owner: me)
+    XCTAssertThrowsError(try VaultWindows.Pipe.listen(pipeName, owner: me, first: true))
+    let second = PipeHost(service: service, accounts: accounts, keys: keys, name: pipeName, owner: me)
     XCTAssertThrowsError(try second.start())
   }
 
   func testOtherComputersAreRefused() throws {
-    let remote = name.replacingOccurrences(of: "\\\\.\\", with: "\\\\localhost\\")
+    let remote = pipeName.replacingOccurrences(of: "\\\\.\\", with: "\\\\localhost\\")
     XCTAssertThrowsError(try VaultWindows.Pipe.connect(remote, owner: me, seconds: 1))
   }
 
@@ -150,7 +151,7 @@ final class PipeTests: XCTestCase {
     else { return XCTFail("Not asked") }
     XCTAssertEqual(service.pending.count, 1)
     pipe = nil
-    XCTAssertTrue(wait { service.pending.isEmpty && host.connections(uid: 1000) == 0 })
+    XCTAssertTrue(eventually { service.pending.isEmpty && host.connections(uid: 1000) == 0 })
   }
 
   func testTooManyConnectionsCloseTheOldest() throws {
@@ -160,7 +161,7 @@ final class PipeTests: XCTestCase {
       XCTAssertEqual(names(try one.send(list)), [])
       idle.append(one)
     }
-    XCTAssertTrue(wait { host.connections(uid: 1000) == PipeHost.maximumConnections })
+    XCTAssertTrue(eventually { host.connections(uid: 1000) == PipeHost.maximumConnections })
     XCTAssertThrowsError(try idle[0].send(list))
     XCTAssertEqual(names(try idle.last!.send(list)), [])
   }

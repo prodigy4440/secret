@@ -14,7 +14,7 @@ final class ComputerTests: XCTestCase {
     shell.arguments = ["/c", "ping -n 60 127.0.0.1 >nul"]
     try shell.run()
     var child: Int32?
-    _ = wait {
+    _ = eventually {
       child = WindowsComputer.processes().values.first {
         $0.parent == UInt32(shell.processIdentifier)
       }.map { Int32($0.number) }
@@ -40,7 +40,7 @@ final class ComputerTests: XCTestCase {
 
     first.shell.terminate()
     first.shell.waitUntilExit()
-    XCTAssertTrue(wait { computer.terminal(of: found.leader) == nil })
+    XCTAssertTrue(eventually { computer.terminal(of: found.leader) == nil })
     XCTAssertNil(computer.terminal(of: first.child), "its shell is gone")
   }
 

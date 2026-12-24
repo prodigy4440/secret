@@ -216,7 +216,7 @@ final class FilesTests: XCTestCase {
     let one = file("one")
     try write(old, one)
     files.tries = 100
-    let open = try hold(one)
+    nonisolated(unsafe) let open = try hold(one)
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { letGo(open) }
     try write(new, one)
     XCTAssertEqual(try read(one), new)
