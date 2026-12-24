@@ -8,6 +8,8 @@ import VaultTesting
 
 final class SealedServiceOTPTests: ServiceOTPTests {
   override var sealing: Bool { true }
+
+  func testTheVaultIsEncrypted() { XCTAssertTrue(vault.sealing) }
 }
 
 class ServiceOTPTests: ServiceTestCase {
