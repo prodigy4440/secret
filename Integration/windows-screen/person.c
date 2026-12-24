@@ -175,10 +175,6 @@ static void one_command(wchar_t *line) {
         {.type = INPUT_KEYBOARD, .ki = {.wScan = *c, .dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP}}};
       if (SendInput(2, both, sizeof(INPUT)) != 2) fprintf(out, "typing: error %lu\n", GetLastError());
       Sleep(10);
-      // How much has arrived in the box that has the keyboard.
-      GUITHREADINFO now = {.cbSize = sizeof now};
-      GetGUIThreadInfo(GetWindowThreadProcessId(FindWindowW(L"secret-question", NULL), NULL), &now);
-      fprintf(out, "%d:%d ", now.hwndFocus ? GetDlgCtrlID(now.hwndFocus) : -1, (int)SendMessageW(now.hwndFocus, WM_GETTEXTLENGTH, 0, 0));
     }
   } else if (!wcscmp(command, L"press")) {
     find(desktop);
@@ -206,11 +202,6 @@ static void one_command(wchar_t *line) {
       press(VK_F13, 1);
     }
     fprintf(out, "%d of 20 keys\n", down);
-  } else if (!wcscmp(command, L"focus")) {
-    HWND window = find(desktop);
-    GUITHREADINFO now = {.cbSize = sizeof now};
-    GetGUIThreadInfo(GetWindowThreadProcessId(window, NULL), &now);
-    fprintf(out, "focus %d, active %d\n", now.hwndFocus ? GetDlgCtrlID(now.hwndFocus) : -1, window && now.hwndActive == window);
   } else if (!wcscmp(command, L"front")) {
     // Windows itself hides what is typed into a window with more rights, so for the control the keys go to
     // a window of the attacker's own level, such as a browser would have.

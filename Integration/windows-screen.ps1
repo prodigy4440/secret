@@ -187,7 +187,8 @@ $time = [int]((Get-Date) - $begun).TotalSeconds
 Result 'after a minute' ($time -gt 50 -and $time -lt 80) "$time s"
 
 Write-Output '--- The passphrase'
-$words = 'made-up words for tests'
+# Not `$words`, which is something else inside Ask.
+$passphrase = 'made-up words for tests'
 $one = Setup 'passphrase'
 $seen = Person 'question'
 Result 'setup asks for a new passphrase' ($seen -match 'Choose a passphrase') $seen
@@ -198,18 +199,18 @@ $null = Person 'control-press 86'
 $null = Person 'press 45'
 $count = Person 'count 102'
 Result 'nothing comes from the clipboard' ($count -eq '0') "$count characters"
-$null = Person "type $words"
+$null = Person "type $passphrase"
 $count = Person 'count 102'
-Result 'but from the keyboard' ($count -eq "$($words.Length)") "$count characters"
+Result 'but from the keyboard' ($count -eq "$($passphrase.Length)") "$count characters"
 $null = Person 'press 9'
 $null = Person 'type something else'
 $null = Person "click $use"
 Start-Sleep 1
 $seen = Person 'question'
 Result 'two different ones are noticed' ($seen -match 'note: They were different') $seen
-$null = Person "type $words"
+$null = Person "type $passphrase"
 $null = Person 'press 9'
-$null = Person "type $words"
+$null = Person "type $passphrase"
 $null = Person 'press 13'
 $seen = Person 'question'
 Result 'the change is confirmed' ($seen -match 'a new passphrase will approve requests') $seen
@@ -219,16 +220,12 @@ Result 'the passphrase is set up' ($reply -eq 'done') $reply
 Ask 'the key is removed' '^done$' { Person 'question'; $null = Person "click $confirm" } "setup $me remove-key"
 Ask 'a wrong passphrase is asked for again, and the right one approves' '^values' {
   Person 'question'
-  Person 'type something else again'
+  $null = Person 'type something else again'
   $null = Person "click $use"
   Start-Sleep 2
   Person 'question'
-  Person 'focus'
-  Person "type $words"
-  Person 'count 102'
+  $null = Person "type $passphrase"
   $null = Person 'press 13'
-  Start-Sleep 2
-  Person 'shown'
 }
 Result 'the screen said so' ($seen -match 'note: ') $seen
 Ask 'the last way stays' 'only way' { 'nobody is asked' } "setup $me remove-passphrase"
