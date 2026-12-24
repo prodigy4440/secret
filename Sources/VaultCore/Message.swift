@@ -199,6 +199,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case unlock(id: UUID, locks: [Data], unlockingHandle: Data)
   case limits(Limits)
   case ways(touchID: Bool, passphrase: Bool)
+  /// The same if a security key or Windows Hello is set up in place of Touch ID.
+  case waysWithKey(SecurityKey.Kind, passphrase: Bool)
   case notices([Notice])
   /// `lost` if earlier ones were damaged, `unreadable` if there are others that cannot be read now. One
   /// without a name is about backups, which ask for every decoy.

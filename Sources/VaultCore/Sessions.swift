@@ -25,6 +25,17 @@ package protocol Computer: Sendable {
   func secondsAsleep() -> Double
   /// Whether a security chip can keep the keys.
   var hasChip: Bool { get }
+  /// What can approve here in place of Touch ID. Empty on a Mac.
+  var securityKeys: Set<SecurityKey.Kind> { get }
+}
+
+extension Computer {
+  package var securityKeys: Set<SecurityKey.Kind> { [] }
+
+  /// Whether a key of this kind can approve here. Nil is Touch ID.
+  func signs(with kind: SecurityKey.Kind?) -> Bool {
+    kind.map(securityKeys.contains) ?? securityKeys.isEmpty
+  }
 }
 
 /// Knows nothing, so nothing is ever covered by an earlier approval.

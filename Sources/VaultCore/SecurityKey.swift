@@ -14,6 +14,13 @@ package enum SecurityKey {
     case securityKey = "security-key"
     /// Also needs a face, a finger or the PIN.
     case windowsHello = "windows-hello"
+
+    package var name: String {
+      switch self {
+      case .securityKey: return "this security key"
+      case .windowsHello: return "Windows Hello"
+      }
+    }
   }
 
   /// The name that a credential belongs to. No website can have it, so no browser ever signs for it.
