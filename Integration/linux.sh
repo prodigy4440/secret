@@ -453,6 +453,7 @@ expect "a passphrase can be prepared there" "proposed(" "$(ask create)"
 expect "a copy cannot even connect" "without the permission" "$(run "$copy" ask status)"
 root chmod 666 /run/secret.socket
 expect "and is refused if it could" "refused: " "$(run "$copy" raw /run/secret.socket "$number")"
+root chmod 660 /run/secret.socket
 expect "the folder is closed" "Permission denied" "$(run ls /var/lib/secret)"
 expect "and belongs to the service" "700 $service" "$(root stat -c '%a %U' /var/lib/secret)"
 main=$(systemctl show -P MainPID secret.service)
