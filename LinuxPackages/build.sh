@@ -17,7 +17,20 @@ programs=()
 for machine in ${MACHINES:-x86_64 aarch64}; do
   # Without symbols, which would only make it several times as large.
   options=(-c release --swift-sdk "$machine-swift-linux-musl" -Xlinker -s "$@")
-  swift build "${options[@]}" --product secret
+  # Swift's build planner (swift-package) crashes with a segfault (exit 139) now and then, before any of our
+  # code is compiled. It is not our bug and a clean repeat succeeds, so retry on 139 only, up to three times,
+  # with a fresh .build each time. Any other failure stops at once.
+  attempt=1
+  until swift build "${options[@]}" --product secret; do
+    rc=$?
+    if [ "$rc" -eq 139 ] && [ "$attempt" -lt 3 ]; then
+      echo "build.sh: swift build crashed (exit 139) on attempt $attempt for $machine; clearing .build and retrying" >&2
+      rm -rf .build
+      attempt=$((attempt + 1))
+    else
+      exit "$rc"
+    fi
+  done
   mkdir "$work/$machine"
   # Notes of the compiler and a number made from them. The program does not need them, and they are the only
   # part that differs from one build to the next.
