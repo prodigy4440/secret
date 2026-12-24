@@ -41,6 +41,17 @@ cd secret && ./install.sh
 
 Both ways install `~/.local/bin/secret`. Make sure `~/.local/bin` is on your PATH, then run `secret doctor`. `./smoke.sh` tests saving, reading and deleting with a throwaway entry.
 
+### Windows
+
+**Not released yet.** Windows comes with v0.8.3, and it protects less than a Mac:
+
+- **The window for Windows Hello and security keys runs in your own account.** A program running as you can read what is being signed there. Nobody has verified that such a program cannot change it to forge an approval. On a Mac, that window is isolated.
+- **Windows does not let `secret` recognise itself.** Another program running as you can take over the real `secret` and get a value that you approved for it. Prefer broker-only entries.
+- **Use a standard account.** If your own account is an administrator, a harmful program can sometimes become administrator without asking, and then get around `secret`.
+- You cannot approve anything over Remote Desktop or SSH.
+
+**Not tested:** Windows Hello with a face, finger or PIN, keys in a security chip (TPM), real security keys and fingerprint readers, anything special to Windows 11, the installer for ARM, and whether an approval can be forged as described above. The rest is tested on GitHub's computers with Windows Server 2022, with a stand-in for the security key.
+
 ## Quick start
 
 ```sh
