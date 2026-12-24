@@ -279,7 +279,7 @@ package struct Vault: Sendable {
       }
       return
     }
-    throw Failure("This Mac could not open the vault. Run secret service status")
+    throw Failure("This \(Words.computer) could not open the vault. Run secret service status")
   }
 
   /// Makes a converted vault the real one, unless the update can still be taken back.
@@ -298,7 +298,8 @@ package struct Vault: Sendable {
       case .revoke, .cancelDowngrade: break
       default:
         throw Failure(
-          "This is ready to go back to v0.7.0. To change something, run secret service downgrade --cancel")
+          "This is ready to go back to \(Words.olderVersion). To change something, run secret service downgrade --cancel"
+        )
       }
     }
     guard isArriving(vault) else { return }

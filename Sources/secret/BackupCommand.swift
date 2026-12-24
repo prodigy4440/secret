@@ -214,8 +214,9 @@ extension Places {
     if toLogin { explainLost(new) }
     if missingUsername {
       print(
-        "To add a username again, run secret login edit NAME --username TEXT. A password in the login "
-          + "Keychain needs secret move NAME/password --to service first.")
+        "To add a username again, run secret login edit NAME --username TEXT."
+          + (hasLoginKeychain
+            ? " A password in the login Keychain needs secret move NAME/password --to service first." : ""))
     }
     guard apply else { return print("Preview only. Add --apply to restore new entries.") }
     // The service keeps its own history. Names in the encrypted vault are not written outside it.
@@ -415,11 +416,12 @@ extension Places {
 
   /// Why an entry of the login Keychain does not fit in the vault. Nil if it does.
   private static func vaultRefuses(_ entry: BackupEntry) -> String? {
+    let elsewhere = hasLoginKeychain ? ". Add --keychain to restore it there" : ""
     guard entry.name.utf8.count <= Service.maximumName else {
-      return "Its name is longer than \(Service.maximumName) characters. Add --keychain to restore it there"
+      return "Its name is longer than \(Service.maximumName) characters\(elsewhere)"
     }
     guard (try? Service.check(description: entry.description)) != nil else {
-      return "Its description is too long or has several lines. Add --keychain to restore it there"
+      return "Its description is too long or has several lines\(elsewhere)"
     }
     return nil
   }
@@ -448,7 +450,9 @@ extension Places {
 
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
     guard !entries.isEmpty else { return }
-    print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
+    print(
+      "\(Words.approving) is unavailable. Until it works, secret cannot use these entries on this \(Words.computer):"
+    )
     for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
     try Self.accept("Type yes to restore anyway: ")
   }

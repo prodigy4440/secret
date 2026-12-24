@@ -1,0 +1,128 @@
+import Foundation
+
+/// What `secret` says to the service, the same on every system: opening the vault when it is locked, asking
+/// for approvals, and turning answers into errors. Each system only passes on one message and its answer.
+package final class ServiceClient {
+  /// Sends one message and waits for its answer, at most this long. Any error means that the service may or
+  /// may not have acted. Whatever the closure holds is released with the client, which closes the connection.
+  package typealias Exchange = (_ message: Data, _ seconds: TimeInterval) throws -> Data
+  package typealias Prove = (Challenge, Data) throws -> Proof
+  package typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data
+
+  private let exchange: Exchange
+  /// Opens the vault's index with the chip. Not used where the service does this itself.
+  package var openVault: (VaultLock) throws -> Data
+  /// Without a chip, asks for the passphrase that opens the vault. The note says what was wrong before.
+  package var askPassphrase: (_ note: String?) throws -> Data
+  package var clock: () -> TimeInterval
+  package static let noDesktop = "A passphrase needs a logged-in desktop session"
+  /// When asking for it last did not help. One command asks the service several things, and must not ask
+  /// the user again for each of them.
+  private var refused: TimeInterval?
+  /// Whether the user may be asked. Not for tab completion, where nobody would expect it.
+  package var asks = true
+  /// Tells the user about something that did not stop the request.
+  package var warn: (String) -> Void = {
+    try? FileHandle.standardError.write(contentsOf: Data("secret: \($0)\n".utf8))
+  }
+  /// Tab completion must not make the user wait.
+  package var seconds: TimeInterval = 30
+
+  /// `clock` keeps counting during sleep. It is `Service.clock`, which each system has.
+  package init(
+    clock: @escaping () -> TimeInterval, openVault: @escaping (VaultLock) throws -> Data,
+    askPassphrase: @escaping (_ note: String?) throws -> Data, exchange: @escaping Exchange
+  ) {
+    self.clock = clock
+    self.openVault = openVault
+    self.askPassphrase = askPassphrase
+    self.exchange = exchange
+  }
+
+  /// Opens the vault first if the service asks for it. That needs no approval, only this computer's chip or,
+  /// without one, the passphrase.
+  package func send(_ message: ClientMessage) throws -> ServiceMessage {
+    let reply = try exchange(message)
+    guard case .locked(let locks) = reply else { return reply }
+    let opened = try locks.contains { $0.unlockingHandle.isEmpty } ? typeToOpen() : open(locks)
+    if case .failed(let text, let denied) = opened { return .failed(text, denied: denied) }
+    let second = try exchange(message)
+    if case .locked = second { throw Failure("The vault could not be opened") }
+    return second
+  }
+
+  private func open(_ locks: [VaultLock]) throws -> ServiceMessage {
+    guard !locks.isEmpty else {
+      throw Failure("The vault is locked. Open it with secret list, and try again")
+    }
+    let keys = locks.compactMap { try? openVault($0) }
+    guard !keys.isEmpty else {
+      throw Failure("This \(Words.computer)'s security chip could not open the vault")
+    }
+    return try exchange(.open(keys: keys))
+  }
+
+  private func typeToOpen() throws -> ServiceMessage {
+    guard asks else { throw Failure("The vault is locked") }
+    if let refused, clock() < refused + 10 { throw Denied("Authentication failed") }
+    var note: String?
+    var reply = try exchange(.askingForPassphrase)
+    while true {
+      if case .failed = reply { refused = clock() }
+      guard reply == .wrongPassphrase || note == nil && reply == .done else { return reply }
+      let typed: Data
+      do { typed = try askPassphrase(note) } catch {
+        refused = clock()
+        // Nobody closed a window that could not open.
+        if (error as? Denied)?.description != Self.noDesktop { _ = try? exchange(.notTyped) }
+        throw error
+      }
+      reply = try exchange(.unlock(typed))
+      guard reply != .done else { return reply }
+      note = "That was not the right passphrase."
+    }
+  }
+
+  private func exchange(_ message: ClientMessage) throws -> ServiceMessage {
+    let data = try Wire.encode(message)
+    guard let reply = try? exchange(data, seconds),
+      let answer = try? Wire.decode(ServiceMessage.self, from: reply)
+    else { throw Unanswered() }
+    return answer
+  }
+
+  /// Sends a request and, if the service asks, the user's approval of it.
+  package func perform(
+    _ request: ServiceRequest, prove: Prove, unlock: Unlock
+  ) throws -> ServiceMessage {
+    let message = ClientMessage.request(request)
+    var reply = try send(message)
+    if case .challenge = reply {
+      // A wrong passphrase brings the same question again.
+      while case .challenge(let challenge) = reply {
+        let proof: Proof
+        do { proof = try prove(challenge, Wire.encode(message)) } catch {
+          _ = try? send(.cancel)
+          throw error
+        }
+        reply = try send(.proof(proof))
+      }
+    } else if case .unlock(let id, let locks, let handle) = reply {
+      let keys: [Data]
+      do { keys = try locks.map { try unlock($0, handle) } } catch {
+        _ = try? send(.cancel)
+        throw error
+      }
+      reply = try send(.unlocked(id: id, keys: keys))
+    }
+    if case .warning(let text, let rest) = reply {
+      warn(text)
+      reply = rest
+    }
+    if case .failed(let text, let denied) = reply {
+      if denied { throw Denied(text) }
+      throw Failure(text)
+    }
+    return reply
+  }
+}
