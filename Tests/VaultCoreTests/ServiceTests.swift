@@ -813,8 +813,8 @@ class ServiceTests: ServiceTestCase {
     XCTAssertEqual(try send(.status), .status(version: VaultCore.version, enrolled: true, entries: 1))
     let asked = try challenge(.check)
     // An encrypted vault can also be approved with a passphrase.
-    let way = sealing ? "approving" : "Touch ID"
-    XCTAssertEqual(asked.text, "check that \(way) works with isolated credentials")
+    XCTAssertEqual(
+      asked.text, sealing ? "check that approving works with isolated credentials" : Words.check)
     assertDenied(try send(.proof(Proof(id: asked.id, signature: Data(count: 64), keys: []))))
     XCTAssertEqual(try approve(.check), .done)
     XCTAssertEqual(try names(), ["a"])

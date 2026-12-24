@@ -31,6 +31,8 @@ PASS = "a made-up passphrase"
 ENROLL = f"sudo secret service enroll {USER}"
 VALUES = ["made-up-value-1", "made-up-value-2", "made-up-token", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]
 UNITS = ["secret.socket", "secret-web.socket", "secret.service"]
+# What other tests did before does not count.
+BEGAN = int(time.time())
 failed = []
 started = []
 
@@ -558,7 +560,7 @@ def sessions():
     root("systemctl", "restart", "secret.service")
     expect("a new start of the service locks it", ["vault is locked", VALUES[0]] + asks,
            a.run("secret get new/TOKEN", TYPE, status=0))
-    lines = root("journalctl", "-u", "secret.service", "--no-pager", "-o", "cat")
+    lines = root("journalctl", "-u", "secret.service", f"--since=@{BEGAN}", "--no-pager", "-o", "cat")
     check("the service runs with its restrictions", "error" not in lines.lower(), lines)
     c = Terminal(OTHER)
     expect("another user sees nothing", "enroll", c.run("secret get new/TOKEN; secret service status", status=0))
