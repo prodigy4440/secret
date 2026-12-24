@@ -109,11 +109,13 @@ final class InboxTests: XCTestCase {
     for line in [request("1"), request("2"), request("3"), cancel("2"), request("4")] { open.send(line) }
     XCTAssertEqual(try XCTUnwrap(waiting.next()).line, request("1"))
     settle { waiting.untaken.last == self.request("4") }
-    XCTAssertEqual(waiting.untaken, [request("3"), request("4")])
+    // Before the client goes, because then all of them count as given up.
+    let untaken = waiting.untaken
+    XCTAssertEqual(untaken, [request("3"), request("4")])
     open.send(nil)
 
     let later = Feed()
-    let next = Inbox(first: waiting.untaken) { take in while let line = later.read(), take(line) {} }
+    let next = Inbox(first: untaken) { take in while let line = later.read(), take(line) {} }
     later.send(cancel("4"))
     XCTAssertEqual(try XCTUnwrap(next.next()).line, request("3"))
     let last = try XCTUnwrap(next.next())
