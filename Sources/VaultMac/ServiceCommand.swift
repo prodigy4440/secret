@@ -1,16 +1,22 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// `secret service ...`. The user's half: it explains, asks and approves, and never runs as root.
-enum ServiceCommand {
+package enum ServiceCommand {
+  /// Questions at the end of setup and of an update. They need the commands, which this part cannot use.
+  private static var setUpVault: () throws -> Void = {}
+  private static var offerImport: () throws -> Void = {}
+
   static let usage =
     "secret service install | status | check | update [--no-import] | enroll"
     // The files of v0.7.0 know only Touch ID.
     + (Platform.sealing ? " [--touch-id | --passphrase | --remove-touch-id | --remove-passphrase]" : "")
     + " | uninstall"
 
-  static func run(_ args: [String]) throws {
+  package static func run(
+    _ args: [String], setUpVault: @escaping () throws -> Void, offerImport: @escaping () throws -> Void
+  ) throws {
+    (self.setUpVault, self.offerImport) = (setUpVault, offerImport)
     switch args {
     case ["install"]: try install()
     case ["status"]: try status()
@@ -157,7 +163,7 @@ enum ServiceCommand {
 
   /// The service is already installed, so a problem here must not look like a failed installation.
   private static func finishSetup() {
-    do { try Places(Store()).setUpVault() } catch {
+    do { try setUpVault() } catch {
       print("\(error)")
       print("The service works. To continue later, run secret vault default and secret vault import")
     }
@@ -168,11 +174,10 @@ enum ServiceCommand {
     guard Platform.sealing else { return }
     let later = "To move what is in the login Keychain into the vault, run secret vault import"
     do {
-      let store = Store()
-      guard try !store.names().isEmpty else { return }
+      guard try !Store().names().isEmpty else { return }
       // Without a terminal, nobody could answer.
       guard isatty(STDIN_FILENO) == 1 else { return print(later) }
-      try Move(places: Places(store)).offerImport()
+      try offerImport()
     } catch {
       print("\(error)")
       print("The update is finished. \(later)")

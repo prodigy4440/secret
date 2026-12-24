@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// Moving login entries into the encrypted vault, with `secret move`, `secret vault import` and setup.
 extension Move {
@@ -118,6 +117,18 @@ extension Move {
     guard !plan.moving.isEmpty else { return print("Nothing can be moved.") }
     guard apply else { return print("Preview only. Add --apply to move them into the vault.") }
     try start(plan.moving)
+  }
+
+  /// `secret vault forget-old`.
+  static func forgetOld() throws {
+    let client = try ServiceClient.installed()
+    if case .names(let names) = try client.send(.request(.leftBehind)), !names.isEmpty {
+      print("Only the older files have a version of these. It will be gone for good:")
+      for name in names { print("  " + name) }
+    }
+    let reply = try client.perform(.forgetOld) { try Platform.prove($0, request: $1) }
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    print("The files from v0.7.0 were deleted.")
   }
 
   /// At the end of setup.
@@ -273,62 +284,5 @@ extension Move {
     try Platform.reached(.ended)
     try store.delete(name)
     try Platform.reached(.deleted)
-  }
-}
-
-extension AccessRule {
-  /// What allows the same again, for as long. Nil if this has already ended.
-  var command: String? {
-    guard active(at: Date()) else { return nil }
-    var words = ["secret access allow", agent.rawValue, name]
-    switch kind {
-    case .metadata: break
-    case .check: words.append("--broker")
-    case .fetch: words.append("--fetch " + (fields?.paths.joined(separator: ",") ?? ""))
-    // The definition was in a file of the user.
-    case .action: words.append("--action FILE")
-    case .otp: words.append("--otp")
-    }
-    if minutes > 0 { words.append("--minutes \(minutes)") }
-    if let created, let expires {
-      let hours = Int(expires.timeIntervalSince(created) / 3600)
-      words.append("--expires " + (hours % 24 == 0 ? "\(hours / 24)d" : "\(hours)h"))
-    }
-    return words.joined(separator: " ")
-  }
-}
-
-extension Places {
-  /// For `doctor`.
-  func recommendVault() {
-    guard isInstalled else { return print("Vault: not set up. Run secret service install") }
-    guard let count = try? store.names().count, count > 0 else { return }
-    print(
-      "Vault: \(count) credential\(count == 1 ? " is" : "s are") still in the login Keychain. "
-        + "Run secret vault import")
-  }
-
-  /// The last questions of setup. The service is installed by then.
-  func setUpVault() throws {
-    print(
-      """
-
-      How should new credentials open?
-        1  Ask once in each terminal, and again after 15 minutes (recommended)
-        2  Ask every time
-      With 1, any program in that terminal can use the credential until then, also an agent. For anything
-      valuable, ask every time. Names with prod or production, and codes, always do.
-      """)
-    print("Type a number, or press Return for 1: ", terminator: "")
-    fflush(stdout)
-    switch readLine() {
-    case "", "1":
-      let limits = Limits(mode: .session, minutes: 15)
-      try change(.setDefault(limits))
-      print("New credentials: \(limits.text)")
-    case "2": break
-    default: throw Denied("Cancelled")
-    }
-    try Move(places: self).offerImport()
   }
 }

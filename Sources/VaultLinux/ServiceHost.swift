@@ -65,7 +65,8 @@ package final class ServiceHost: @unchecked Sendable {
       }
       let connection = Connection(socket)
       // An administrator can change the setting at any time.
-      guard (try? Protection.check(setting)) != nil, let caller = try? Caller(socket, group: group) else {
+      guard (try? Protection.check(setting)) != nil, let caller = try? VerifiedCaller(socket, group: group)
+      else {
         continue
       }
       let peer = Peer(uid: caller.uid, connection: UUID(), process: caller.process)
@@ -97,7 +98,7 @@ package final class ServiceHost: @unchecked Sendable {
     return accepted
   }
 
-  private func serve(_ connection: Connection, _ caller: Caller, _ peer: Peer) {
+  private func serve(_ connection: Connection, _ caller: VerifiedCaller, _ peer: Peer) {
     // One message at a time. The client also waits for each answer.
     while let message = try? connection.receive(limit: Wire.limit, start: nil, seconds: messageSeconds),
       // Its number could already belong to a program in another terminal.

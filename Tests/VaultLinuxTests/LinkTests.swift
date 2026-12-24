@@ -178,12 +178,12 @@ final class LinkTests: XCTestCase {
     defer { close(listener) }
     let connection = try Connection.open(root.appendingPathComponent("own").path, account: getuid())
     let accepted = Connection(secret_accept(listener))
-    let caller = try Caller(accepted.socket, group: nil)
+    let caller = try VerifiedCaller(accepted.socket, group: nil)
     XCTAssertEqual(caller.uid, getuid())
     XCTAssertEqual(caller.process, getpid())
     XCTAssertTrue(caller.isRunning)
-    XCTAssertThrowsError(try Caller(accepted.socket, group: getgid() + 1))
-    XCTAssertThrowsError(try Caller(accepted.socket, group: 0))
+    XCTAssertThrowsError(try VerifiedCaller(accepted.socket, group: getgid() + 1))
+    XCTAssertThrowsError(try VerifiedCaller(accepted.socket, group: 0))
     XCTAssertThrowsError(try Connection.open(root.appendingPathComponent("own").path, account: getuid() + 1))
     withExtendedLifetime(connection) {}
   }

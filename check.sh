@@ -8,6 +8,12 @@ if grep -rnE --include='*.swift' '(^|[[:space:];])import[[:space:]]' Sources/Vau
   echo "Sources/VaultCore may import only Foundation, Argon2, CryptoKit and Crypto." >&2
   exit 1
 fi
+# The commands reach each system only through its own part, which System.swift chooses.
+if grep -rnE --include='*.swift' '^ *(@[_a-z]+ +)*import +[A-Z]' Sources/secret |
+  grep -vE '^Sources/secret/System\.swift:|:[0-9]+: *import (Foundation|VaultCore)$'; then
+  echo "Sources/secret may import only Foundation and VaultCore, except in System.swift." >&2
+  exit 1
+fi
 (cd Sources/Argon2 && shasum -a 256 -c --quiet SHA256SUMS) || {
   echo "Sources/Argon2 must stay exactly as its authors published it." >&2
   exit 1

@@ -2,15 +2,18 @@
 import PackageDescription
 
 // macOS uses CryptoKit and downloads nothing. Other systems use the same functions from Swift Crypto,
-// and build only the shared part.
+// and Windows builds only the shared part.
 #if os(macOS)
   let dependencies: [Package.Dependency] = []
   let crypto: [Target.Dependency] = []
   let system: [Target] = [
     .target(name: "Prompt"),
+    // What macOS and Linux do the same way.
+    .target(name: "VaultUnix", dependencies: ["Prompt", "VaultCore"]),
+    .testTarget(name: "VaultUnixTests", dependencies: ["VaultCore", "VaultUnix"]),
     // Keychain, Touch ID, the security chip and the isolated service.
-    .target(name: "VaultMac", dependencies: ["Prompt", "VaultCore"]),
-    .executableTarget(name: "secret", dependencies: ["Prompt", "VaultCore", "VaultMac"]),
+    .target(name: "VaultMac", dependencies: ["Prompt", "VaultCore", "VaultUnix"]),
+    .executableTarget(name: "secret", dependencies: ["VaultCore", "VaultMac"]),
     .testTarget(
       name: "secretTests", dependencies: ["secret", "VaultCore", "VaultMac", "VaultTesting"]),
   ]
@@ -23,12 +26,19 @@ import PackageDescription
       revision: "df01f95c89b1e93435419ed15ffd51c9d98293db")
   ]
   let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
+  // Windows has only the shared part until it has a part of its own.
   #if os(Linux)
     let system: [Target] = [
+      .target(name: "VaultUnix", dependencies: ["VaultCore"]),
+      .testTarget(name: "VaultUnixTests", dependencies: ["VaultCore", "VaultUnix"]),
       // A few kernel functions that Swift cannot call.
       .target(name: "LinuxCalls"),
       // The isolated service, its files and keys, and how it recognises the real program.
-      .target(name: "VaultLinux", dependencies: ["LinuxCalls", "VaultCore"] + crypto),
+      .target(name: "VaultLinux", dependencies: ["LinuxCalls", "VaultCore", "VaultUnix"] + crypto),
+      .executableTarget(
+        name: "secret", dependencies: ["VaultCore", "VaultLinux"],
+        // Only for the login Keychain. NoKeychain.swift takes their place.
+        exclude: ["Move.swift", "Import.swift"]),
       // Only for Integration/linux.sh.
       .executableTarget(
         name: "linux-check", dependencies: ["LinuxCalls", "VaultLinux"], path: "Integration/linux",

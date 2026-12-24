@@ -4,7 +4,7 @@ import VaultCore
 
 /// Who is at the other end of a connection. The kernel records it when they connect, so nothing they do
 /// or send later changes it.
-package struct Caller {
+package struct VerifiedCaller {
   let uid: UserID
   let process: Int32
   /// Stays with that process, even if its number is used again. Nil before Linux 6.5.

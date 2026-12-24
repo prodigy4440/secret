@@ -382,3 +382,9 @@ package enum Wire {
     return envelope.body
   }
 }
+
+/// The service may or may not have acted on the message.
+package struct Unanswered: Error, CustomStringConvertible {
+  package init() {}
+  package let description = "The secret service did not answer. Run secret service status"
+}

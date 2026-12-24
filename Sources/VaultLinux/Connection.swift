@@ -25,7 +25,7 @@ package final class Connection: @unchecked Sendable {
     let connection = Connection(try stream())
     guard try withAddress(path, { Foundation.connect(connection.socket, $0, $1) }) == 0 else {
       switch errno {
-      case EPERM, EACCES: throw Denied(Program.sandboxed)
+      case EPERM, EACCES: throw Denied(ThisProgram.sandboxed)
       default: throw NotRunning()
       }
     }

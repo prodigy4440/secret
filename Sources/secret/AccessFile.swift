@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 struct AccessFile {
   let directory: URL
@@ -84,7 +83,7 @@ struct AccessFile {
       }
       let label = rule.map { "/\($0.agent.rawValue)/\($0.workspace.label)" } ?? ""
       try? audit.begin("revoke" + label, rule?.name ?? "damaged-grant", native: false)
-      if unlink(url.path) == 0 { count += 1 } else { failed.append(url.path) }
+      if UserFiles.remove(url.path) { count += 1 } else { failed.append(url.path) }
     }
     guard failed.isEmpty else {
       throw Failure("Could not remove \(failed.joined(separator: ", ")). Remove it yourself")
@@ -143,10 +142,32 @@ struct AccessFile {
     try insert(rule)
     // Checked after saving: a revocation either sees the new file, or is noticed here.
     guard lastRevocation() == before else {
-      unlink(file(rule.id).path)
+      _ = UserFiles.remove(file(rule.id).path)
       throw revoked
     }
     for old in expired { try FileManager.default.removeItem(at: file(old.id)) }
     print("Allowed \(rule.id)")
+  }
+}
+
+extension AccessRule {
+  /// What allows the same again, for as long. Nil if this has already ended.
+  var command: String? {
+    guard active(at: Date()) else { return nil }
+    var words = ["secret access allow", agent.rawValue, name]
+    switch kind {
+    case .metadata: break
+    case .check: words.append("--broker")
+    case .fetch: words.append("--fetch " + (fields?.paths.joined(separator: ",") ?? ""))
+    // The definition was in a file of the user.
+    case .action: words.append("--action FILE")
+    case .otp: words.append("--otp")
+    }
+    if minutes > 0 { words.append("--minutes \(minutes)") }
+    if let created, let expires {
+      let hours = Int(expires.timeIntervalSince(created) / 3600)
+      words.append("--expires " + (hours % 24 == 0 ? "\(hours / 24)d" : "\(hours)h"))
+    }
+    return words.joined(separator: " ")
   }
 }

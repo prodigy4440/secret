@@ -1,16 +1,13 @@
 import Foundation
 import VaultCore
 
-/// The service may or may not have acted on the message.
-package struct Unanswered: Error, CustomStringConvertible {
-  package let description = "The secret service did not answer. Run secret service status"
-}
-
 /// The client's side of one connection.
 package final class ServiceClient {
   private let connection: Connection
   private let lock = NSLock()
   private var isBroken = false
+  /// Whether the user may be asked for something. Not for tab completion, which nobody would expect to ask.
+  package var asks = true
   /// Tab completion must not make the user wait.
   package var seconds: TimeInterval = 30
 
@@ -20,7 +17,7 @@ package final class ServiceClient {
   /// works only once, and has to come before it starts another program.
   package static func installed(_ path: String = LinuxService.socket) throws -> ServiceClient {
     do {
-      return ServiceClient(try Program.connect(to: path, account: LinuxService.account(path)))
+      return ServiceClient(try ThisProgram.connect(to: path, account: LinuxService.account(path)))
     } catch let error as Connection.NotRunning {
       throw Failure(ServiceKey.problem() ?? error.description)
     }

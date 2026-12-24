@@ -38,22 +38,22 @@ case "listen" where arguments.count == 3:
     print("listening")
     while true {
       let connection = Connection(accept(socket, nil, nil))
-      let isReal = (try? Caller(connection.socket, group: gid_t(arguments[2])!)) != nil
+      let isReal = (try? VerifiedCaller(connection.socket, group: gid_t(arguments[2])!)) != nil
       try? connection.send(Data((isReal ? "made-up-value" : "not recognised").utf8), seconds: 5)
     }
   }
 case "hello" where arguments.count == 3:
   // What the real program does.
   attempt {
-    _ = try Program.prepare()
-    let connection = try Program.connect(to: arguments[1], account: UserID(arguments[2])!)
+    _ = try ThisProgram.prepare()
+    let connection = try ThisProgram.connect(to: arguments[1], account: UserID(arguments[2])!)
     print(String(decoding: try connection.receive(limit: 100, start: 5, seconds: 5), as: UTF8.self))
   }
 case "steps" where arguments.count == 3, "bare-steps" where arguments.count == 3:
   // The same, slowly. `bare-steps` relies only on what Linux does by itself.
   attempt {
     let isBare = arguments[0] == "bare-steps"
-    if !isBare { _ = try Program.prepare() }
+    if !isBare { _ = try ThisProgram.prepare() }
     pause("started")
     let connection = try Connection.open(arguments[1], account: UserID(arguments[2])!)
     let value = try connection.receive(limit: 100, start: 5, seconds: 5)
@@ -61,7 +61,7 @@ case "steps" where arguments.count == 3, "bare-steps" where arguments.count == 3
     // Another thread must lose the group too.
     let thread = Thread { sleep(1000) }
     thread.start()
-    if isBare { _ = secret_drop_group() } else { Program.giveUpGroup() }
+    if isBare { _ = secret_drop_group() } else { ThisProgram.giveUpGroup() }
     pause("dropped")
     withExtendedLifetime((connection, value)) {}
   }
@@ -77,8 +77,8 @@ case "fork" where arguments.count == 1:
 case "child" where arguments.count == 5:
   // Starts another program after connecting, as `secret run` does.
   attempt {
-    _ = try Program.prepare()
-    let connection = try Program.connect(to: arguments[1], account: UserID(arguments[2])!)
+    _ = try ThisProgram.prepare()
+    let connection = try ThisProgram.connect(to: arguments[1], account: UserID(arguments[2])!)
     let child = Process()
     child.executableURL = URL(fileURLWithPath: arguments[3])
     child.arguments = [arguments[4], arguments[1], arguments[2]]
@@ -101,8 +101,8 @@ case "files" where arguments.count == 3:
 case "number" where arguments.count == 3:
   // Without input and output, the connection must not take their place.
   attempt {
-    _ = try Program.prepare()
-    let connection = try Program.connect(to: arguments[1], account: UserID(arguments[2])!)
+    _ = try ThisProgram.prepare()
+    let connection = try ThisProgram.connect(to: arguments[1], account: UserID(arguments[2])!)
     exit(connection.socket > 2 ? 10 : 11)
   }
 case "raw" where arguments.count == 3:
@@ -114,7 +114,7 @@ case "raw" where arguments.count == 3:
 case "service" where arguments == ["service", "run"]:
   attempt { try LinuxService.serve(web: noNetwork) }
 case "key" where arguments.count == 2:
-  Program.giveUpGroup()
+  ThisProgram.giveUpGroup()
   attempt { print(try ServiceKey.setUp(lockedWith: arguments[1])) }
 case "enroll" where arguments.count == 2:
   // Needs the same account, folder and key as the service.
@@ -126,7 +126,7 @@ case "enroll" where arguments.count == 2:
   }
 case "ask" where arguments.count == 2:
   attempt {
-    _ = try Program.prepare()
+    _ = try ThisProgram.prepare()
     let client = try ServiceClient.installed()
     client.seconds = 60
     switch arguments[1] {

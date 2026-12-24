@@ -4,7 +4,7 @@ import VaultCore
 
 /// What the installed `secret` does with its special group. Every start calls `prepare` first, and then
 /// `connect`, or `giveUpGroup` if it needs no service. Until then it must not start another program.
-package enum Program {
+package enum ThisProgram {
   /// All that this program itself needs to know. Libraries read other variables, some of which name
   /// files to load.
   static let kept: Set = ["HOME", "LANG", "TERM"]

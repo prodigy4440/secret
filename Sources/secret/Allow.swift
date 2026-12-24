@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 struct AllowRequest: Equatable {
   let agent: Client
@@ -40,29 +39,12 @@ extension GrantFilter {
       guard let agent = Client(rawValue: args[1]) else { return nil }
       self = .agent(agent)
     case ("--workspace", 2):
-      let path = Self.realPath(args[1])
-      var info = stat()
-      let found = stat(path, &info) == 0
-      self = .workspace(
-        Workspace(
-          path: path, device: found ? Int64(info.st_dev) : 0, inode: found ? info.st_ino : 0))
+      self = .workspace(Workspace(named: args[1]))
     case (let id?, 1):
       guard let id = UUID(uuidString: id) else { return nil }
       self = .one(id)
     default: return nil
     }
-  }
-
-  /// Follows links as grants do. The last folders may no longer exist.
-  private static func realPath(_ path: String) -> String {
-    if let found = realpath(path, nil) {
-      defer { free(found) }
-      return String(cString: found)
-    }
-    let url = URL(fileURLWithPath: path).standardizedFileURL
-    guard url.path != "/" else { return "/" }
-    return URL(fileURLWithPath: realPath(url.deletingLastPathComponent().path))
-      .appendingPathComponent(url.lastPathComponent).path
   }
 }
 
