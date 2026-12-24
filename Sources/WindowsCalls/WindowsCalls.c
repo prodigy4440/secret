@@ -7,6 +7,7 @@
 #include <bcrypt.h>
 #include <ncrypt.h>
 #include <sddl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <werapi.h>
 #include <winternl.h>
@@ -362,6 +363,17 @@ void win_pipe_free(win_pipe *pipe) {
   free(pipe);
 }
 
+uint32_t win_pipe_copy(win_pipe *pipe, win_handle *copy) {
+  HANDLE own = GetCurrentProcess();
+  return DuplicateHandle(own, pipe->pipe, own, copy, 0, TRUE, DUPLICATE_SAME_ACCESS) ? 0 : failed();
+}
+
+win_pipe *win_pipe_adopt(win_handle handle) {
+  win_pipe *pipe = new_pipe();
+  if (pipe) pipe->pipe = handle;
+  return pipe;
+}
+
 void win_pipe_cancel(win_pipe *pipe) { SetEvent(pipe->closing); }
 
 /// Waits for what `work` started. Afterwards Windows no longer uses `work` or its buffer, whatever is
@@ -500,8 +512,30 @@ uint32_t win_pipe_wait(win_pipe *pipe, win_handle event) {
   return count > 0 || WaitForSingleObject(event, 0) != WAIT_OBJECT_0 ? ERROR_INVALID_DATA : 0;
 }
 
+uint32_t win_pipe_program(win_pipe *pipe) {
+  ULONG number = 0;
+  return GetNamedPipeClientProcessId(pipe->pipe, &number) ? number : 0;
+}
+
+static int is_elevated(HANDLE token) {
+  TOKEN_ELEVATION elevation = {0};
+  DWORD size;
+  return GetTokenInformation(token, TokenElevation, &elevation, sizeof elevation, &size)
+    && elevation.TokenIsElevated;
+}
+
+/// Not if the group is only there to refuse something, as in the programs that an administrator starts
+/// normally.
+static int is_member(HANDLE token) {
+  uint8_t administrators[SECURITY_MAX_SID_SIZE];
+  DWORD size = sizeof administrators;
+  BOOL member = FALSE;
+  return CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, administrators, &size)
+    && CheckTokenMembership(token, administrators, &member) && member;
+}
+
 uint32_t win_pipe_caller(
-  win_pipe *pipe, uint16_t *sid, uint32_t length, uint32_t *process, uint32_t *level)
+  win_pipe *pipe, uint16_t *sid, uint32_t length, uint32_t *process, uint32_t *level, int *is_administrator)
 {
   ULONG number = 0;
   // Only leads to a terminal. A program can make this wrong, so nothing else may depend on it.
@@ -510,6 +544,7 @@ uint32_t win_pipe_caller(
   if (!ImpersonateNamedPipeClient(pipe->pipe)) return failed();
   HANDLE token = NULL;
   uint32_t error = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) ? 0 : failed();
+  *is_administrator = !error && is_elevated(token) && is_member(token);
   // Going on as somebody else would be worse than stopping.
   if (!RevertToSelf()) TerminateProcess(GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
   if (error) return error;
@@ -521,6 +556,39 @@ uint32_t win_pipe_caller(
     error = found < SecurityIdentification ? ERROR_BAD_IMPERSONATION_LEVEL : token_sid(token, sid, length);
   }
   CloseHandle(token);
+  return error;
+}
+
+uint32_t win_account_name(win_text sid, uint16_t *name, uint32_t length) {
+  PSID user;
+  SID_NAME_USE kind;
+  wchar_t account[257], domain[257];
+  DWORD count = 257, size = 257;
+  if (!ConvertStringSidToSidW(TEXT16(sid), &user)) return failed();
+  uint32_t error = LookupAccountSidW(NULL, user, account, &count, domain, &size, &kind) ? 0 : failed();
+  LocalFree(user);
+  // Not a group, or an account that Windows itself uses.
+  if (!error && kind != SidTypeUser) error = ERROR_NO_SUCH_USER;
+  if (!error && count + size + 2 > length) error = ERROR_INSUFFICIENT_BUFFER;
+  if (!error) swprintf((wchar_t *)name, length, L"%ls\\%ls", domain, account);
+  return error;
+}
+
+uint32_t win_own_account_is_administrator(int *is) {
+  uint8_t administrators[SECURITY_MAX_SID_SIZE];
+  DWORD size = sizeof administrators, needed = 0;
+  HANDLE own;
+  *is = 0;
+  if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, administrators, &size)
+    || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &own)) return failed();
+  GetTokenInformation(own, TokenGroups, NULL, 0, &needed);
+  TOKEN_GROUPS *all = calloc(1, needed);
+  uint32_t error = all && GetTokenInformation(own, TokenGroups, all, needed, &needed) ? 0 : failed();
+  // Also if it is only there to refuse something, because the user can still become one.
+  for (DWORD i = 0; !error && i < all->GroupCount; i++)
+    if (EqualSid(all->Groups[i].Sid, administrators)) *is = 1;
+  free(all);
+  CloseHandle(own);
   return error;
 }
 

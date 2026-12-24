@@ -5,6 +5,8 @@ import WindowsCalls
 /// One end of a connection. Each message starts with its length in four bytes, the lowest first.
 final class Pipe: @unchecked Sendable {
   static let name = "\\\\.\\pipe\\\(ServiceAccount.name)"
+  /// For setting up how somebody approves. Only administrators can open it.
+  static let setupName = name + "Setup"
 
   struct Broken: Error { let code: UInt32 }
 
@@ -18,10 +20,18 @@ final class Pipe: @unchecked Sendable {
   }
   deinit { win_pipe_free(pipe) }
 
-  /// Every signed-in user may send and receive, but only the service may create a pipe with this name.
-  /// The usual right to write would include that. The first one fails if somebody already did.
-  static func listen(_ name: String, owner: String, first: Bool) throws -> Pipe {
-    let access = "O:\(owner)D:P(A;;0x120083;;;AU)(A;;FA;;;\(owner))"
+  /// As Windows writes them in a protection.
+  enum Clients: String {
+    case users = "AU"
+    case administrators = "BA"
+  }
+
+  /// Every signed-in user, or every administrator, may send and receive, but only the service may create a
+  /// pipe with this name. The usual right to write would include that. The first one fails if somebody
+  /// already did.
+  static func listen(_ name: String, owner: String, for clients: Clients = .users, first: Bool) throws -> Pipe
+  {
+    let access = "O:\(owner)D:P(A;;0x120083;;;\(clients.rawValue))(A;;FA;;;\(owner))"
     return try Pipe { win_pipe_listen(wide(name), wide(access), first ? 1 : 0, $0) }
   }
 
@@ -66,12 +76,29 @@ final class Pipe: @unchecked Sendable {
     }
   }
 
+  /// The number of the program at the other end, known before it sends anything. A program can let another
+  /// one connect for it, so this only slows down a flood. Zero if Windows does not say.
+  var program: UInt32 { win_pipe_program(pipe) }
+
   /// The user who sent what was just received, as Windows reports it.
-  func caller() throws -> (sid: String, process: Int32, isOnlyIdentified: Bool) {
+  func caller() throws -> Caller {
     var process: UInt32 = 0, level: UInt32 = 0
-    let (error, sid) = readText { win_pipe_caller(pipe, &$0, UInt32($0.count), &process, &level) }
+    var isAdministrator: Int32 = 0
+    let (error, sid) = readText {
+      win_pipe_caller(pipe, &$0, UInt32($0.count), &process, &level, &isAdministrator)
+    }
     try Self.check(error)
-    return (sid, Int32(bitPattern: process), level == 1)
+    return Caller(
+      sid: sid, process: Int32(bitPattern: process), isOnlyIdentified: level == 1,
+      isAdministrator: isAdministrator != 0)
+  }
+
+  struct Caller {
+    let sid: String
+    let process: Int32
+    let isOnlyIdentified: Bool
+    /// With the rights of one, and not only an account that could get them.
+    let isAdministrator: Bool
   }
 
   /// Something that will be answered later.

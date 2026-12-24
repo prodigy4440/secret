@@ -31,6 +31,10 @@ uint32_t win_protect_process(void);
 
 /// The account of this process, as text such as S-1-5-80-...
 uint32_t win_own_sid(uint16_t *sid, uint32_t length);
+/// Computer or domain and name of a person's account. Fails for a group and for Windows' own accounts.
+uint32_t win_account_name(win_text sid, uint16_t *name, uint32_t length);
+/// Whether the user of this process can become an administrator, even if this process has no such rights.
+uint32_t win_own_account_is_administrator(int *is);
 /// Whether everything this process writes must also be allowed to `sid` itself.
 uint32_t win_is_restricted_to(win_text sid, int *restricted);
 /// How many privileges this process has, without the one that every process has.
@@ -95,11 +99,17 @@ uint32_t win_pipe_connect(win_text name, win_text owner, uint32_t milliseconds, 
 /// Reads exactly `count` bytes. UINT32_MAX waits for ever.
 uint32_t win_pipe_read(win_pipe *pipe, void *data, uint32_t count, uint32_t milliseconds);
 uint32_t win_pipe_write(win_pipe *pipe, const void *data, uint32_t count, uint32_t milliseconds);
+uint32_t win_pipe_program(win_pipe *pipe);
 /// Waits until `event` is set. Fails if the other end closes, or sends something before that, even nothing.
 uint32_t win_pipe_wait(win_pipe *pipe, win_handle event);
-/// Who sent what was just read. `level` is 1 if the client only lets itself be identified.
+/// Who sent what was just read. `level` is 1 if the client only lets itself be identified. An administrator
+/// counts only with the rights of one, and not in a program that was started normally.
 uint32_t win_pipe_caller(
-  win_pipe *pipe, uint16_t *sid, uint32_t length, uint32_t *process, uint32_t *level);
+  win_pipe *pipe, uint16_t *sid, uint32_t length, uint32_t *process, uint32_t *level,
+  int *is_administrator);
+/// A copy that a program can inherit, and what that program makes of it.
+uint32_t win_pipe_copy(win_pipe *pipe, win_handle *copy);
+win_pipe *win_pipe_adopt(win_handle handle);
 /// Ends every wait on this pipe, from any thread.
 void win_pipe_cancel(win_pipe *pipe);
 void win_pipe_free(win_pipe *pipe);
@@ -123,6 +133,27 @@ uint32_t win_key_delete(win_key key);
 void win_key_free(win_key key);
 /// The names of all keys of this account.
 uint32_t win_key_names(win_text provider, void *context, void (*each)(void *context, win_text name));
+
+// Windows Hello and security keys
+
+typedef struct {
+  uint32_t count;
+  uint8_t data[4096];
+} win_bytes;
+
+uint32_t win_hello_available(int *available);
+/// Asks for a new key. `window` must belong to this program. The answer holds the key and its number.
+uint32_t win_credential_new(
+  void *window, int is_hello, win_text party, win_text user, const void *client_data, uint32_t count,
+  uint32_t milliseconds, win_bytes *authenticator_data);
+/// Asks for a signature by exactly this key.
+uint32_t win_credential_sign(
+  void *window, int is_hello, win_text party, const void *client_data, uint32_t count, const void *credential,
+  uint32_t credential_count, uint32_t milliseconds, const uint8_t cancellation[16],
+  win_bytes *authenticator_data, win_bytes *signature);
+/// A number with which another thread can end the question.
+uint32_t win_credential_cancellation(uint8_t id[16]);
+void win_credential_cancel(const uint8_t id[16]);
 
 // The computer
 

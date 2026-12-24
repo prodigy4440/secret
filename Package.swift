@@ -42,6 +42,12 @@ import PackageDescription
       .target(
         name: "WindowsCalls",
         linkerSettings: ["advapi32", "kernel32", "ncrypt"].map { .linkedLibrary($0) }),
+      // Shows questions on a screen of their own. In C, because it has the most rights and should be small.
+      .executableTarget(
+        name: "secret-screen", dependencies: ["WindowsCalls"], path: "Sources/SecretScreen",
+        linkerSettings: ["user32", "gdi32", "comctl32", "imm32", "wtsapi32", "ole32"].map {
+          .linkedLibrary($0)
+        }),
       // The isolated service, its connection, files and keys.
       .target(name: "VaultWindows", dependencies: ["VaultCore", "WindowsCalls"] + crypto),
       // Stands in for the commands in Integration/windows.ps1.
