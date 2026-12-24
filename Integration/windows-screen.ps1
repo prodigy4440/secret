@@ -135,7 +135,7 @@ $one = Setup 'security-key'
 $first = Person 'question'
 Picture 'setup'
 $name = [regex]::Escape([Security.Principal.WindowsIdentity]::GetCurrent().Name)
-Result 'setup says for whom, and warns' ($first -match "Setup of secret for $name" -and $first -match 'is an administrator') "$first; $name"
+Result 'setup says for whom, and warns' ($first -match "Setup of secret for $name" -and $first -match 'is an administrator' -and $first -match 'weaker than on a Mac') "$first; $name"
 $reply = Person 'helper'
 Result 'the screen has almost no rights' ($reply -eq 'helper: 1 privileges, administrator 0, job 1') $reply
 $reply = Finish (Setup 'passphrase')
@@ -264,12 +264,24 @@ Until { (Get-Content $holding.Output -Raw) -match 'holding' }
 $reply = Finish (Start-One "$installed\attack.exe" 'limited search') 120
 $reply
 Result 'the search finds what a normal program holds' ($reply -match 'found hash in attack.exe') ''
-Result 'what is signed is in no program of the user' ($reply -match 'searched \d+ programs, found 1$') ''
-# Here the user is an administrator without UAC, so Windows' own programs run above the limited attacker.
-# Elsewhere they run at the same level, and only this search says what is true there.
+Result 'a program below the level of Windows'' own window finds nothing' ($reply -match 'searched \d+ programs, found 1$') ''
+# Here the user is an administrator without UAC, so Windows' own window is above the attacker of the other
+# checks. Elsewhere both are at the same level, and this search says what is true there.
+#
+# This is weaker than on a Mac, and the README, the design and setup say so. The check compares Windows with
+# what they say. If it fails, Windows has changed, and the texts must change too.
 $reply = Finish (Start-One "$installed\attack.exe" 'search same-level') 120
 $reply
-Result 'nor for a program at the level of Windows'' own window' ($reply -match 'CredentialUIBroker.exe: can be read' -and $reply -match 'searched \d+ programs, found 1$') ''
+$window = 'CredentialUIBroker.exe'
+$level = if ($reply -match 'the attacker is the user of this session, administrator \d, integrity (\w+)') { $Matches[1] }
+Result 'as documented: Windows'' own window runs as the user, at the level of the user''s programs' (
+  $level -and $reply -match "${window}: the user's own, integrity $level(\s|$)") "integrity $level"
+Result 'as documented: they can read the hash that is signed there' (
+  $reply -match "${window}: can be read" -and $reply -match "found hash in $window") ''
+$others = @($reply -split "`n" | Where-Object { $_ -match '^found ' -and $_ -notmatch ' in attack.exe$' -and $_ -ne "found hash in $window" })
+Result 'nothing more is found, and nowhere else' ($others.Count -eq 0) ($others -join '; ')
+$unverified = 'whether a program of the user can change what is signed in Windows'' own window, and so forge an approval'
+Write-Output "UNVERIFIED  $unverified"
 $holding.Kill()
 Get-Process attack -ErrorAction SilentlyContinue | Stop-Process -Force
 Result 'the question is still open' (-not $one.HasExited) ''
@@ -342,3 +354,5 @@ $reply = Finish (Request)
 Result 'nobody is asked while the computer is locked' ($reply -match 'locked') $reply
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output "All checks passed. Proves nothing here: $($script:unproven -join ', ')"
+# On the page of the run too, so that a green result does not hide it.
+Write-Output "::warning title=Not verified on Windows::This run does not show $unverified. Windows Hello, real security keys and security chips are untested."
