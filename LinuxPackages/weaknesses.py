@@ -3,7 +3,8 @@
 
 The program is one static file, so updates of the system do not reach curl and the others in it. They come
 from the static SDK of Swift, which has a list of its parts. Fails for every weakness that is not in
-weaknesses-reviewed.txt, and for a part that it cannot look up. Usage: weaknesses.py [LIST_OF_THE_SDK]
+weaknesses-reviewed.txt, for another SDK than the one in there, and for everything that it cannot look up.
+Usage: weaknesses.py [LIST_OF_THE_SDK]
 """
 import io
 import json
@@ -59,37 +60,74 @@ def commit(repository, tag):
 
 
 def boringssl():
-    """The copy in swift-crypto. The one in the SDK has no version in its list."""
-    revision = re.search(r'revision: "(\w+)"', (here.parent / "Package.swift").read_text()).group(1)
+    """The version of swift-crypto, and the BoringSSL inside."""
+    version, revision = re.search(
+        r'// ([\d.]+)\n.*?revision: "(\w+)"', (here.parent / "Package.swift").read_text(), re.S).groups()
     manifest = get(f"https://raw.githubusercontent.com/apple/swift-crypto/{revision}/Package.swift").decode()
-    return re.search(r"BoringSSL Commit: (\w+)", manifest).group(1)
+    return version, re.search(r"BoringSSL Commit: (\w+)", manifest).group(1)
 
+
+def ask(question):
+    """The names of each weakness in osv.dev, and what it is about."""
+    entries = {}
+    while True:
+        reply = json.loads(get("https://api.osv.dev/v1/query", question))
+        for entry in reply.get("vulns", []):
+            entries[entry["id"]] = ({entry["id"], *entry.get("aliases", [])}, entry.get("summary", ""))
+        if not reply.get("next_page_token"):
+            break
+        question = {**question, "page_token": reply["next_page_token"]}
+    # The same one often has a second entry under the name of the project.
+    return [entry for name, entry in entries.items()
+            if not (name.startswith("CVE-") and any(name in names for other, (names, _) in entries.items()
+                                                    if other != name))]
+
+
+def later_repairs(history, revision):
+    """Weaknesses that later changes of BoringSSL name. It has no list of its own, and osv.dev knows few."""
+    texts = subprocess.run(
+        ["git", "-C", history, "log", "--format=%B", f"{revision}..HEAD"], text=True, check=True,
+        stdout=subprocess.PIPE).stdout
+    return [({name}, "in a later change of BoringSSL") for name in sorted(set(re.findall(r"CVE-\d+-\d+", texts)))]
+
+
+lines = [line.split() for line in (here / "weaknesses-reviewed.txt").read_text().splitlines()
+         if line.strip() and not line.startswith("#")]
+(_, reviewed_sdk, _, sdk_boringssl), *lines = lines
+reviewed = {line[0] for line in lines}
 
 found = sdk_parts()
-inside = []
-for name, (repository, tag) in PARTS.items():
-    inside.append((name, found[name], commit(repository, tag(found[name]))))
-inside.append(("boringssl (swift-crypto)", "without versions", boringssl()))
+if found["swift"] != reviewed_sdk:
+    raise SystemExit(f"FAILED  weaknesses-reviewed.txt is about the SDK {reviewed_sdk}, and this is "
+                     f"{found['swift']}. Check every line again")
 if found["boringssl"]:
-    inside.append(("boringssl (SDK)", found["boringssl"], found["boringssl"]))
-else:
-    print("unknown  boringssl (SDK): its list names no version. A new SDK is the only way to renew it")
+    raise SystemExit("FAILED  The SDK now says which BoringSSL it has. Use that")
+crypto, crypto_boringssl = boringssl()
+inside = [(f"{name} {found[name]}", ask({"commit": commit(repository, tag(found[name]))}))
+          for name, (repository, tag) in PARTS.items()]
+inside.append((f"swift-crypto {crypto}", ask(
+    {"package": {"name": "github.com/apple/swift-crypto", "ecosystem": "SwiftURL"}, "version": crypto})))
+with tempfile.TemporaryDirectory() as history:
+    # Without the files, which would take much longer.
+    subprocess.run(["git", "clone", "-q", "--bare", "--filter=tree:0", "--single-branch",
+                    "https://boringssl.googlesource.com/boringssl", history], check=True)
+    for owner, revision in ("swift-crypto", crypto_boringssl), ("SDK", sdk_boringssl):
+        inside.append((f"boringssl {revision[:12]} ({owner})",
+                       ask({"commit": revision}) + later_repairs(history, revision)))
 
-reviewed = {
-    line.split()[0] for line in (here / "weaknesses-reviewed.txt").read_text().splitlines()
-    if line.strip() and not line.startswith("#")}
 new = 0
-for name, version, revision in inside:
-    weaknesses = json.loads(get("https://api.osv.dev/v1/query", {"commit": revision})).get("vulns", [])
-    # The same one often has a second entry under the name of the project.
-    aliases = {alias for weakness in weaknesses for alias in weakness.get("aliases", [])
-               if weakness["id"] != alias and not weakness["id"].startswith("CVE-")}
-    open_ones = [w for w in weaknesses if w["id"] not in reviewed | aliases
-                 and not reviewed & set(w.get("aliases", []))]
-    print(f"{name} {version} ({revision[:12]}): {len(weaknesses)} entries, {len(open_ones)} not reviewed")
-    for weakness in open_ones:
-        print(f"  {weakness['id']}  {weakness.get('summary', '')}")
+seen = set()
+for name, weaknesses in inside:
+    open_ones = [(names, text) for names, text in weaknesses if not names & reviewed]
+    print(f"{name}: {len(weaknesses)} known, {len(open_ones)} not reviewed")
+    for names, text in open_ones:
+        print(f"  {' '.join(sorted(names))}  {text}")
     new += len(open_ones)
+    seen = seen.union(*(names for names, _ in weaknesses))
+# An empty answer looks the same as one without weaknesses.
+if missing := reviewed - seen:
+    raise SystemExit(f"FAILED  Not found any more: {' '.join(sorted(missing))}. Either the answers are not "
+                     "complete, or these lines can go")
 if new:
     raise SystemExit(f"FAILED  {new} known weaknesses are not reviewed. Use a newer SDK, or say in "
                      "weaknesses-reviewed.txt why each one does not matter here")

@@ -1,2 +1,110 @@
 # Known weaknesses in the libraries of the Linux program that do not matter for it. One in each line: its
-# name in osv.dev, then the reason. LinuxPackages/weaknesses.py fails for all others.
+# name, then the reason. LinuxPackages/weaknesses.py fails for all others.
+#
+# The reasons depend on how the SDK builds its libraries, and on Sources/VaultLinux/WebHelper.swift: only a
+# helper talks to websites. It sends one request to one https:// address, and ends. So all of them have to be
+# checked again for another SDK, and when that changes. The next line says for which SDK they are true.
+# It also names the BoringSSL inside, which the SDK itself does not say. To find it for a new SDK, look for
+# BORINGSSL_VERSION in swift-ci/sdks/static-linux/scripts/fetch-source.sh of github.com/swiftlang/swift-docker,
+# at the date of the SDK, and compare include/openssl with the one in the SDK. They have to be the same.
+SDK 6.4.4-RELEASE BoringSSL 817ab07ebb53da35afea409ab9328f578492832d
+#
+# For whoever publishes: BoringSSL has no list of its weaknesses, and osv.dev knows almost none. The script
+# looks for names of weaknesses in its later changes, so one that was repaired without a name stays unnoticed.
+# The one in the SDK is from January 2025. Prefer a new SDK as soon as there is one.
+
+# Not in the program: the SDK builds curl without HTTP/2 and HTTP/3.
+CVE-2026-92392  no HTTP/2
+CVE-2026-10536  no HTTP/2
+CVE-2026-18924  no HTTP/2
+CVE-2025-13034  no HTTP/3
+CVE-2026-9545  no HTTP/3
+
+# Not in the program: other libraries that curl can be built with. It has only BoringSSL and zlib.
+CVE-2025-10966  no SSH library
+CVE-2025-15079  no SSH library
+CVE-2025-15224  no SSH library
+CVE-2026-111482  no SSH library
+CVE-2026-124334  no SSH library
+CVE-2026-87865  no SSH library
+CVE-2026-9547  no SSH library
+CVE-2026-107928  only with GnuTLS
+CVE-2026-115528  only with wolfSSL
+CVE-2026-82208  only with wolfSSL
+CVE-2026-87866  only with wolfSSL
+CVE-2026-124332  only on Windows
+CVE-2026-124335  only on Windows
+CVE-2026-80231  only on Windows and macOS
+CVE-2026-80229  BoringSSL has no providers
+CVE-2026-111878  BoringSSL has no providers
+CVE-2026-111952  BoringSSL has no providers
+CVE-2025-14017  no LDAP
+CVE-2026-13608  no LDAP
+CVE-2026-8925  no libgsasl
+CVE-2026-82209  no list of public suffixes, and no cookies
+CVE-2026-8924  no list of public suffixes, and no cookies
+CVE-2026-1965  no Negotiate, which needs GSSAPI
+CVE-2026-19931  no Negotiate, which needs GSSAPI
+CVE-2026-5545  no Negotiate, which needs GSSAPI
+CVE-2026-8458  no Negotiate, which needs GSSAPI
+
+# Not in the program: the command `curl`.
+CVE-2026-111951  only the command
+CVE-2026-92390  only the command
+CVE-2026-12064  only the command
+CVE-2026-86410  only the command
+
+# In the program, but only https:// addresses are allowed, also in a redirect, and none is followed.
+CVE-2025-10148  only WebSocket
+CVE-2026-3805  only SMB
+CVE-2026-5773  only SMB
+CVE-2026-4873  only IMAP, POP3 and SMTP
+CVE-2026-8286  only FTP, IMAP, POP3, SMTP and LDAP
+CVE-2026-92387  only FTP, IMAP, POP3 and SMTP
+CVE-2026-92388  only FTP
+CVE-2026-92389  only TFTP
+CVE-2026-87864  only IMAP
+CVE-2026-125700  only SMTP and IMAP
+CVE-2025-14524  only after a redirect
+CVE-2026-3783  only after a redirect
+CVE-2026-6253  only after a redirect
+CVE-2026-6429  only after a redirect
+CVE-2026-111954  only after a redirect, and in a second request
+OSV-2025-657  only FTP
+
+# In the program, but every helper sends one request and ends, so nothing is left for a second one.
+CVE-2025-14819  only in a second request
+CVE-2026-107929  only in a second request
+CVE-2026-11856  only in a second request
+CVE-2026-111950  only in a second request
+CVE-2026-124333  only in a second request
+CVE-2026-6276  only in a second request
+CVE-2026-86409  only in a second request
+CVE-2026-8932  only in a second request
+CVE-2026-3784  only in a second request, and through a proxy
+CVE-2026-7168  only in a second request, and through a proxy
+CVE-2026-8927  only in a second request, and through a proxy
+CVE-2026-9079  only in a second request, and through a proxy
+
+# In the program, but Swift's network code never switches it on, and the helper has no variables for a proxy.
+CVE-2025-9086  curl keeps no cookies
+CVE-2026-111481  curl keeps no cookies
+CVE-2026-92386  curl keeps no cookies
+CVE-2026-80255  curl keeps no cookies
+CVE-2026-87862  curl keeps no list of HSTS
+CVE-2026-87863  curl keeps no list of HSTS
+CVE-2026-8926  no .netrc
+CVE-2026-94266  no .netrc
+CVE-2026-86414  no proxy
+CVE-2026-80230  no pinned key, and certificates are always checked
+CVE-2026-111480  nothing pauses inside a callback, because the body is there from the start
+CVE-2026-9080  nothing pauses inside a callback, because the body is there from the start
+CVE-2026-92391  no MIME parts
+
+# BoringSSL.
+CVE-2026-35189  AFFECTED, but harmless: a website can fill the memory with its certificate. That ends only the helper of this request, which may use 256 MB. The copy in swift-crypto is repaired
+CVE-2024-56406  about Perl, which builds BoringSSL on Windows
+
+# musl.
+CVE-2025-26519  not in the program: it never calls iconv
+CVE-2026-107891  not in the program: it never calls regcomp
