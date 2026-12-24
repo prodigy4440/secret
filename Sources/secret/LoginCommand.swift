@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 extension Places {
   /// A login, with its username and whether it has a code.
@@ -102,7 +101,7 @@ extension Places {
 
   private func addLogin(_ name: String, generate: Bool) throws {
     try Login.check(name: name)
-    guard isatty(STDIN_FILENO) == 1 else { throw Failure("Use an interactive terminal") }
+    guard Console.takesInput else { throw Failure("Use an interactive terminal") }
     let login = Login(name: name)
     try checkFree(login)
     // Everything is asked and checked before anything is saved.
@@ -110,7 +109,7 @@ extension Places {
     fflush(stdout)
     guard let username = readLine() else { throw Failure("Cancelled") }
     guard !moreTextFollows() else {
-      tcflush(STDIN_FILENO, TCIFLUSH)
+      Console.discardInput()
       throw Failure(
         "That was more than one line, so nothing was saved. If you pasted a password, it is now "
           + "visible on the screen, so clear it")

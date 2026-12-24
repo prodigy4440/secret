@@ -46,16 +46,3 @@ extension Client {
     throw Denied("No approved signed client in parent chain")
   }
 }
-
-extension Workspace {
-  package static func current() throws -> Workspace {
-    let path = FileManager.default.currentDirectoryPath
-    var actual = stat()
-    var named = stat()
-    guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-      stat(".", &actual) == 0, stat(path, &named) == 0,
-      actual.st_dev == named.st_dev, actual.st_ino == named.st_ino
-    else { throw Denied("Workspace unavailable") }
-    return Workspace(path: path, device: Int64(actual.st_dev), inode: actual.st_ino)
-  }
-}

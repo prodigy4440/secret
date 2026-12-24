@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 struct AgentStatus: Encodable {
   let name: String
@@ -99,7 +98,7 @@ struct Agents {
       }
       print("Orca uses the skill of the agent running in its terminal.")
       if args[0] == "agents" { return }
-      guard isatty(STDIN_FILENO) == 1 else {
+      guard Console.takesInput else {
         throw Failure("Use an interactive terminal or secret agents install AGENT...")
       }
       selected = []

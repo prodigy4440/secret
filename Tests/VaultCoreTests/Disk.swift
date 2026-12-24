@@ -107,11 +107,20 @@ extension Data {
     }
   }
 
+  /// Knows nothing about its user, so nothing is ever covered by an earlier approval.
+  struct UnknownMac: Computer {
+    func terminal(of process: Int32) -> Terminal? { nil }
+    func isPresent(_ uid: UserID) -> Bool? { nil }
+    func secondsAsleep() -> Double { 0 }
+    var hasChip: Bool { true }
+    var usesTouchID: Bool { true }
+  }
+
   extension Service {
     convenience init(
       vault: Vault, web: Web = Web(), uptime: @escaping () -> TimeInterval,
       date: @escaping () -> Date = { Date() }, maximumEntries: Int = 2000,
-      computer: any Computer = UnknownComputer()
+      computer: any Computer = UnknownMac()
     ) {
       self.init(
         vault: vault, web: web, clock: uptime, date: date, maximumEntries: maximumEntries,

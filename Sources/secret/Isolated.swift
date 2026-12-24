@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// Finds where each credential lives: the login Keychain, or the isolated service if this Mac has
 /// one. Without the service, every command works as if this type did not exist.
@@ -85,15 +84,15 @@ final class Places {
       prove: { challenge, message in
         if challenge.note != nil { call.askAgain() }
         let proof = try whileAllowed(call, { Self.isWaiting(client) }) {
-          try EnclaveKeys.prove(
-            challenge, request: message, uid: getuid(),
-            seconds: max(1, challenge.expires - Service.clock()), cancellation: $0)
+          try Platform.prove(
+            challenge, request: message, seconds: max(1, challenge.expires - Service.clock()),
+            cancellation: $0)
         }
         try ready()
         return proof
       },
       unlock: { lock, handle in
-        let key = try EnclaveKeys.unlock(lock, handle: handle)
+        let key = try Platform.unlock(lock, handle: handle)
         try ready()
         return key
       })
@@ -193,6 +192,8 @@ final class Places {
     let login = try store.names()
     if case .none = service { return login }
     do { return Set(login).union(try entries().map(\.name)).sorted() } catch {
+      // Without another place, a list without them would look complete.
+      guard hasLoginKeychain else { throw error }
       if warn { note("Isolated credentials are not shown. \(error)") }
       return login
     }
@@ -200,7 +201,7 @@ final class Places {
 
   /// Marks entries for people. Scripts keep getting plain names.
   func label(_ name: String) -> String {
-    guard isatty(STDOUT_FILENO) == 1, let entry = try? entry(name) else { return name }
+    guard Console.showsOutput, let entry = try? entry(name) else { return name }
     if (try? store.names().contains(name)) == true { return name + " (in both places)" }
     let mode = entry.mode.flatMap { $0 == .ask ? nil : ", " + $0.rawValue } ?? ""
     return name + (entry.kind == .code ? " (isolated, code)" : " (isolated\(mode))")
@@ -212,11 +213,12 @@ final class Places {
     switch entry.reason {
     case .newer: return "Isolated credential \(name) needs a newer version of secret"
     case .unreadable:
-      return "Isolated credential \(name) cannot be read now. Try again, also after restarting this Mac. "
+      return
+        "Isolated credential \(name) cannot be read now. Try again, also after restarting this \(Words.computer). "
         + "If that does not help, set it aside with secret delete damaged:\(entry.id) --yes"
     case .settings:
       return "The settings of the isolated credential \(name) cannot be read now. Try again, also after "
-        + "restarting this Mac. If that does not help, set only the settings aside with "
+        + "restarting this \(Words.computer). If that does not help, set only the settings aside with "
         + "secret delete damaged:\(entry.id) --yes. The credential stays, and then asks every time"
     case .setAside:
       return "Isolated credential \(name) was set aside, and could still be good. It comes back by itself "
@@ -404,7 +406,7 @@ final class Places {
         return reply
       } catch let error as Unanswered {
         guard Date() < end else { throw error }
-        usleep(100_000)
+        Thread.sleep(forTimeInterval: 0.1)
         places = Places(store, seconds: seconds)
       }
     }
@@ -438,7 +440,7 @@ final class Places {
     guard case .lock(let lock, let handle) = try request(.reopen(name: name)) else {
       throw Failure("Unexpected answer from the secret service")
     }
-    _ = try request(.verify(name: name, value: value, key: EnclaveKeys.unlock(lock, handle: handle)))
+    _ = try request(.verify(name: name, value: value, key: Platform.unlock(lock, handle: handle)))
   }
 
   func change(_ request: ServiceRequest) throws {
@@ -460,7 +462,8 @@ final class Places {
     } catch {
       if case .failed = service {
         if login { return false }
-        throw Failure("\(error). Add --keychain to use the login Keychain instead")
+        throw Failure(
+          "\(error)" + (hasLoginKeychain ? ". Add --keychain to use the login Keychain instead" : ""))
       }
       throw error
     }
@@ -558,6 +561,8 @@ final class Places {
 
   // MARK: Commands
 
+  static let noLoginKeychain = Failure("Only a Mac has a login Keychain")
+
   /// Decoys need the encrypted vault.
   private static let commands = known.union(Platform.sealing ? ["decoy"] : [])
   private static let known: Set = [
@@ -595,6 +600,9 @@ final class Places {
     var args = Self.oldNames(input)
     let login = args.last == "--login" && ["add", "set", "generate", "import"].contains(command)
     if login { args.removeLast() }
+    let onlyKeychain =
+      login || ["backup", "restore"].contains(command) && args.dropFirst(2).contains("--login")
+    guard hasLoginKeychain || !onlyKeychain else { throw Self.noLoginKeychain }
     // Removing access must work even while another command is waiting for the user.
     if args.prefix(2) == ["access", "revoke"] {
       try revoke(Array(args.dropFirst(2)))
@@ -651,7 +659,7 @@ final class Places {
     switch (command, args.count) {
     case ("get", 2):
       guard try isIsolated(name) else { break }
-      print(try read([name], isatty(STDOUT_FILENO) == 1 ? .show : .output)[name]!)
+      print(try read([name], Console.showsOutput ? .show : .output)[name]!)
       return (true, args)
     case ("copy", 2), ("pick", 1...2):
       let entry = command == "copy" ? name : try pick(allNames(), query: name)
@@ -823,7 +831,7 @@ final class Places {
       throw Failure("\(name) is not an authenticator code")
     }
     let purpose: ServiceRequest.CodePurpose =
-      copying ? .copy : isatty(STDOUT_FILENO) == 1 ? .show : .output
+      copying ? .copy : Console.showsOutput ? .show : .output
     guard case .code(let digits, let seconds) = try request(.code(name: name, purpose: purpose)) else {
       throw Failure("Unexpected answer from the secret service")
     }
@@ -859,8 +867,8 @@ final class Places {
     print(
       """
       If the site asks for a code to finish the setup, use this one, or run secret otp \(name).
-      If it refuses the code, check that this Mac's clock is right.
-      Keep the site's recovery codes somewhere other than this Mac.
+      If it refuses the code, check that this \(Words.computer)'s clock is right.
+      Keep the site's recovery codes somewhere other than this \(Words.computer).
       """)
   }
 
@@ -878,24 +886,6 @@ final class Places {
         "\(name) is too long for an isolated credential. Use up to \(Service.maximumName) "
           + "characters. You can shorten it with secret rename")
     }
-  }
-}
-
-/// Lets one command at a time change credentials. Two moves could otherwise each delete the copy
-/// that the other one is relying on. Ends with the process.
-enum ChangeLock {
-  static func take() throws {
-    try FileManager.default.createDirectory(
-      at: Audit.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let path = Audit.directory.appendingPathComponent("changes.lock").path
-    let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
-    guard fd >= 0 else { throw Failure("Cannot open \(path)") }
-    for _ in 0..<20 {
-      if flock(fd, LOCK_EX | LOCK_NB) == 0 { return }
-      usleep(100_000)
-    }
-    close(fd)
-    throw Failure("Another secret command is changing credentials. Finish it, then try again")
   }
 }
 

@@ -18,6 +18,15 @@
   "lockFile": "eyJmb3JtYXQiOiJzZWNyZXQtdmF1bHQiLCJpZCI6IjU0YmVlZjk5MmFmN2NhZmI1M2ZkYmFlM2RkNTBhOWMyIiwibWVtb3J5IjoiNjU1MzYiLCJtaW5pbXVtIjoxLCJudW1iZXIiOiIyIiwicGFzc2VzIjoiMyIsInB1YmxpYyI6IkJFME1XaS9aRVBMck1mUFA4dVZTSnFSR2ZoQ25uRVd2UXV6bXFnRnI1aDMzSGZaKzNRdmlhamdCY3l1a0JFeG02aUJHU3V3R3N1WGxBSldxMllDV0M1bz0iLCJzYWx0IjoicEVLQVp6d1NBT24zRkVGZXBjL0xsZz09IiwidHlwZSI6ImxvY2siLCJ2ZXJzaW9uIjoxfQrLJDqCcPNAjtuJ9WDllptK9NQeN3mMSQmsrl/WB8J/VL+CMurObO7vPx3PIrpe8NXR6Ke1i/FMcxR6U6xTN6yCM56xlQnahFwfHf1bsqohlxyAOt1n3HH0P9POkA==",
   "passphrase": "zoé's made-up passphrase",
   "privateKey": "/yJCNLouuktIupPDlJUkWb8Vt1YQzSoWjJ0p1N7I+do=",
+  "securityKey": {
+    "authenticatorData": "dnaozo60LYFLZSiCmU5aJfiD5IT67OJeOFOeXxX7n0UBAAAABw==",
+    "clientData": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiOEFWZk03SU42RFVFVEVxN3FBRFBST2tKYThuSWg0MzhveEtEMHUxZWJjMCIsIm9yaWdpbiI6Imh0dHBzOi8vbG9jYWwuc2VjcmV0IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ==",
+    "credential": "bWFkZS11cCBjcmVkZW50aWFsIElE",
+    "publicKey": "BLRTlCxOG28aE+QOJxhrZ8eJEbhtMbyL9C1UREj4yWpHVQAkUiEKk0rdikpufQDIXkcUGShU+5kfTcO44JFPvk0=",
+    "settings": "eyJmb3JtYXQiOiJzZWNyZXQtdmF1bHQiLCJpZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibWluaW11bSI6MSwidHlwZSI6InNldHRpbmdzIiwidmVyc2lvbiI6MX0KYxE+ohW8BwnFaJQijCkwoCXF0+FNq7e+EQ9Ki3/oVoZ1P8gpchNvZ5fn3J5as/Fm9yF7GMgU7G0NwBh5OcfwiTxGdfbmL6Sgz1j9n42ghtz3zY7365LOMty6hRW043TgzMVZ8msIeC1DfN/VUoTXorgSMuY8YVpitEky0ZxJW+0OxQ2fv7e28AI0/QFZyHKzeLP7GySd43fc9uO+TJrGDVV+8TpU3zR5cUA+FX+sKZjFfvX+p3hnuR2gTiIo6XFpHQqxPhfAtGNHiGVqciIuLp46CldUVtIE6tOG",
+    "signature": "MEYCIQCt6htP4rU7Cord1HIP7iJbgEUWukAjTGsCtWZWg+tkyAIhAIxHXqxI65Niz6AdPWzZ3dom6890au2VGRRLnVtgpWd8",
+    "statement": "bWFkZS11cCBzdGF0ZW1lbnQ="
+  },
   "user": 501,
   "value": "made-up välue"
 }

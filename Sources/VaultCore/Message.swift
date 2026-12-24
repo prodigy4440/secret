@@ -106,8 +106,9 @@ package enum ServiceRequest: Codable, Equatable {
 
 /// A change that needs the user's session and an administrator's password.
 package enum Proposal: Codable, Equatable {
-  /// A new Touch ID key.
-  case signing(key: Data, handle: Data)
+  /// A new Touch ID key. With `kind`, a security key or Windows Hello, whose `handle` is the credential's
+  /// ID. The answer is then a challenge that the new key has to sign first.
+  case signing(key: Data, handle: Data, kind: SecurityKey.Kind? = nil)
   /// A new passphrase, as UTF-8.
   case passphrase(Data)
   /// A new vault on a computer without a security chip, locked with this passphrase.
@@ -180,7 +181,10 @@ package enum ClientMessage: Codable, Equatable {
   case askingForPassphrase, notTyped
   /// The answer to `locked` without a chip: the passphrase, as UTF-8.
   case unlock(Data)
-  /// Only from an administrator, for what this user has proposed.
+  /// What this user has proposed and this code would confirm. Only for an administrator.
+  case proposal(uid: UserID, code: String)
+  /// Only from an administrator, for what this user has proposed. Except on a Mac, the same connection
+  /// must have asked for `proposal` before.
   case confirm(uid: UserID, code: String)
 }
 
@@ -190,6 +194,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   /// The answer to `unlock`.
   case wrongPassphrase
   case proposed(code: String)
+  /// The answer to `proposal`. Show its `text`, and confirm its `code`.
+  case change(ProposedChange)
   case downgrade(DowngradePlan)
   case names([String])
   case challenge(Challenge)
@@ -198,6 +204,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case unlock(id: UUID, locks: [Data], unlockingHandle: Data)
   case limits(Limits)
   case ways(touchID: Bool, passphrase: Bool)
+  /// The same if a security key or Windows Hello is set up in place of Touch ID.
+  case waysWithKey(SecurityKey.Kind, passphrase: Bool)
   case notices([Notice])
   /// `lost` if earlier ones were damaged, `unreadable` if there are others that cannot be read now. One
   /// without a name is about backups, which ask for every decoy.
@@ -299,8 +307,10 @@ package struct Challenge: Codable, Equatable {
   let nonce: Data
   /// Seconds on this Mac's continuous clock.
   package let expires: TimeInterval
-  /// Empty if the user has no Touch ID key.
+  /// Empty if the user has no key that signs.
   package let signingHandle: Data
+  /// Nil for Touch ID.
+  package let signingKind: SecurityKey.Kind?
   /// Whether a passphrase can approve this too.
   package let takesPassphrase: Bool
   /// What went wrong with the last try.
@@ -311,7 +321,7 @@ package struct Challenge: Codable, Equatable {
 
   package init(
     id: UUID, text: String, nonce: Data, expires: TimeInterval, signingHandle: Data,
-    takesPassphrase: Bool = false,
+    signingKind: SecurityKey.Kind? = nil, takesPassphrase: Bool = false,
     unlockingHandle: Data, locks: [Data]
   ) {
     self.takesPassphrase = takesPassphrase
@@ -320,6 +330,7 @@ package struct Challenge: Codable, Equatable {
     self.nonce = nonce
     self.expires = expires
     self.signingHandle = signingHandle
+    self.signingKind = signingKind
     self.unlockingHandle = unlockingHandle
     self.locks = locks
   }
@@ -334,14 +345,18 @@ package struct Challenge: Codable, Equatable {
 /// Either a signature or a passphrase.
 package struct Proof: Codable, Equatable {
   package let id: UUID
+  /// 64 bytes from Touch ID. From a security key or Windows Hello in DER, as they return it.
   var signature: Data?
+  /// What a security key or Windows Hello signed together with the hash of the client data.
+  var authenticatorData: Data?
   /// As UTF-8.
   var passphrase: Data?
   /// The key for each entry, in the order of `locks`.
   package let keys: [Data]
 
-  package init(id: UUID, signature: Data, keys: [Data]) {
+  package init(id: UUID, signature: Data, authenticatorData: Data? = nil, keys: [Data]) {
     self.id = id
+    self.authenticatorData = authenticatorData
     self.signature = signature
     self.keys = keys
   }
@@ -381,4 +396,10 @@ package enum Wire {
     else { throw Failure("Unsupported message") }
     return envelope.body
   }
+}
+
+/// The service may or may not have acted on the message.
+package struct Unanswered: Error, CustomStringConvertible {
+  package init() {}
+  package let description = "The secret service did not answer. Run secret service status"
 }

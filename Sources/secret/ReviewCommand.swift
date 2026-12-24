@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// What `secret review` found, worked out from lists that any program can ask for. It has nothing that
 /// differs for a decoy.
@@ -21,7 +20,7 @@ struct Review {
       }
     }
   }
-  enum Folder { case present, gone, replaced, unknown }
+  typealias Folder = Workspace.State
   enum Vault: String, Encodable {
     case ready, unreadable
     /// Without the service, or with the files of v0.7.0, there are no dates.
@@ -277,23 +276,6 @@ struct Review {
   }
 }
 
-extension Review.Folder {
-  init(_ folder: Workspace) {
-    var info = stat()
-    // The system would stop reading at a zero, and look at another folder.
-    guard folder.path.hasPrefix("/"), !folder.path.utf8.contains(0) else {
-      self = .gone
-      return
-    }
-    guard stat(folder.path, &info) == 0 else {
-      self = [ENOENT, ENOTDIR, ENAMETOOLONG, ELOOP].contains(errno) ? .gone : .unknown
-      return
-    }
-    // Only the number of the disk can change by itself.
-    self = info.st_mode & S_IFMT == S_IFDIR && info.st_ino == folder.inode ? .present : .replaced
-  }
-}
-
 /// The same facts, with complete dates.
 extension Review: Encodable {
   private enum CodingKeys: CodingKey {
@@ -365,7 +347,7 @@ extension Places {
         isolated = rules
         if !damaged.isEmpty {
           review.unreadable.append(
-            "Agent access in the vault (\(damaged.count)). Try again, also after restarting this Mac. If that "
+            "Agent access in the vault (\(damaged.count)). Try again, also after restarting this \(Words.computer). If that "
               + "does not help, remove all agent access with secret access revoke --all")
         }
       } catch { review.unreadable.append("Agent access in the vault. \(error)") }
@@ -400,11 +382,9 @@ extension Places {
 
   private func localAccess(_ review: inout Review) -> [AccessRule] {
     let access = AccessFile()
-    var info = stat()
     // `readable` would take a folder that it may not look at for one that does not exist.
-    if stat(access.directory.path, &info) != 0, errno == ENOENT { return [] }
-    guard Darwin.access(access.directory.path, R_OK | X_OK) == 0,
-      let (rules, damaged) = try? access.readable()
+    if UserFiles.isMissing(access.directory.path) { return [] }
+    guard UserFiles.canList(access.directory.path), let (rules, damaged) = try? access.readable()
     else {
       review.unreadable.append(
         "Agent access for the login Keychain, in \(Review.shown(access.directory.path))")

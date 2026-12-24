@@ -153,6 +153,7 @@ package enum Platform {
     func isPresent(_ uid: UserID) -> Bool? { access("/private/tmp/\(marker)-away", F_OK) != 0 }
     func secondsAsleep() -> Double { 0 }
     var hasChip: Bool { Platform.hasChip }
+    var usesTouchID: Bool { real.usesTouchID }
   }
 
   /// Tests can keep the files of v0.7.0, as releases do for now. launchd passes no settings to the

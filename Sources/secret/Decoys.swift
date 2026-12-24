@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// Made-up credentials that tell the user about programs looking for some.
 extension Places {
@@ -35,7 +34,7 @@ extension Places {
   }
 
   private static func askForName() throws -> String {
-    guard isatty(STDIN_FILENO) == 1 else { throw Failure("Use an interactive terminal") }
+    guard Console.takesInput else { throw Failure("Use an interactive terminal") }
     print("Name (e.g. aws/prod/root-key): ", terminator: "")
     fflush(stdout)
     guard let name = readLine() else { throw Failure("Cancelled") }
@@ -99,7 +98,7 @@ extension Places {
   /// program could start `secret` only to use them up.
   /// `all` is for a user who has just approved seeing them.
   func mentionAlerts(all: Bool = false) {
-    guard Platform.sealing, !hasMentioned, all || isatty(STDERR_FILENO) == 1, geteuid() != 0 else { return }
+    guard Platform.sealing, !hasMentioned, all || Console.showsErrors, !Caller.isRoot else { return }
     hasMentioned = true
     // Many commands do not need the service, and must not wait for it or ask for a passphrase.
     let places = hasLooked && !store.native ? self : Places(Store(), seconds: 2)

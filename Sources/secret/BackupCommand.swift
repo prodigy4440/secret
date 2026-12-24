@@ -1,7 +1,5 @@
 import Foundation
-import Security
 import VaultCore
-import VaultMac
 
 extension Places {
   /// Saves both places, or with `loginOnly` just the login Keychain. Never saves only a part
@@ -93,7 +91,8 @@ extension Places {
     let found: [IsolatedEntry]
     do { found = try entries() } catch {
       throw Failure(
-        "Nothing was backed up. \(error). Add --keychain to back up only the login Keychain")
+        "Nothing was backed up. \(error)"
+          + (hasLoginKeychain ? ". Add --keychain to back up only the login Keychain" : ""))
     }
     let damaged = try damagedEntries()
     if let entry = damaged.first(where: { $0.reason != .setAside }) {
@@ -122,7 +121,7 @@ extension Places {
   private func export(_ name: String) throws -> (value: String, isDecoy: Bool) {
     do {
       if case .lock(let lock, let handle) = try request(.reopen(name: name)) {
-        switch try request(.exportValue(name: name, key: EnclaveKeys.unlock(lock, handle: handle))) {
+        switch try request(.exportValue(name: name, key: Platform.unlock(lock, handle: handle))) {
         case .values(let values) where values.count == 1: return (values[0], false)
         case .decoy(let value): return (value, true)
         default: break
@@ -215,8 +214,9 @@ extension Places {
     if toLogin { explainLost(new) }
     if missingUsername {
       print(
-        "To add a username again, run secret login edit NAME --username TEXT. A password in the login "
-          + "Keychain needs secret move NAME/password --to service first.")
+        "To add a username again, run secret login edit NAME --username TEXT."
+          + (hasLoginKeychain
+            ? " A password in the login Keychain needs secret move NAME/password --to service first." : ""))
     }
     guard apply else { return print("Preview only. Add --apply to restore new entries.") }
     // The service keeps its own history. Names in the encrypted vault are not written outside it.
@@ -298,7 +298,7 @@ extension Places {
     var text = "\(count) \(what) need\(count == 1 ? "s" : "") the service. "
     text += isInstalled ? "Restore" : "Run secret service install, then restore"
     text += toLogin ? " again without --keychain." : " again."
-    if !toLogin, !skipped.allSatisfy(\.isCode) {
+    if hasLoginKeychain, !toLogin, !skipped.allSatisfy(\.isCode) {
       text +=
         " On a Mac that cannot use it, add --keychain to keep them in the login Keychain, where other "
         + "programs can ask for them."
@@ -416,11 +416,12 @@ extension Places {
 
   /// Why an entry of the login Keychain does not fit in the vault. Nil if it does.
   private static func vaultRefuses(_ entry: BackupEntry) -> String? {
+    let elsewhere = hasLoginKeychain ? ". Add --keychain to restore it there" : ""
     guard entry.name.utf8.count <= Service.maximumName else {
-      return "Its name is longer than \(Service.maximumName) characters. Add --keychain to restore it there"
+      return "Its name is longer than \(Service.maximumName) characters\(elsewhere)"
     }
     guard (try? Service.check(description: entry.description)) != nil else {
-      return "Its description is too long or has several lines. Add --keychain to restore it there"
+      return "Its description is too long or has several lines\(elsewhere)"
     }
     return nil
   }
@@ -449,7 +450,9 @@ extension Places {
 
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
     guard !entries.isEmpty else { return }
-    print("Touch ID is unavailable. Until it works, secret cannot use these entries on this Mac:")
+    print(
+      "\(Words.approving) is unavailable. Until it works, secret cannot use these entries on this \(Words.computer):"
+    )
     for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
     try Self.accept("Type yes to restore anyway: ")
   }
@@ -468,15 +471,13 @@ extension Store {
     guard !names.isEmpty else { return [] }
     print("macOS may ask for permission once per entry.")
     // Those dialogs can take minutes, so notice a value or rule that changes meanwhile.
-    let changed = { (name: String) in
-      try self.attributes(name)[kSecAttrModificationDate as String] as? Date
-    }
+    let changed = { (name: String) in try self.details(name).modified }
     let before = try names.map(changed)
     let entries = try names.map { name in
       do {
         let entry = BackupEntry(
           name: name, value: try read(name),
-          description: try attributes(name)[kSecAttrComment as String] as? String ?? "",
+          description: try details(name).description,
           rule: try policy(name))
         try entry.check()
         return entry

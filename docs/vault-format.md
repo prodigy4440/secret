@@ -177,7 +177,10 @@ A name with a `prod` or `production` part and a `code` always ask, whatever the 
 ### `settings`
 
 `signing` and `signingHandle` are Data: the public key that checks approvals, and what the chip needs to
-use it. Both are missing without Touch ID. Without a chip, `passphrase` is missing too, because the lock file
+use it. Both are missing without Touch ID. `signingKind` is there only if the key belongs to something else:
+`security-key` for a FIDO2 security key, or `windows-hello`. `signingHandle` is then the credential's ID, at most
+1,023 bytes, and the signatures are [others](#signatures-of-security-keys-and-windows-hello). v0.8.0 and v0.8.1
+do not know this field, so they refuse to use such a vault. A Mac never writes it. Without a chip, `passphrase` is missing too, because the lock file
 checks it. `mode` and `minutes` are the default for new credentials.
 
 `passphrase` is there if a passphrase can approve. It has `cost` (`memory` in KiB and `passes`), `salt`
@@ -300,6 +303,37 @@ deleted instead. A note that was set aside is `note-ID`.
 - If the index key in one copy of the key file opens no settings, note or record, the other copy is tried.
 - If two credentials have the same name, neither is used.
 - A file that cannot be read for now, such as when too many files are open, is not damaged.
+
+## Signatures of security keys and Windows Hello
+
+What approves a request is not stored, but the saved key decides how a signature is checked. Touch ID signs the
+statement itself, which covers the challenge, the hash of the request and the user, and sends r and s with 32
+bytes each. With a `signingKind`, the signature is an assertion of [WebAuthn](https://www.w3.org/TR/webauthn-3/)
+with ES256. One kind of signature is never accepted for the other.
+
+The client data is always exactly this, in UTF-8 and without spaces or a newline. `CHALLENGE` is the SHA-256 of
+the statement in Base64url without padding:
+
+```
+{"type":"webauthn.get","challenge":"CHALLENGE","origin":"https://local.secret","crossOrigin":false}
+```
+
+The service makes these bytes itself, so they are never sent or parsed. The key signs `authenticatorData`
+followed by the SHA-256 of the client data. `authenticatorData` must have exactly 37 bytes:
+
+| Bytes | Must be |
+|---|---|
+| 32 | The SHA-256 of the relying party's ID, `local.secret` |
+| 1 | The flags: `01` or `05` for `security-key`, which is a touch, with or without a PIN or finger. Only `05` for `windows-hello` |
+| 4 | A counter, which is ignored. It could only hint at a copied key, and many devices always send zero |
+
+So extensions are refused, and so are keys that can be copied to other devices (`08`, backup eligible). The
+signature is in DER, with the one spelling that DER allows. s may be the smaller or the larger of its two possible
+values, because devices send either.
+
+A new key is saved only after it has signed a challenge in this way, and an administrator has confirmed it. The
+maker of the device is not checked. `securityKey` in [vault-vectors.json](vault-vectors.json) has a signature with
+everything it covers, and `settings` that hold its key.
 
 ## Backup files
 

@@ -50,16 +50,16 @@ do {
     }
   case "add":
     let request = ServiceRequest.add(name: "made-up/entry", value: "made-up", description: "", rule: "touch")
-    print(try PipeClient().send(.request(request)))
+    print(try ServiceClient.installed().send(.request(request)))
   case "list":
-    switch try PipeClient(seconds: 10).send(.request(.list(after: ""))) {
+    switch try ServiceClient.installed(seconds: 10).send(.request(.list(after: ""))) {
     case .entries(let entries, _, _): print("entries:", entries.map(\.name).joined(separator: " "))
     case .failed(let text, _): print("refused:", text)
     default: print("unexpected answer")
     }
   case "confirm":
     // What an administrator sends for another user on a Mac.
-    print(try PipeClient().send(.confirm(uid: 1000, code: "000000")))
+    print(try ServiceClient.installed().send(.confirm(uid: 1000, code: "000000")))
   case "chip":
     // Whether this computer's chip works, with the real provider and a key of its own.
     let keys = ChipKeys(name: "secret-chip-check")

@@ -52,7 +52,9 @@ final class PipeTests: XCTestCase {
     XCTAssertTrue(eventually { (try? host.start()) != nil }, "the old host lets go of the name")
   }
 
-  private func client() throws -> PipeClient { try PipeClient(name: pipeName, owner: me, seconds: 10) }
+  private func client() throws -> ServiceClient {
+    try .installed(name: pipeName, owner: me, seconds: 10)
+  }
   private func raw() throws -> VaultWindows.Pipe { try .connect(pipeName, owner: me, seconds: 5) }
   private func names(_ reply: ServiceMessage) -> [String]? {
     if case .entries(let entries, _, _) = reply { return entries.map(\.name) }
@@ -90,11 +92,11 @@ final class PipeTests: XCTestCase {
 
   func testNothingIsSentToAnotherAccountsPipe() throws {
     let other = "\\\\.\\pipe\\secret-test-\(UUID().uuidString)"
-    XCTAssertThrowsError(try PipeClient(name: other, owner: me, seconds: 1)) {
+    XCTAssertThrowsError(try ServiceClient.installed(name: other, owner: me, seconds: 1)) {
       XCTAssertEqual("\($0)", "The secret service is not running")
     }
     let server = try VaultWindows.Pipe.listen(other, owner: me, first: true)
-    XCTAssertThrowsError(try PipeClient(name: other, seconds: 1)) {
+    XCTAssertThrowsError(try ServiceClient.installed(name: other, seconds: 1)) {
       XCTAssertTrue("\($0)".hasPrefix("Another program answers"), "\($0)")
     }
     try server.accept()
@@ -155,13 +157,13 @@ final class PipeTests: XCTestCase {
   }
 
   func testTooManyConnectionsCloseTheOldest() throws {
-    var idle: [PipeClient] = []
-    for _ in 0..<PipeHost.maximumConnections + 6 {
+    var idle: [ServiceClient] = []
+    for _ in 0..<Connections.maximum + 6 {
       let one = try client()
       XCTAssertEqual(names(try one.send(list)), [])
       idle.append(one)
     }
-    XCTAssertTrue(eventually { host.connections(uid: 1000) == PipeHost.maximumConnections })
+    XCTAssertTrue(eventually { host.connections(uid: 1000) == Connections.maximum })
     XCTAssertThrowsError(try idle[0].send(list))
     XCTAssertEqual(names(try idle.last!.send(list)), [])
   }
@@ -170,7 +172,7 @@ final class PipeTests: XCTestCase {
     host.seconds = 60
     var silent: [VaultWindows.Pipe] = []
     for _ in 0..<200 { silent.append(try raw()) }
-    XCTAssertTrue(eventually { host.silent == PipeHost.maximumConnections })
+    XCTAssertTrue(eventually { host.silent == PipeHost.maximumUnknown })
     XCTAssertThrowsError(try silent[0].receive(limit: 10, seconds: 5))
     XCTAssertEqual(names(try client().send(list)), [])
   }

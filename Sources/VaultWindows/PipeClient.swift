@@ -2,21 +2,33 @@ import Foundation
 import VaultCore
 import WindowsCalls
 
-/// The service may or may not have acted on the message.
-package struct Unanswered: Error, CustomStringConvertible {
-  package let description = "The secret service did not answer. Run secret service status"
-}
-
-/// The connection of a command to the service. Sends one message at a time.
-package final class PipeClient {
+/// The connection of a command to the service. Passes on one message at a time.
+private final class PipeConnection {
   private let pipe: Pipe
-  private let seconds: TimeInterval
   /// After a missing answer, the next one could belong to the wrong message.
   private var isBroken = false
 
+  init(_ pipe: Pipe) { self.pipe = pipe }
+
+  func exchange(_ message: Data, seconds: TimeInterval) throws -> Data {
+    guard !isBroken else { throw Unanswered() }
+    do {
+      try pipe.send(message, seconds: seconds)
+      // An answer can be larger than a request, because it can hold a website's reply.
+      return try pipe.receive(limit: 4 * Wire.limit, seconds: seconds)
+    } catch {
+      isBroken = true
+      throw error
+    }
+  }
+}
+
+extension ServiceClient {
   /// Only tests, which connect within one account, use another name and owner.
-  package init(name: String? = nil, owner: String = ServiceAccount.sid, seconds: TimeInterval = 30) throws {
-    self.seconds = seconds
+  package static func installed(
+    name: String? = nil, owner: String = ServiceAccount.sid, seconds: TimeInterval = 30
+  ) throws -> ServiceClient {
+    let pipe: Pipe
     do { pipe = try Pipe.connect(name ?? Pipe.name, owner: owner, seconds: seconds) } catch let error
       as Pipe.Broken
     {
@@ -27,19 +39,14 @@ package final class PipeClient {
       default: throw Unanswered()
       }
     }
-  }
-
-  package func send(_ message: ClientMessage) throws -> ServiceMessage {
-    let data = try Wire.encode(message)
-    guard !isBroken else { throw Unanswered() }
-    do {
-      try pipe.send(data, seconds: seconds)
-      // An answer can be larger than a request, because it can hold a website's reply.
-      let reply = try pipe.receive(limit: 4 * Wire.limit, seconds: seconds)
-      return try Wire.decode(ServiceMessage.self, from: reply)
-    } catch {
-      isBroken = true
-      throw Unanswered()
-    }
+    let connection = PipeConnection(pipe)
+    let client = ServiceClient(
+      clock: Service.clock,
+      // The service does both itself, because this program could be controlled by another one.
+      openVault: { _ in throw Failure(ChipKeys.failed) },
+      askPassphrase: { _ in throw Denied(ServiceClient.noDesktop) }, exchange: connection.exchange)
+    client.seconds = seconds
+    client.asks = false
+    return client
   }
 }

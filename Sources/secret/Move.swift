@@ -1,7 +1,9 @@
 import Foundation
-import Security
 import VaultCore
-import VaultMac
+
+/// Only a Mac has one: a second place for credentials, besides the vault. NoKeychain.swift takes the place of
+/// this file and Import.swift on other systems.
+let hasLoginKeychain = true
 
 /// `secret move`. Each entry is copied, opened again and compared before the original is deleted,
 /// so an interruption can leave two equal copies but never none.
@@ -36,7 +38,7 @@ struct Move {
   /// An entry without a rule gets the service's normal one, which asks every time.
   func details(_ name: String) throws -> (description: String, rule: String) {
     let rule = try store.policy(name)
-    let text = try store.attributes(name)[kSecAttrComment as String] as? String ?? ""
+    let text = try store.details(name).description
     return (text, rule.isEmpty ? "touch" : rule)
   }
 

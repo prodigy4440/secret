@@ -62,7 +62,7 @@ jobs=()
 # Tells each user that nothing is stored, but not the administrator.
 variant empty VaultCore/Service.swift 's/entries: try vault.count(uid: peer.uid))/entries: 0)/' & jobs+=($!)
 # Starts, but never answers.
-variant broken secret/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
+variant broken VaultMac/ServiceCommand.swift 's/^    host.start()$//' & jobs+=($!)
 # Looks for its data in another place.
 variant blind VaultCore/PlainVault.swift 's/"keys.json"/"keys2.json"/g' & jobs+=($!)
 # Released versions, for the updates that people will really do.
