@@ -106,8 +106,9 @@ package enum ServiceRequest: Codable, Equatable {
 
 /// A change that needs the user's session and an administrator's password.
 package enum Proposal: Codable, Equatable {
-  /// A new Touch ID key.
-  case signing(key: Data, handle: Data)
+  /// A new Touch ID key. With `kind`, a security key or Windows Hello, whose `handle` is the credential's
+  /// ID. The answer is then a challenge that the new key has to sign first.
+  case signing(key: Data, handle: Data, kind: SecurityKey.Kind? = nil)
   /// A new passphrase, as UTF-8.
   case passphrase(Data)
   /// A new vault on a computer without a security chip, locked with this passphrase.
@@ -299,8 +300,10 @@ package struct Challenge: Codable, Equatable {
   let nonce: Data
   /// Seconds on this Mac's continuous clock.
   package let expires: TimeInterval
-  /// Empty if the user has no Touch ID key.
+  /// Empty if the user has no key that signs.
   package let signingHandle: Data
+  /// Nil for Touch ID.
+  package let signingKind: SecurityKey.Kind?
   /// Whether a passphrase can approve this too.
   package let takesPassphrase: Bool
   /// What went wrong with the last try.
@@ -311,7 +314,7 @@ package struct Challenge: Codable, Equatable {
 
   package init(
     id: UUID, text: String, nonce: Data, expires: TimeInterval, signingHandle: Data,
-    takesPassphrase: Bool = false,
+    signingKind: SecurityKey.Kind? = nil, takesPassphrase: Bool = false,
     unlockingHandle: Data, locks: [Data]
   ) {
     self.takesPassphrase = takesPassphrase
@@ -320,6 +323,7 @@ package struct Challenge: Codable, Equatable {
     self.nonce = nonce
     self.expires = expires
     self.signingHandle = signingHandle
+    self.signingKind = signingKind
     self.unlockingHandle = unlockingHandle
     self.locks = locks
   }
@@ -334,14 +338,18 @@ package struct Challenge: Codable, Equatable {
 /// Either a signature or a passphrase.
 package struct Proof: Codable, Equatable {
   package let id: UUID
+  /// 64 bytes from Touch ID. From a security key or Windows Hello in DER, as they return it.
   var signature: Data?
+  /// What a security key or Windows Hello signed together with the hash of the client data.
+  var authenticatorData: Data?
   /// As UTF-8.
   var passphrase: Data?
   /// The key for each entry, in the order of `locks`.
   package let keys: [Data]
 
-  package init(id: UUID, signature: Data, keys: [Data]) {
+  package init(id: UUID, signature: Data, authenticatorData: Data? = nil, keys: [Data]) {
     self.id = id
+    self.authenticatorData = authenticatorData
     self.signature = signature
     self.keys = keys
   }

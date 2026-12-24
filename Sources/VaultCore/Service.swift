@@ -430,7 +430,8 @@ package final class Service: @unchecked Sendable {
     try vault.checkReady(for: .propose(change), uid: peer.uid)
     switch change {
     case .create: throw Failure("Unsupported message")
-    case .signing(let key, let handle):
+    case .signing(let key, let handle, let kind):
+      guard kind == nil else { throw Failure("This computer cannot use a security key or Windows Hello") }
       guard try vault.hasChip(uid: peer.uid) else { throw Failure("Touch ID needs a security chip") }
       guard key.count == 65, (1...4096).contains(handle.count) else {
         throw Failure("Unsupported message")
@@ -533,7 +534,7 @@ package final class Service: @unchecked Sendable {
         try? record(waiting.request, grant: waiting.grant, "denied", uid: uid)
       }
       try? vault.record("downgrade", ["service"], "success", uid: uid)
-    case .change(.signing(let key, let handle)):
+    case .change(.signing(let key, let handle, _)):
       try vault.replaceSigning(key, handle: handle, uid: uid)
       wayChanged(uid)
     case .change: throw Failure("Unsupported message")
@@ -1248,7 +1249,7 @@ package final class Service: @unchecked Sendable {
   private func check(_ proof: Proof, for waiting: Pending, from peer: Peer) throws -> [Data] {
     guard !waiting.needsNoApproval, proof.id == waiting.challenge.id,
       proof.keys.count == waiting.challenge.locks.count,
-      Approval.isSigned(proof, statement: waiting.statement, by: waiting.keys.signing)
+      Approval.isSigned(proof, statement: waiting.statement, by: waiting.keys)
     else {
       countRefusal(uid: peer.uid)
       throw Denied("Approval could not be verified")
