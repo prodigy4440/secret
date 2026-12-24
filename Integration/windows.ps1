@@ -13,6 +13,11 @@ $shared = 'C:\SecretVaultShared'
 
 function Signal([string]$name) { New-Item -ItemType File -Force "$shared\$name" | Out-Null }
 function Client([string]$command) { (& "$installed\windows-check.exe" $command) -join "`n" }
+# The real program, with its errors too. The caller looks at the exit code.
+function Secret {
+  $ErrorActionPreference = 'Continue'
+  (& "$installed\secret.exe" @args 2>&1 | ForEach-Object { "$_" }) -join "`n"
+}
 
 # --- What the attacker uses ---
 
@@ -304,6 +309,8 @@ if ($As -eq 'attacker') {
     $reply = Receive $pipe
     Result 'name another user in a message' ($reply -match 'Unsupported message') $reply
   }
+  $reply = Secret doctor
+  Result 'doctor does not call them an administrator' ($reply -match 'Vault: ' -and $reply -notmatch 'is an administrator') $reply
   $reply = Client 'confirm'
   Result "confirm another user's change" ($reply -match 'failed') $reply
   $pipe = Connect -level Anonymous
@@ -402,7 +409,7 @@ try { Get-Tpm | Select-Object TpmPresent, TpmReady, TpmEnabled | Format-List | O
 Write-Output (& $Program chip)
 
 Write-Output '--- Install'
-Install-Files $Program "$PSScriptRoot\windows-tools.ps1" $PSCommandPath
+Install-Files $Program "$(Split-Path $Program)\secret.exe" "$PSScriptRoot\windows-tools.ps1" $PSCommandPath
 New-Item -ItemType Directory $shared | Out-Null
 & icacls.exe $shared /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -726,8 +733,36 @@ $env:PATH += ";$folder"
 Result 'Windows looks for a library in PATH' ((& "$installed\windows-check.exe" library secret-check.dll) -eq 'found')
 Result 'the program does not' ((& "$installed\windows-check.exe" protected-library secret-check.dll) -eq 'not found')
 
-Write-Output '--- Remove'
+Write-Output '--- The real commands'
+$null = Service-Starts
+$reply = Secret doctor
+Result 'doctor finds the vault' ($LASTEXITCODE -eq 0 -and $reply -notmatch 'Vault:') $reply
+Result 'it warns an administrator' ($reply -match 'This account is an administrator of this computer') $reply
+Result 'it says that nothing can approve yet' ($reply -match 'Approving with: nothing') $reply
+$reply = Secret doctor --json
+$facts = $reply | ConvertFrom-Json
+Result 'and the same for programs' ($facts.accountWarning -match 'is an administrator' -and -not $facts.biometrics) $reply
+$reply = Secret list
+Result 'list' ($LASTEXITCODE -eq 0 -and $reply -match 'made-up/entry') $reply
+$reply = Secret generate made-up/generated
+Result 'generate, and check what was saved' ($LASTEXITCODE -eq 0) $reply
+$null = Secret exists made-up/generated
+Result 'it is there' ($LASTEXITCODE -eq 0) "exit code $LASTEXITCODE"
+$null = Secret exists made-up/missing
+Result 'another is not' ($LASTEXITCODE -eq 2) "exit code $LASTEXITCODE"
+$reply = Secret get made-up/entry
+Result 'get shows nothing without an approval' ($LASTEXITCODE -eq 1 -and $reply -match '^secret: ') $reply
+$reply = Secret service export
+Result 'export says that there is no keyring' ($LASTEXITCODE -eq 1 -and $reply -match "keyring isn't available on Windows") $reply
+$reply = Secret approve
+Result 'nothing is approved in a terminal' ($LASTEXITCODE -eq 1) "exit code $LASTEXITCODE"
+$reply = Secret help
+Result 'the help is about Windows' ($LASTEXITCODE -eq 0 -and $reply -match 'separate screen' -and $reply -notmatch 'sudo|keyring|secret approve|Touch ID') $reply
 Stop-It
+$reply = Secret doctor
+Result 'doctor notices that the service does not run' ($LASTEXITCODE -eq 1 -and $reply -match 'Vault: The secret service is not running') $reply
+
+Write-Output '--- Remove'
 & sc.exe delete $service | Out-Null
 Remove-LocalUser $user
 Remove-Item -Recurse -Force $data, $shared, $installed, $log, $site
