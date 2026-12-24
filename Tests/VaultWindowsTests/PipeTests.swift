@@ -30,6 +30,7 @@ final class PipeTests: XCTestCase {
     try vault.enroll(
       UserKeys(
         signing: user.signing.publicKey.x963Representation, signingHandle: Data("signing".utf8),
+        signingKind: .windowsHello,
         unlocking: chip.unlocking, unlockingHandle: chip.handle), uid: accounts.number(for: me))
   }
   override func tearDown() {
@@ -44,9 +45,11 @@ final class PipeTests: XCTestCase {
     let web = Web(
       fetch: { _, _, _ in throw Failure("Tests send no requests") },
       send: { _, _, _, _ in throw Failure("Tests send no requests") })
+    let computer = PretendComputer()
+    (computer.usesTouchID, computer.securityKeys) = (false, [.windowsHello])
     service = Service(
       vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,
-      computer: WindowsComputer(keys: self.keys))
+      computer: computer)
     host = PipeHost(service: service, accounts: accounts, keys: keys ?? self.keys, name: pipeName, owner: me)
     host.seconds = 1
     XCTAssertTrue(eventually { (try? host.start()) != nil }, "the old host lets go of the name")
