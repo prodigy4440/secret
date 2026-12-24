@@ -92,6 +92,22 @@ jobs:
       - name: Test the shared part
         run: swift test --skip-build --parallel -c release -Xswiftc -enable-testing
         working-directory: .
+      - name: Start the commands
+        if: runner.os == 'Linux'
+        run: |
+          secret=.build/release/secret
+          "$secret" --version
+          "$secret" --help | grep -q '^secret run '
+          "$secret" completions bash | bash -n
+          # Until Linux has its own service, everything else must refuse.
+          status=0
+          "$secret" list 2> refused || status=$?
+          [[ $status == 1 ]] && grep -q 'cannot keep credentials on Linux yet' refused
+          status=0
+          "$secret" doctor > doctor || status=$?
+          [[ $status == 1 ]] && grep -q 'cannot keep credentials on Linux yet' doctor
+          python3 Integration/hidden.py "$secret"
+        working-directory: .
       - run: ../build-again.sh swift build -c release
       - run: .build/release/portable check sample.json
   # The rule for main asks for this one, so it fails unless everything passed.

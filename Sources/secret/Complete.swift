@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// Suggests the next word of a command. It reads names only and never prompts or logs.
 struct Completion {
@@ -20,7 +19,8 @@ struct Completion {
     if let command = prior.first {
       found = (try? arguments(command, Array(prior.dropFirst()), current)) ?? []
     } else {
-      found = commands.split(separator: " ").map(String.init) + (native ? [] : ["--native"])
+      found =
+        commands.split(separator: " ").map(String.init) + (native || !hasLoginKeychain ? [] : ["--native"])
     }
     return Set(found).filter { $0.hasPrefix(current) }.sorted()
   }
@@ -39,15 +39,15 @@ struct Completion {
     case ("agents", 0): return ["install", "list", "verify"]
     case ("agents", 1) where args[0] == "list": return ["--json"]
     case ("agents", 1...) where args[0] == "install": return agents.filter { !args.contains($0) }
-    case ("completions", 0): return ["bash", "fish", "zsh"]
+    case ("completions", 0): return ["bash", "fish", "powershell", "zsh"]
     case ("history", 0): return ["--agent"]
     case ("history", 1): return agents
     case ("import", 2): return ["--apply"]
-    case ("backup", 1): return ["--keychain"]
+    case ("backup", 1): return hasLoginKeychain ? ["--keychain"] : []
     case ("restore", 1...2):
       // `--login` is the old name of `--keychain`.
       return ["--apply", "--keychain"].filter {
-        !args.contains($0) && !($0 == "--keychain" && args.contains("--login"))
+        !args.contains($0) && !($0 == "--keychain" && (args.contains("--login") || !hasLoginKeychain))
       }
     case ("otp", 0): return ["add"] + ((try? Self.safe(codes())) ?? [])
     case ("otp", 1): return args == ["add"] ? [] : ["--copy"]
@@ -68,12 +68,12 @@ struct Completion {
     case ("service", 1) where args == ["update"]: return ["--no-import"]
     case ("service", 1) where args == ["enroll"]:
       return ["--passphrase", "--remove-passphrase", "--remove-touch-id", "--touch-id"]
-    case ("move", _):
+    case ("move", _) where hasLoginKeychain:
       if args.last == "--to" { return ["keychain", "service"] }
       if args.contains("--to") { return [] }
       return try safeNames().filter { !args.contains($0) } + (args.isEmpty ? [] : ["--to"])
-    case ("vault", 0): return ["default", "forget-old", "import"]
-    case ("vault", 1) where args == ["import"]: return ["--apply"]
+    case ("vault", 0): return ["default"] + (hasLoginKeychain ? ["forget-old", "import"] : [])
+    case ("vault", 1) where args == ["import"] && hasLoginKeychain: return ["--apply"]
     case ("vault", 1...2) where args[0] == "default": return modes(Array(args.dropFirst()))
     case ("notices", 0): return ["--clear"]
     case ("decoy", 0): return ["add", "clear", "list"]
@@ -152,8 +152,7 @@ struct Completion {
 
 /// Reads only a small regular file, so a device or pipe in a project cannot make Tab wait.
 func readProfiles(_ path: String) throws -> [String] {
-  var info = stat()
-  guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 65536 else {
+  guard UserFiles.isRegular(path, upTo: 65536) else {
     throw Failure("Expected a small regular file")
   }
   return parseProfiles(try String(contentsOfFile: path, encoding: .utf8))
@@ -242,6 +241,32 @@ func completions(_ shell: String) throws -> String {
       end
       complete -c secret -f -a '(__secret_complete)'
       """#
-  default: throw Failure("Choose zsh, bash or fish")
+  case "powershell":
+    // Also for Windows PowerShell 5.1. Without a candidate, PowerShell itself offers files.
+    return #"""
+      Register-ArgumentCompleter -Native -CommandName secret -ScriptBlock {
+        param($current, $command, $cursor)
+        $typed = @($command.CommandElements | Select-Object -Skip 1 |
+            Where-Object { $_.Extent.EndOffset -lt $cursor })
+        $words = @($typed | ForEach-Object { $_.Extent.Text.Trim('"', "'") })
+        $split = [array]::IndexOf($words, '--')
+        if ($split -ge 0) {
+          $start = $typed[$split].Extent.EndOffset + 1
+          # Spaces at the end are not part of the command.
+          $line = $command.Extent.Text.PadRight($cursor - $command.Extent.StartOffset)
+          $line = $line.Substring($start - $command.Extent.StartOffset)
+          return [System.Management.Automation.CommandCompletion]::CompleteInput(
+            $line, $cursor - $start, $null).CompletionMatches
+        }
+        $words += "$current".Trim('"', "'")
+        # Older versions leave out an empty word unless it has quotation marks.
+        if (-not $words[-1] -and $PSNativeCommandArgumentPassing -in $null, 'Legacy') { $words[-1] = '""' }
+        $secret = Get-Command secret -CommandType Application | Select-Object -First 1
+        & $secret __complete @words 2>$null | ForEach-Object {
+          [System.Management.Automation.CompletionResult]::new($_)
+        }
+      }
+      """#
+  default: throw Failure("Choose zsh, bash, fish or powershell")
   }
 }

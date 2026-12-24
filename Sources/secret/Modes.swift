@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 extension IsolatedEntry {
   /// Nil without the encrypted vault.
@@ -22,7 +21,9 @@ extension Places {
   func edit(_ name: String, _ options: [String]) throws {
     guard try isIsolated(name) else {
       throw Failure(
-        "\(name) is in the login Keychain. Only isolated credentials have modes, programs and dates")
+        hasLoginKeychain
+          ? "\(name) is in the login Keychain. Only isolated credentials have modes, programs and dates"
+          : "Unknown entry \(name)")
     }
     if options.first == "--expires", options.count == 2 {
       try change(.expire(name: name, date: options[1] == "none" ? "" : options[1]))
@@ -188,8 +189,43 @@ extension Places {
   /// could start `secret` only to use it up.
   func mentionNotices() {
     defer { mentionAlerts() }
-    guard hasAsked, isatty(STDERR_FILENO) == 1, let all = try? allNotices(), !all.isEmpty else { return }
+    guard hasAsked, Console.showsErrors, let all = try? allNotices(), !all.isEmpty else { return }
     let count = all.reduce(0) { $0 + $1.count }
     note("\(Self.uses(count)) of open credentials. See secret notices")
+  }
+
+  // MARK: Setup
+
+  /// For `doctor`.
+  func recommendVault() {
+    guard isInstalled else { return print("Vault: not set up. Run secret service install") }
+    guard let count = try? store.names().count, count > 0 else { return }
+    print(
+      "Vault: \(count) credential\(count == 1 ? " is" : "s are") still in the login Keychain. "
+        + "Run secret vault import")
+  }
+
+  /// The last questions of setup. The service is installed by then.
+  func setUpVault() throws {
+    print(
+      """
+
+      How should new credentials open?
+        1  Ask once in each terminal, and again after 15 minutes (recommended)
+        2  Ask every time
+      With 1, any program in that terminal can use the credential until then, also an agent. For anything
+      valuable, ask every time. Names with prod or production, and codes, always do.
+      """)
+    print("Type a number, or press Return for 1: ", terminator: "")
+    fflush(stdout)
+    switch readLine() {
+    case "", "1":
+      let limits = Limits(mode: .session, minutes: 15)
+      try change(.setDefault(limits))
+      print("New credentials: \(limits.text)")
+    case "2": break
+    default: throw Denied("Cancelled")
+    }
+    try Move(places: self).offerImport()
   }
 }
