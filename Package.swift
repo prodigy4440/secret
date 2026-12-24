@@ -2,7 +2,7 @@
 import PackageDescription
 
 // macOS uses CryptoKit and downloads nothing. Other systems use the same functions from Swift Crypto,
-// and build only the shared part.
+// and Windows builds only the shared part.
 #if os(macOS)
   let dependencies: [Package.Dependency] = []
   let crypto: [Target.Dependency] = []
@@ -26,7 +26,20 @@ import PackageDescription
       revision: "df01f95c89b1e93435419ed15ffd51c9d98293db")
   ]
   let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
-  let system: [Target] = []
+  // Windows has only the shared part until it has a part of its own.
+  #if os(Linux)
+    let system: [Target] = [
+      .target(name: "VaultUnix", dependencies: ["VaultCore"]),
+      .testTarget(name: "VaultUnixTests", dependencies: ["VaultCore", "VaultUnix"]),
+      .target(name: "VaultLinux", dependencies: ["VaultCore", "VaultUnix"]),
+      .executableTarget(
+        name: "secret", dependencies: ["VaultCore", "VaultLinux"],
+        // Only for the login Keychain. NoKeychain.swift takes their place.
+        exclude: ["Move.swift", "Import.swift"]),
+    ]
+  #else
+    let system: [Target] = []
+  #endif
   let macTests: [Target.Dependency] = []
 #endif
 

@@ -2,4 +2,6 @@
 // conditions of their own. VaultUnix comes with it.
 #if os(macOS)
   @_exported import VaultMac
+#elseif os(Linux)
+  @_exported import VaultLinux
 #endif

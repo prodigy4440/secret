@@ -43,9 +43,12 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 |---|---|
 | `Sources/VaultCore` | Rules, messages, codes and encryption. Also builds on Linux and Windows, so it may use only what they have too |
 | `Sources/VaultMac` | Keychain, Touch ID, the security chip and the isolated service |
-| `Sources/secret` | The commands and the MCP server. `secret.swift` has the help text |
+| `Sources/VaultUnix` | What macOS and Linux do the same way: the terminal, the local history and starting commands |
+| `Sources/VaultLinux` | Refuses everything until Linux has its own service. It lists what the commands need from a system |
+| `Sources/secret` | The commands and the MCP server. `secret.swift` has the help text. Only `Move.swift` and `Import.swift` are just for a Mac |
 | `Tests/VaultCoreTests` | Unit tests that also run on Linux and Windows |
-| `Tests/secretTests` | Unit tests of the macOS parts |
+| `Tests/VaultUnixTests` | Unit tests for macOS and Linux |
+| `Tests/secretTests` | Unit tests of the commands and the macOS parts |
 | `Integration` | Tests of the complete program, and live checks |
 | `skills/secret/SKILL.md` | The guide that agents read |
 | `docs/vault-format.md` | Every byte of the vault and of backups, with test vectors |
@@ -57,14 +60,15 @@ Some files to start with:
 |---|---|
 | `VaultCore/Access.swift`, `Action.swift` | What an agent may do |
 | `VaultCore/Message.swift`, `VaultMac/Link.swift` | Messages between the command and the service |
-| `VaultMac/Store.swift`, `Policy.swift` | Login Keychain, Touch ID rules and local history |
+| `VaultMac/Store.swift`, `Policy.swift` | Login Keychain and Touch ID rules |
+| `VaultMac/System.swift`, `secret/NoKeychain.swift` | What the commands use of a Mac, and what they do without a login Keychain |
 | `VaultCore/Service.swift`, `ServiceAgents.swift` | The service: approvals and agent access |
 | `VaultCore/Vault.swift` | What the service stores, in either of the two forms below |
 | `VaultCore/PlainVault.swift` | The files of v0.7.0, for updating and going back |
 | `VaultCore/Convert.swift`, `Downgrade.swift` | From those files to the encrypted vault, and back |
 | `VaultCore/SealedVault.swift`, `Record.swift`, `Contents.swift`, `SealedHistory.swift` | The encrypted vault |
 | `VaultCore/Files.swift`, `VaultMac/DiskFiles.swift` | How the service reads and writes its files |
-| `VaultMac/Install.swift`, `secret/ServiceCommand.swift` | Install, update and remove the service |
+| `VaultMac/Install.swift`, `ServiceCommand.swift` | Install, update and remove the service |
 | `secret/Isolated.swift`, `Move.swift`, `BackupCommand.swift` | Commands that work with both places |
 | `VaultCore/Limits.swift`, `secret/Modes.swift` | How often a credential asks, its dates and the notices |
 | `secret/ReviewCommand.swift` | `secret review` |
