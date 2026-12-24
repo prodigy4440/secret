@@ -188,14 +188,17 @@ case "web" where arguments.count == 3:
     exit(0)
   }
   while true { sleep(1000) }
-case "present" where arguments.count == 3:
-  // Asks this often, and says once every answer that came. With more time than the service gives, so that a
-  // slow computer is not taken for a wrong answer.
-  let computer = LinuxComputer(hasChip: false, seconds: 30)
+case "present" where arguments.count == 4:
+  // Asks this often, with this time for each, and says once every answer that came and what took longest.
+  let computer = LinuxComputer(hasChip: false, seconds: Double(arguments[3])!)
+  var longest = 0.0
   let answers = (0..<Int(arguments[2])!).map { _ in
-    computer.isPresent(UserID(arguments[1])!).map { $0 ? "here" : "away" } ?? "unknown"
+    let start = Service.clock()
+    defer { longest = max(longest, Service.clock() - start) }
+    return computer.isPresent(UserID(arguments[1])!).map { $0 ? "here" : "away" } ?? "unknown"
   }
   print(Set(answers).sorted().joined(separator: " "))
+  fputs("longest \(Int(longest * 1000)) ms\n", stderr)
 case "lists" where arguments.count == 3:
   // Asks for lists on this many connections for some seconds, and does nothing with them. So the service has
   // more to do than this program.

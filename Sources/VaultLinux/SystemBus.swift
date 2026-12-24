@@ -30,8 +30,8 @@ struct SystemBus {
 
   /// Everything together has to happen within `seconds`.
   init(_ path: String = path, listener: UserID = 0, seconds: TimeInterval) throws {
-    connection = try Connection.open(path, account: listener)
     end = Service.clock() + seconds
+    connection = try Connection.open(path, account: listener, seconds: seconds)
     let user = "\(getuid())".utf8.map { String($0, radix: 16) }.joined()
     try connection.write(Data("\0AUTH EXTERNAL \(user)\r\n".utf8), until: end)
     var line = Data()

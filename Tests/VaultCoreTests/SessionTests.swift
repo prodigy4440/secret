@@ -56,21 +56,55 @@ final class SlowSessionTests: SessionTests {
 
   /// Otherwise one user could use up the connections that the bus of the system allows.
   func testManyRequestsShareOneQuestion() {
-    let presences = Presences(), lock = NSLock(), done = DispatchGroup()
+    let presences = Presences(), lock = NSLock(), ready = DispatchGroup(), done = DispatchGroup()
     var asked = 0
     computer.whenAsked = { _ in
       lock.withLock { asked += 1 }
-      usleep(200_000)
+      // Until all of them are about to ask.
+      ready.wait()
     }
+    for _ in 0..<8 { ready.enter() }
     for _ in 0..<8 {
       done.enter()
       Thread.detachNewThread { [computer] in
+        ready.leave()
         XCTAssertEqual(presences.isPresent(501, after: 998, computer, now: { 1000 }), true)
         done.leave()
       }
     }
     XCTAssertEqual(done.wait(timeout: .now() + 60), .success)
     XCTAssertEqual(asked, 1)
+  }
+
+  func testAnAnswerThatNeverComesDelaysNobody() throws {
+    let bobsTerminal = Peer(uid: 502, connection: UUID(), process: 201)
+    func asBob(_ request: ServiceRequest) throws -> Bool {
+      guard case .challenge(let asked) = try send(.request(request), from: bobsTerminal) else { return false }
+      let message = try Wire.encode(ClientMessage.request(request))
+      _ = try send(.proof(bobKeys.proof(asked, request: message, uid: 502)), from: bobsTerminal)
+      return true
+    }
+    try add("app/key", from: bobsTerminal)
+    _ = try asBob(.limit(name: "app/key", to: Limits(mode: .session, minutes: 15)))
+    XCTAssertTrue(try asBob(read("app/key")))
+    try use(from: first)
+    let gate = DispatchSemaphore(value: 0)
+    computer.whenAsked = { if $0 == 501 { gate.wait() } }
+    computer.present = [501]
+    // Twice, because the next look must not wait for the first question either.
+    for _ in 0..<2 {
+      let done = expectation(description: "looked")
+      Thread.detachNewThread { [service] in
+        _ = service!.checkPresence()
+        done.fulfill()
+      }
+      wait(for: [done], timeout: 60)
+    }
+    computer.present = [501, 502]
+    XCTAssertTrue(try asBob(read("app/key")), "this one was away")
+    computer.whenAsked = { _ in }
+    gate.signal()
+    XCTAssertTrue(try isAsked(first), "and nobody could tell about this one")
   }
 
   func testWhoeverIsNotAskingIsWatched() throws {

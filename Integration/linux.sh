@@ -381,6 +381,23 @@ while read -r unit line; do
   # systemd gives lists in any order.
   [[ $(sorted "$found") = "$(sorted "${line#*=}")" ]] || wrong+="$unit: ${line%%=*} is \"$found\". "
 done < <(grep -v '^#' Integration/linux/units.txt)
+# The other way round: a new line has to be in that list too. `systemctl show` calls two settings something
+# else. The ones without a name in the list say nothing about protection, or are checked below.
+while IFS=: read -r file line; do
+  unit=$(basename "$file")
+  unit=${unit/@./@check.}
+  setting=${line%%=*}
+  case $setting in
+    Description | Requires | Wants | After | WantedBy | CollectMode) continue ;;
+    ExecStart) if [[ $line = ExecStart=/* ]]; then continue; fi ;;
+    SystemCallFilter)
+      if [[ $line = *=@system-service || $line = "$setting=~@privileged @resources" ]]; then continue; fi
+      ;;
+    ListenStream) setting=Listen ;;
+    RuntimeMaxSec) setting=RuntimeMaxUSec ;;
+  esac
+  grep -qF "$unit $setting=" Integration/linux/units.txt || wrong+="$unit: \"$line\" is not in units.txt. "
+done < <(grep -H '^[A-Za-z]*=' Linux/*)
 for unit in secret.service secret-web@check.service; do
   calls=" $(systemctl show -P SystemCallFilter $unit) "
   [[ $calls = *" read "* && $calls != *" "@(chown|mount|ptrace|setpriority)" "* ]] || wrong+="$unit: calls. "
@@ -476,7 +493,19 @@ root cp "$work/plain" "$installed/plain"
 mapfile -t limits < <(sed -n '/^NoNewPrivileges/,$p' Linux/secret.service | grep -v '^#' | sed 's/^/--property=/')
 present() {
   root systemd-run --quiet --wait --pipe --collect --property=User="$service" "${limits[@]}" \
-    "$installed/plain" present "$(id -u "$user")" "${1:-1}" 2>&1
+    "$installed/plain" present "$(id -u "$user")" "${1:-1}" "${2:-30}" 2>"$work/longest"
+}
+# With the time that the service gives, 0.5 seconds. Then it may be unknown who is there, but no answer may
+# be wrong, and none may take longer. One second more is for a slow computer.
+hurried() { # what it shows, expected text
+  local found longest
+  found=$(present 300 0.5)
+  longest=$(sed -n 's/^longest \([0-9]*\) ms$/\1/p' "$work/longest")
+  if [[ ( $found = "$2" || $found = "$2 unknown" ) && $longest && $longest -le 1500 ]]; then
+    ok "$1 ($found, at most $longest ms)"
+  else
+    bad "$1: $found, $(cat "$work/longest")"
+  fi
 }
 if systemctl is-active --quiet systemd-logind; then
   # logind refuses a session at the screen without the number of its terminal, if there are such terminals.
@@ -535,8 +564,10 @@ if systemctl is-active --quiet systemd-logind; then
   reached=$(as "$service" python3 -I "$work/flood.py" victim)
   [[ $reached =~ ^reached\ [1-9] ]] || bad "the messages of another user do not arrive, so this proves nothing"
   same "another user who fills the bus changes nothing" here "$(present 300)"
+  hurried "nor takes the service longer than it allows" here
   lock true
   same "nor at a locked screen" away "$(present 300)"
+  hurried "nor there with little time" away
   lock false
   root pkill -KILL -u "$other"
   end desktop
