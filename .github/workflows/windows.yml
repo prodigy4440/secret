@@ -12,7 +12,11 @@ concurrency: windows-service
 jobs:
   # Small programs that answer a question before anything is built on it.
   trials:
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -21,9 +25,16 @@ jobs:
       - name: Build
         shell: cmd
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\screen.c /Fe:screen.exe user32.lib gdi32.lib advapi32.lib wtsapi32.lib
+          set kind=64
+          if "%PROCESSOR_ARCHITECTURE%"=="ARM64" set kind=arm64
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars%kind%.bat"
+          for %%f in (screen identity) do cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\%%f.c /Fe:%%f.exe user32.lib gdi32.lib advapi32.lib wtsapi32.lib secur32.lib ole32.lib d3d11.lib dxgi.lib uuid.lib || exit /b 1
+      - name: Identity
+        if: always()
+        shell: powershell
+        run: Integration/trials/identity.ps1 -Program identity.exe
       - name: Screen
+        if: always()
         shell: powershell
         run: Integration/trials/screen.ps1 -Program screen.exe
   windows:

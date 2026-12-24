@@ -5,7 +5,11 @@
 //   screen helper            the window, first on the normal desktop as a control and then on its own one
 //   screen attack PHASE      a normal user in the same session
 //   screen facts             sessions, and who may open the window station and the normal desktop
+#define COBJMACROS
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <uiautomation.h>
 #include <sddl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -215,16 +219,22 @@ static DWORD WINAPI window_thread(void *phase) {
       // Stands in for the user's keyboard.
       INPUT keys[2] = {{.type = INPUT_KEYBOARD, .ki.wVk = 'Q'}, {.type = INPUT_KEYBOARD, .ki.wVk = 'Q', .ki.dwFlags = KEYEVENTF_KEYUP}};
       LONG before = typed;
+      SetForegroundWindow(window);
+      SetActiveWindow(window);
+      SetFocus(window);
+      LONG sent = 0, down = 0;
       for (int i = 0; i < 20; i++) {
-        SendInput(1, &keys[0], sizeof(INPUT));
+        sent += (LONG)SendInput(1, &keys[0], sizeof(INPUT));
         Sleep(20);
+        if (GetAsyncKeyState('Q') & 0x8001) down++;
         SendInput(1, &keys[1], sizeof(INPUT));
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
           TranslateMessage(&message);
           DispatchMessageW(&message);
         }
       }
-      LOG("phase %ls: own keys received %ld of 20", (wchar_t *)phase, typed - before);
+      LOG("phase %ls: own keys sent %ld, down %ld, received %ld of 20, focus %d", (wchar_t *)phase, sent, down,
+        typed - before, GetFocus() == window);
       InterlockedExchange(&typed, 0);
     }
     swprintf(file, 60, L"end-%ls", (wchar_t *)phase);
@@ -281,7 +291,8 @@ static int helper(void) {
       before = now;
       if (now != 1 && exists(L"switch-back")) {
         Sleep(200);
-        LOG("switched back: %d", SwitchDesktop(screen));
+        int back = SwitchDesktop(screen);
+        LOG("switched back: %d, error %lu", back, back ? 0 : GetLastError());
       }
     }
   }
@@ -351,6 +362,41 @@ static int seen(HDC from) {
   DeleteDC(copy);
   DeleteObject(picture);
   return count;
+}
+
+/// The way that screen recorders use.
+static void duplicate(int own) {
+  ID3D11Device *device = NULL;
+  IDXGIDevice *dxgi = NULL;
+  IDXGIAdapter *adapter = NULL;
+  IDXGIOutput *output = NULL;
+  IDXGIOutput1 *better = NULL;
+  IDXGIOutputDuplication *copy = NULL;
+  HRESULT result1 = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &device, NULL, NULL);
+  if (FAILED(result1)) result1 = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &device, NULL, NULL);
+  if (SUCCEEDED(result1)) result1 = ID3D11Device_QueryInterface(device, &IID_IDXGIDevice, (void **)&dxgi);
+  if (SUCCEEDED(result1)) result1 = IDXGIDevice_GetAdapter(dxgi, &adapter);
+  if (SUCCEEDED(result1)) result1 = IDXGIAdapter_EnumOutputs(adapter, 0, &output);
+  if (SUCCEEDED(result1)) result1 = IDXGIOutput_QueryInterface(output, &IID_IDXGIOutput1, (void **)&better);
+  if (FAILED(result1)) {
+    printf("        duplicate the screen: not possible here at all, %lx\n", (unsigned long)result1);
+    return;
+  }
+  result1 = IDXGIOutput1_DuplicateOutput(better, (IUnknown *)device, &copy);
+  printf("        duplicate the screen: %lx%s\n", (unsigned long)result1, own ? "" : " (control)");
+  if (copy) IDXGIOutputDuplication_Release(copy);
+}
+
+static void automate(HWND window, int own) {
+  IUIAutomation *all = NULL;
+  IUIAutomationElement *one = NULL;
+  BSTR title = NULL;
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  HRESULT result1 = CoCreateInstance(&CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER, &IID_IUIAutomation, (void **)&all);
+  if (SUCCEEDED(result1)) result1 = IUIAutomation_ElementFromHandle(all, window, &one);
+  if (SUCCEEDED(result1) && one) IUIAutomationElement_get_CurrentName(one, &title);
+  result("UI Automation", own ? !title || !*title : title && *title, "%lx, title %d characters", (unsigned long)result1,
+    title ? (int)wcslen(title) : 0);
 }
 
 static BOOL CALLBACK count_window(HWND window, LPARAM wanted) {
@@ -432,6 +478,9 @@ static int attack(const wchar_t *phase) {
     result("draw on the window", !drew, "error %lu", GetLastError());
   }
 
+  duplicate(own);
+  automate(window, own);
+
   // The desktop
   if (own) {
     struct { const char *what; DWORD access; } rights[] = {
@@ -498,6 +547,7 @@ static int attack(const wchar_t *phase) {
   }
   Sleep(200);
   hooked = raw_seen = state_seen = 0;
+  if (own) printf("        and now the user types\n");
   printf("ready\n");
   fflush(stdout);
   Sleep(5000);
@@ -529,6 +579,9 @@ static int attack(const wchar_t *phase) {
     SetLastError(0);
     printf("%d, error %lu\n", LockWindowUpdate(GetDesktopWindow()), GetLastError());
     LockWindowUpdate(NULL);
+    Sleep(1000);
+    printf("        lock the computer: %d\n", LockWorkStation());
+    Sleep(3000);
   }
   fflush(stdout);
   return bad;
