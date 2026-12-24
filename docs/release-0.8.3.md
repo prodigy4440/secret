@@ -15,5 +15,6 @@
 - Real security keys and fingerprint readers
 - Anything special to Windows 11
 - The installer for ARM
+- That approvals are refused over Remote Desktop
 
 The rest was tested on GitHub's computers with Windows Server 2022, with a stand-in for the security key.

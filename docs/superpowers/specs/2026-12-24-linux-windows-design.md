@@ -287,7 +287,7 @@ Each is the first test of its step, written against the real code.
 | Windows c | A program that controls the normal `secret` cannot get its own key confirmed during setup | **Stop and ask the user** |
 | Windows c | What a security key signs stays in the protected part | **Does not hold.** A program of the user can read the hash in Windows' own window. **Decided:** offered with a clear warning |
 | Windows c | A program of the user cannot change what is signed there, and so forge an approval | **Not verified.** Said in setup, the README and the release notes |
-| Windows c | Approving over Remote Desktop | **Refused** |
+| Windows c | Approving over Remote Desktop | **Refused.** The refusal is not tested |
 | Windows c | A program of a user who is an administrator can become one without asking | **Decided:** a warning, no refusal |
 | Windows c | Another administrator's account does the setup | **Decided:** no Hello, only security key or passphrase |
 | Windows b | Replacing a file while an antivirus program has it open | Try again, then report it. The old file stays |
@@ -300,6 +300,7 @@ Each is the first test of its step, written against the real code.
 - Keys in a real security chip (TPM).
 - Real security keys and fingerprint readers.
 - What is special to Windows 11, and a standard user with UAC.
+- That approvals are refused over Remote Desktop, because GitHub's computers offer no such session.
 - The installer for ARM.
 
 In detail:
