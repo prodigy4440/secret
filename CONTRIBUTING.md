@@ -142,15 +142,16 @@ GitHub checks the title. To check your own commits too, run `git config core.hoo
 
 ### Checks on GitHub
 
-GitHub runs the unit and integration tests, builds the release archive, and installs, attacks and removes the real service on a disposable Mac. All of it must pass.
+GitHub runs the unit and integration tests on macOS, Linux and Windows, and builds the release archive. It installs, attacks and removes the real service on a disposable Mac, and installs, updates and removes the Linux packages. All of it must pass.
 
 ## Releases
 
 Only the maintainer publishes releases:
 
-1. In one pull request, update `VERSION`, the version in `Sources/VaultCore/Basics.swift` and `verify-protection.sh`, the version in the README's install steps, and `RELEASE.md`.
+1. In one pull request, update `VERSION`, the version in `Sources/VaultCore/Basics.swift` and `verify-protection.sh`, the version in the README's install steps, and `RELEASE.md`. GitHub refuses to publish if the first line of `RELEASE.md` names another version.
 2. Run `./package.sh`, then `./verify-protection.sh` from the extracted archive in `dist`.
-3. Merge it. GitHub tests `main` again, then publishes the archive, its checksum and the tag.
+3. Try the whole release without publishing it: `gh workflow run release.yml --ref BRANCH`. The files are then in the artifact `release` of that run.
+4. Merge it. GitHub tests `main` again, then publishes the files for macOS and Linux, their checksums and attestations, and the tag. If something fails that is not the fault of the change, run the failed jobs of that run again. A run started by hand never publishes.
 
 ## License
 
