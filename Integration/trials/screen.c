@@ -284,6 +284,17 @@ static int helper(void) {
   if (!SwitchDesktop(screen)) LOG("switch: error %lu", GetLastError());
   Sleep(300);
   LOG("own desktop shown: %d", is_shown());
+  if (exists(L"hello.ps1")) {
+    // What Windows Hello says to the system's account, on this desktop.
+    wchar_t where[100], command[300];
+    swprintf(where, 100, L"winsta0\\%ls", screen_name);
+    swprintf(command, 300, L"cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File %lshello.ps1 -Part prompt -Seconds 4 > %lshello.txt 2>&1", root, root);
+    STARTUPINFOW how = {.cb = sizeof how, .lpDesktop = where, .dwFlags = STARTF_USESHOWWINDOW};
+    PROCESS_INFORMATION made;
+    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &how, &made)) LOG("hello: error %lu", GetLastError());
+    else WaitForSingleObject(made.hProcess, 90000);
+    LOG("after hello, own desktop shown: %d", is_shown());
+  }
   int before = 1;
   while (WaitForSingleObject(window, 5) == WAIT_TIMEOUT) {
     int now = is_shown();

@@ -13,6 +13,7 @@ New-Item -ItemType Directory $root | Out-Null
 $out = 'C:\ScreenTrialOutput'
 New-Item -ItemType Directory $out | Out-Null
 Copy-Item $Program "$root\screen.exe"
+Copy-Item "$PSScriptRoot\hello.ps1" $root
 
 $credential = New-User $user
 function Start-Attacker([string]$file, [string]$words) {
@@ -44,6 +45,7 @@ if (-not $works) { throw 'No helper' }
 function Attack([string]$phase) {
   if (-not (Until { Test-Path "$root\window-$phase.txt" })) { throw "No window in phase $phase" }
   Start-Sleep 1
+  if ($phase -eq 'own') { $null = Until { (Get-Content "$root\log.txt" -Raw) -match 'after hello' } 120 }
   $attacker = Start-Attacker $phase "attack $phase"
   $null = Until { $attacker.HasExited -or ((Get-Content "$out\$phase.txt" -Raw -ErrorAction SilentlyContinue) -match 'ready') } 60
   Signal "type-$phase"
@@ -60,6 +62,8 @@ $null = Until { Test-Path "$root\done.txt" }
 
 Write-Output '--- What the helper saw'
 Get-Content "$root\log.txt"
+Write-Output '--- Hello for the helper'
+Get-Content "$root\hello.txt"
 
 & sc.exe delete $tiny | Out-Null
 Get-Process screen -ErrorAction SilentlyContinue | Stop-Process -Force

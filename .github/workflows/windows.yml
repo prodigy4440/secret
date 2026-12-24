@@ -33,6 +33,10 @@ jobs:
         if: always()
         shell: powershell
         run: Integration/trials/identity.ps1 -Program identity.exe
+      - name: Hello
+        if: always()
+        shell: powershell
+        run: Integration/trials/hello-attack.ps1
       - name: Screen
         if: always()
         shell: powershell
