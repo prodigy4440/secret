@@ -91,6 +91,8 @@ package final class Service: @unchecked Sendable {
   /// However slowly the values are read.
   private static let longestExportSeconds: TimeInterval = 1800
   private static let proposalSeconds: TimeInterval = 300
+  /// After the passphrase, on a computer that cannot tell whether the user is still there.
+  private static let unknownSeconds: TimeInterval = 900
 
   let vault: Vault
   let web: Web
@@ -183,6 +185,8 @@ package final class Service: @unchecked Sendable {
     /// Without a chip: a new vault, or a new passphrase for it.
     case create(PassphraseLock), lock(PassphraseLock)
   }
+  /// When a passphrase last opened each vault.
+  private var opened: [UserID: TimeInterval] = [:]
   /// Users whose passphrase is being checked or prepared, one at a time for each.
   private var deriving: Set<UserID> = []
   /// Wrong passphrases in a row, and when the next one can be tried.
@@ -297,8 +301,15 @@ package final class Service: @unchecked Sendable {
     guard !watched.isEmpty else { return }
     sessions.clean(now: uptime(), computer)
     leases.clean(now: uptime())
-    for uid in watched where hasSlept || computer.isPresent(uid) != true {
+    for uid in watched {
+      let isPresent = computer.isPresent(uid)
+      guard hasSlept || isPresent != true else { continue }
       endApprovals(uid: uid)
+      if !hasSlept, isPresent == nil, computer.staysOpenIfUnknown, let start = opened[uid],
+        uptime() < start + Self.unknownSeconds
+      {
+        continue
+      }
       if !vault.hasOpenCredentials(uid: uid) { lockWithoutChip(uid) }
     }
   }
@@ -1340,10 +1351,11 @@ package final class Service: @unchecked Sendable {
       }
       wasRight(uid)
       // Whatever ended approvals during the check would also have locked the vault.
-      guard ended(uid) == before, computer.isPresent(uid) == true else {
+      guard ended(uid) == before, computer.isPresent(uid) ?? computer.staysOpenIfUnknown else {
         throw Denied("The vault was locked again. Try again")
       }
       try vault.unlock(saved, with: key, uid: uid)
+      opened[uid] = uptime()
       startWatching()
       return .now(.done)
     }

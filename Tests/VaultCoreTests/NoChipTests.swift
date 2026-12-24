@@ -138,6 +138,69 @@ final class NoChipTests: XCTestCase {
     XCTAssertTrue(try isLocked())
   }
 
+  /// As on a Mac.
+  func testNotKnowingLocksItToo() throws {
+    try setUpVault()
+    XCTAssertFalse(UnknownComputer().staysOpenIfUnknown)
+    computer.present = nil
+    XCTAssertFalse(service.checkPresence())
+    XCTAssertTrue(try isLocked())
+    XCTAssertTrue(isFailure(try send(.unlock(bytes(right))), "locked again"))
+  }
+
+  /// Linux cannot always tell whether the screen is locked.
+  func testItMayStayOpenForAWhileIfNobodyKnows() throws {
+    computer.staysOpenIfUnknown = true
+    computer.present = nil
+    try setUpVault()
+    let events: [() throws -> Void] = [
+      { [self] in now += 1 },
+      { [self] in computer.present = [] },
+      { [self] in computer.slept += 60 },
+      { [self] in XCTAssertEqual(try send(.request(.lock)), .done) },
+      { [self] in try restart() },
+    ]
+    for event in events {
+      now += 899
+      XCTAssertTrue(service.checkPresence())
+      // Uses do not make it longer, and each one still needs its approval.
+      XCTAssertEqual(try approve(read), .values(["value-one"]))
+      try event()
+      XCTAssertFalse(service.checkPresence(), "also if nobody asks for anything")
+      computer.present = nil
+      XCTAssertTrue(try isLocked())
+      XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    }
+  }
+
+  func testAKnownUserIsNotLimitedUntilNobodyKnows() throws {
+    computer.staysOpenIfUnknown = true
+    try setUpVault()
+    now += 3600
+    XCTAssertFalse(try isLocked())
+    computer.present = nil
+    XCTAssertTrue(try isLocked())
+  }
+
+  func testSessionsStillAskIfNobodyKnows() throws {
+    computer.staysOpenIfUnknown = true
+    try setUpVault()
+    XCTAssertEqual(try approve(.limit(name: "app/key", to: Limits(mode: .session, minutes: 5))), .done)
+    XCTAssertEqual(try approve(read), .values(["value-one"]))
+    guard case .unlock = try send(.request(read)) else { return XCTFail("Asked during a session") }
+    _ = try send(.cancel)
+    computer.present = nil
+    XCTAssertFalse(try isLocked())
+    for _ in 0..<2 {
+      guard case .challenge = try send(.request(read)) else { return XCTFail("Not asked") }
+      XCTAssertEqual(try send(.cancel), .done)
+      XCTAssertEqual(try approve(read), .values(["value-one"]))
+    }
+    // The session does not come back either.
+    computer.present = [501]
+    guard case .challenge = try send(.request(read)) else { return XCTFail("Not asked") }
+  }
+
   func testAPromptEndsWithTheLock() throws {
     try setUpVault()
     guard case .challenge(let asked) = try send(.request(read)) else { return XCTFail("Not asked") }

@@ -7,6 +7,7 @@ package final class PretendComputer: Computer, @unchecked Sendable {
   package var present: Set<UserID>? = [501, 502]
   package var slept = 0.0
   package var hasChip = true
+  package var staysOpenIfUnknown = false
 
   package init() {}
 

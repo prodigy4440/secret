@@ -5,6 +5,8 @@ import VaultCore
 package struct LinuxComputer: Computer {
   /// Whether this service got its key from the computer's security chip.
   package let hasChip: Bool
+  /// Few systems say whether the screen is locked, and none does over SSH.
+  package let staysOpenIfUnknown = true
 
   package init(hasChip: Bool) { self.hasChip = hasChip }
 

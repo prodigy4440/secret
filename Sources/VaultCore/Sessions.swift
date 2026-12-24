@@ -25,6 +25,13 @@ package protocol Computer: Sendable {
   func secondsAsleep() -> Double
   /// Whether a security chip can keep the keys.
   var hasChip: Bool { get }
+  /// Whether a vault that a passphrase opened stays open for a while if nobody can tell whether its user is
+  /// still there. Otherwise that locks it, like leaving.
+  var staysOpenIfUnknown: Bool { get }
+}
+
+extension Computer {
+  package var staysOpenIfUnknown: Bool { false }
 }
 
 /// Knows nothing, so nothing is ever covered by an earlier approval.
