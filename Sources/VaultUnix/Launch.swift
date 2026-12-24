@@ -3,8 +3,36 @@ import VaultCore
 
 /// How `secret run` starts the command.
 package enum Launch {
-  /// For the command. Until it starts, this program has the variable too.
+  /// What the caller gave, each as `NAME=value` with a zero at the end, on a system where this program
+  /// clears its own variables first of all. Nil where it does not.
+  package static var given: [[CChar]]?
+
+  /// Bytes with a zero at the end, because a value need not be text.
+  package static func value(of variable: String) -> [CChar]? {
+    guard let given else {
+      return getenv(variable).map { Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1)) }
+    }
+    let start = start(of: variable)
+    // The first one counts, as for the C library.
+    return given.first { $0.starts(with: start) }.map { Array($0.dropFirst(start.count)) }
+  }
+
+  /// The names of all variables that the caller gave.
+  package static var variables: [String] {
+    guard let given else { return Array(ProcessInfo.processInfo.environment.keys) }
+    return given.map { String(decoding: $0.prefix { $0 != 61 }.map(UInt8.init(bitPattern:)), as: UTF8.self) }
+  }
+
+  private static func start(of variable: String) -> [CChar] { Array("\(variable)=".utf8CString.dropLast()) }
+
+  /// For the command. On a Mac, this program has the variable too until the command starts.
   package static func set(_ variable: String, to value: String) throws {
+    if given != nil {
+      let start = start(of: variable)
+      given?.removeAll { $0.starts(with: start) }
+      given?.append(start + value.utf8CString)
+      return
+    }
     guard setenv(variable, value, 1) == 0 else { throw Failure("Cannot set environment") }
   }
 
@@ -23,7 +51,7 @@ package enum Launch {
     pthread_sigmask(SIG_SETMASK, &none, nil)
     try last()
     // Until here, secret itself needs the old one.
-    if let environment { try replaceEnvironment(environment) }
+    if let environment = environment ?? given { try replaceEnvironment(environment) }
     if let path { execv(path, words) } else { execvp(words[0]!, words) }
     throw Failure("Cannot execute command")
   }
@@ -39,9 +67,10 @@ package enum Launch {
     #if os(macOS)
       _NSGetEnviron().pointee = entries
     #else
-      guard clearenv() == 0, (0..<variables.count).allSatisfy({ putenv(entries[$0]!) == 0 }) else {
-        throw Failure("Cannot set environment")
-      }
+      // Backwards, because of two with the same name the first one counts.
+      guard clearenv() == 0,
+        variables.indices.reversed().allSatisfy({ !variables[$0].contains(61) || putenv(entries[$0]!) == 0 })
+      else { throw Failure("Cannot set environment") }
     #endif
   }
 }

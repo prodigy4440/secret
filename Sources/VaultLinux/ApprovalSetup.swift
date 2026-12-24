@@ -7,7 +7,8 @@ import VaultUnix
 /// confirms it on one connection. The user only touches the key or the reader when asked. Another program of
 /// the user cannot take part, because it cannot control a program that runs as root, and the service accepts
 /// all this only from an administrator who names the user. Whoever controls the user's terminal could still
-/// type `yes`, but not put another key in the place of the one that was touched.
+/// choose another change, such as a removal, type a passphrase of their own, and type `yes`. But they cannot
+/// put another key in the place of the one that was touched.
 package struct ApprovalSetup {
   package enum Change: Equatable, Sendable {
     case securityKey, fingerprint, passphrase
@@ -132,7 +133,11 @@ package struct ApprovalSetup {
     if case .failed(let text, _) = reply { throw Failure(text) }
     guard case .change(let change) = reply, change.code == code else { throw Self.unexpected }
     terminal.show("\nFor \(ControllingTerminal.safe(name)) (user \(user)):")
-    terminal.show(ControllingTerminal.safe(change.summary))
+    // A finger can stay too, which the text for a Mac does not know.
+    terminal.show(
+      change.action == .removeKey
+        ? "After this, the security key will no longer approve requests."
+        : ControllingTerminal.safe(change.summary))
     guard try terminal.line("Type yes to continue: ") == "yes" else { throw Denied("Nothing was changed") }
     var answer = try client.send(.confirm(uid: user, code: code))
     if case .warning(let text, let rest) = answer {
@@ -148,6 +153,7 @@ package struct ApprovalSetup {
     case .securityKey:
       terminal.show(
         """
+        Plug in only your own security key. Setup accepts whichever one is there and gets touched.
         A touch shows that you are there, not what you have read. Another program of yours can ask for
         something else at the same moment and get the touch, so touch the key only when you expect it. Such a
         program can also read a PIN that you type in a terminal. Then only the touch is left to stop it.

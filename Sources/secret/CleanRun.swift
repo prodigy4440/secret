@@ -37,10 +37,7 @@ struct CleanRun {
 
   /// Each is `NAME=value` with a zero at the end. Values are bytes, because they need not be text.
   func variables(
-    credentials: Set<String>,
-    value: (String) -> [CChar]? = {
-      getenv($0).map { Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1)) }
-    }
+    credentials: Set<String>, value: (String) -> [CChar]? = Launch.value(of:)
   ) throws -> [[CChar]] {
     for name in kept {
       guard !credentials.contains(name) else { throw Failure("\(name) is also the name for a credential") }

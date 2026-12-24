@@ -419,7 +419,7 @@ final class DecoyTests: ServiceTestCase {
     }
   }
 
-  #if canImport(VaultMac)
+  #if canImport(VaultMac) || canImport(VaultLinux)
     /// The first failure is without space for the file, the second without space for its name.
     func testEveryFailureToWriteSaysTheSame() throws {
       let folder = root.appendingPathComponent("folder")

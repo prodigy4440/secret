@@ -3,13 +3,127 @@ import XCTest
 @testable import VaultCore
 import VaultTesting
 
+/// The same where another program has to say who is there, as on Linux.
+final class SlowSessionTests: SessionTests {
+  override func setUpWithError() throws {
+    computer.takesLongToAsk = true
+    try super.setUpWithError()
+  }
+
+  func testAQuestionHoldsUpNobodyElse() throws {
+    try use(from: first)
+    let asked = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+    computer.whenAsked = {
+      guard $0 == 501 else { return }
+      asked.signal()
+      gate.wait()
+    }
+    let mine = expectation(description: "answered"), other = expectation(description: "answered another user")
+    let status = try Wire.encode(ClientMessage.status),
+      read = try Wire.encode(ClientMessage.request(read("app/key")))
+    Thread.detachNewThread { [service, first] in
+      _ = service!.handle(read, from: first)
+      mine.fulfill()
+    }
+    XCTAssertEqual(asked.wait(timeout: .now() + 60), .success)
+    Thread.detachNewThread { [service, bob] in
+      _ = service!.handle(status, from: bob)
+      other.fulfill()
+    }
+    wait(for: [other], timeout: 60)
+    gate.signal()
+    wait(for: [mine], timeout: 60)
+  }
+
+  func testOnlyWhatNeedsItAsksAnew() throws {
+    var asked: [UserID] = []
+    try use(from: first)
+    XCTAssertFalse(try isAsked(first))
+    now += 3
+    computer.whenAsked = { asked.append($0) }
+    for _ in 0..<3 { _ = try names() }
+    XCTAssertEqual(asked, [501], "pages share one answer")
+    now += 3
+    _ = try names()
+    XCTAssertEqual(asked, [501, 501], "but not for long")
+    _ = try names(bob)
+    XCTAssertEqual(asked, [501, 501, 502], "nobody waits for a question about somebody else")
+    computer.present = []
+    XCTAssertTrue(try isAsked(first), "what opens something never uses an old answer")
+    computer.present = [501]
+    XCTAssertTrue(try isAsked(first), "and that ended the session")
+  }
+
+  /// Otherwise one user could use up the connections that the bus of the system allows.
+  func testManyRequestsShareOneQuestion() {
+    let presences = Presences(), lock = NSLock(), ready = DispatchGroup(), done = DispatchGroup()
+    var asked = 0
+    computer.whenAsked = { _ in
+      lock.withLock { asked += 1 }
+      // Until all of them are about to ask.
+      ready.wait()
+    }
+    for _ in 0..<8 { ready.enter() }
+    for _ in 0..<8 {
+      done.enter()
+      Thread.detachNewThread { [computer] in
+        ready.leave()
+        XCTAssertEqual(presences.isPresent(501, after: 998, computer, now: { 1000 }), true)
+        done.leave()
+      }
+    }
+    XCTAssertEqual(done.wait(timeout: .now() + 60), .success)
+    XCTAssertEqual(asked, 1)
+  }
+
+  func testAnAnswerThatNeverComesDelaysNobody() throws {
+    let bobsTerminal = Peer(uid: 502, connection: UUID(), process: 201)
+    func asBob(_ request: ServiceRequest) throws -> Bool {
+      guard case .challenge(let asked) = try send(.request(request), from: bobsTerminal) else { return false }
+      let message = try Wire.encode(ClientMessage.request(request))
+      _ = try send(.proof(bobKeys.proof(asked, request: message, uid: 502)), from: bobsTerminal)
+      return true
+    }
+    try add("app/key", from: bobsTerminal)
+    _ = try asBob(.limit(name: "app/key", to: Limits(mode: .session, minutes: 15)))
+    XCTAssertTrue(try asBob(read("app/key")))
+    try use(from: first)
+    let gate = DispatchSemaphore(value: 0)
+    computer.whenAsked = { if $0 == 501 { gate.wait() } }
+    computer.present = [501]
+    // Twice, because the next look must not wait for the first question either.
+    for _ in 0..<2 {
+      let done = expectation(description: "looked")
+      Thread.detachNewThread { [service] in
+        _ = service!.checkPresence()
+        done.fulfill()
+      }
+      wait(for: [done], timeout: 60)
+    }
+    computer.present = [501, 502]
+    XCTAssertTrue(try asBob(read("app/key")), "this one was away")
+    computer.whenAsked = { _ in }
+    gate.signal()
+    XCTAssertTrue(try isAsked(first), "and nobody could tell about this one")
+  }
+
+  func testWhoeverIsNotAskingIsWatched() throws {
+    try use(from: first)
+    computer.present = [502]
+    _ = try names(bob)
+    XCTAssertFalse(service.checkPresence())
+    computer.present = [501, 502]
+    XCTAssertTrue(try isAsked(first))
+  }
+}
+
 /// One approval for a while, in one terminal.
-final class SessionTests: ServiceTestCase {
+class SessionTests: ServiceTestCase {
   override var sealing: Bool { true }
 
-  private let computer = PretendComputer()
+  fileprivate let computer = PretendComputer()
   /// Three commands: two in one terminal, and one in another.
-  private let first = Peer(uid: 501, connection: UUID(), process: 101)
+  fileprivate let first = Peer(uid: 501, connection: UUID(), process: 101)
   private let second = Peer(uid: 501, connection: UUID(), process: 102)
   private let elsewhere = Peer(uid: 501, connection: UUID(), process: 201)
   private let nowhere = Peer(uid: 501, connection: UUID(), process: 301)
@@ -37,7 +151,7 @@ final class SessionTests: ServiceTestCase {
   }
   /// The prompt, which the user approves, or nil if there was none.
   @discardableResult
-  private func use(
+  fileprivate func use(
     _ request: ServiceRequest? = nil, from peer: Peer, between: () throws -> Void = {}
   ) throws -> (prompt: String?, reply: ServiceMessage) {
     let request = request ?? read("app/key")
@@ -51,7 +165,7 @@ final class SessionTests: ServiceTestCase {
     case let other: throw Failure("Unexpected: \(other)")
     }
   }
-  private func isAsked(_ peer: Peer, _ request: ServiceRequest? = nil) throws -> Bool {
+  fileprivate func isAsked(_ peer: Peer, _ request: ServiceRequest? = nil) throws -> Bool {
     now += 0.001
     switch try send(.request(request ?? read("app/key")), from: peer) {
     case .challenge:

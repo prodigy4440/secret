@@ -18,6 +18,9 @@ struct SecurityKeyTools: Sendable {
   let create: SystemTool
   /// A false key can write a line that looks like another device. Tests give their own check.
   var exists: @Sendable (String) -> Bool = Self.isCharacterDevice
+  var isSomethingElse: @Sendable (String) -> Bool = { path in
+    isSomethingElse(at: "/sys/class/hidraw/\(path.dropFirst("/dev/".count))/device/report_descriptor")
+  }
 
   static func installed() throws -> SecurityKeyTools {
     guard let list = try SystemTool("/usr/bin/fido2-token"),
@@ -32,6 +35,14 @@ struct SecurityKeyTools: Sendable {
     return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFCHR
   }
 
+  /// Whether the kernel knows for certain that this is no security key, such as a mouse. Each key names the
+  /// usage page 0xf1d0 there. A key that is busy or does not answer still counts, because otherwise a
+  /// program could hide it behind a second one.
+  static func isSomethingElse(at description: String) -> Bool {
+    guard let bytes = FileManager.default.contents(atPath: description), !bytes.isEmpty else { return false }
+    return bytes.range(of: Data([0xd0, 0xf1])) == nil
+  }
+
   /// The keys that are plugged in, such as /dev/hidraw3. What else the tool prints comes from the key and can
   /// contain anything, so it is not shown.
   func devices(meanwhile: () throws -> Void = {}) throws -> [String] {
@@ -43,17 +54,11 @@ struct SecurityKeyTools: Sendable {
       let number = path.dropFirst("/dev/hidraw".count)
       guard path.hasPrefix("/dev/hidraw"), (1...5).contains(number.utf8.count),
         number.utf8.allSatisfy({ (48...57).contains($0) }), line.dropFirst(path.count).hasPrefix(": vendor="),
-        !devices.contains(path), exists(path)
+        !devices.contains(path), exists(path), !isSomethingElse(path)
       else { continue }
       devices.append(path)
     }
-    // Such a line can also name a mouse. Only a key says what it can do, and a real one is not hidden.
-    guard devices.count > 1 else { return devices }
-    return try devices.filter { device in
-      do {
-        return try list.run(["-I", device], seconds: 5, meanwhile: meanwhile).status == 0
-      } catch is SystemTool.TimedOut { return false }
-    }
+    return devices
   }
 
   /// Whether this key has the credential, without a touch. Nil if it does not say that before a PIN or a touch.

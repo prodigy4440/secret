@@ -119,7 +119,7 @@ struct Completion {
         return []
       }
       let used = Set(args)
-      return ProcessInfo.processInfo.environment.keys.filter { CleanRun.isVariable($0) && !used.contains($0) }
+      return Launch.variables.filter { CleanRun.isVariable($0) && !used.contains($0) }
     }
     if args.isEmpty { return ["--clean-env", "--env"] + ((try? profiles()) ?? []) }
     if let (clean, rest) = try? CleanRun.split(args), clean != nil, rest.isEmpty {

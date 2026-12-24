@@ -4,20 +4,22 @@ import Foundation
 @testable import VaultTesting
 #if canImport(VaultMac)
   @testable import VaultMac
+#elseif canImport(VaultLinux)
+  @testable import VaultLinux
 #elseif canImport(VaultWindows)
   @testable import VaultWindows
 #endif
 
-/// How tests look at a vault's files and damage them. On a Mac and on Windows these are real files. Other
-/// systems have no file storage yet, so there they are in memory.
+/// How tests look at a vault's files and damage them. These are real files. A system without its own file
+/// storage has them in memory.
 enum Disk {
-  #if canImport(VaultMac)
+  #if canImport(VaultMac) || canImport(VaultLinux)
     static let system: any Files = DiskFiles()
     static func read(_ file: URL) throws -> Data { try Data(contentsOf: file) }
     static func write(_ data: Data, to file: URL) throws { try data.write(to: file) }
     static func remove(_ file: URL) throws { try FileManager.default.removeItem(at: file) }
     @discardableResult
-    static func setMode(_ file: URL, _ mode: UInt16) -> Int32 { chmod(file.path, mode) }
+    static func setMode(_ file: URL, _ mode: mode_t) -> Int32 { chmod(file.path, mode) }
     static func mode(_ file: URL) throws -> Int? {
       try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
     }
@@ -88,7 +90,7 @@ extension Data {
   func save(to file: URL) throws { try Disk.write(self, to: file) }
 }
 
-#if !canImport(VaultMac)
+#if !canImport(VaultMac) && !canImport(VaultLinux)
   extension Vault {
     init(
       root: URL, cleaning: Bool = true, sealing: Bool = false,
@@ -99,7 +101,9 @@ extension Data {
         isUpdating: isUpdating)
     }
   }
+#endif
 
+#if !canImport(VaultMac)
   extension Web {
     init() {
       self.init(

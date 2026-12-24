@@ -59,7 +59,7 @@ package struct Approver {
       throw Failure(
         challenge.takesFinger == true
           ? "The fingerprint reader works only at the computer itself, while its screen is not locked"
-          : "There is no way to approve this here. Run secret service enroll")
+          : "There is no way to approve this here. Run sudo secret service enroll")
     }
     if challenge.note != nil, challenge.takesPassphrase {
       way = .passphrase

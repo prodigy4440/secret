@@ -86,7 +86,9 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 - **Setting up, changing or removing a way to approve** happens completely in the part that runs as administrator (`sudo secret service enroll USER`): it runs the tools itself as `root`, makes the credential and its first signature, asks for a new passphrase, shows what will change and for which user, and confirms on the same connection. The user's normal `secret` supplies no key, code, passphrase or choice, because another program of the user could control it and would then make the service build the attacker's key while both halves showed the same fingerprint. The service enforces this: off a Mac it accepts a proposal or a confirmation only on a connection of `root` that names the user, and refuses a proposal from an ordinary user.
 - The administrator learns which user from the account name that setup shows and asks about, never from anything a program of the user can set unnoticed (`SUDO_UID` is only a hint).
 - A change needs no approval by an earlier way, only the administrator, the first signature of a new key or the first finger, and an open vault. Without a security chip, setup asks for the user's passphrase if the vault is locked. An administrator can do everything anyway, so the aim is only that no program of the **user** can.
-- Whoever controls the user's terminal could still type `yes` there, but cannot put another key in the place of the one that was touched. The user's programs also cannot stop a setup by having requests refused.
+- Whoever controls the user's terminal can choose another change there, even a removal, type a passphrase of their own, and type `yes`. They cannot put another key in the place of the one that was touched. Setup accepts whichever key is plugged in, so it asks for only the user's own, and it does not go on while there are two, even if one does not answer.
+- This was checked in two parts: with exchanged answers of the tools the old setup accepted a wrong key and the new one takes nothing from the user's programs, and a program of the user could attach to the waiting tool only while that ran as the user. No single test attacks the whole way.
+- Programs of the user can still **delay** a setup, but not change it: they can lock a vault without a chip again, use up its tries with wrong passphrases, or keep it busy with checking one. Another user who keeps asking for the fingerprint reader can hold it for a reading, or for the 10 seconds in which others go first. Refused requests of the user do not stop a setup.
 - A security key plays the part of Touch ID. `fido2-assert` from the distribution's packages talks to it. That tool needs no trust, because the service checks the signature, the touch and the request itself.
 - A key has no screen. The user sees the request only in the terminal, so a false text there can still trick them into a touch.
 - A touch or a finger only proves that the user was present, not that they saw the request being approved. A program of the same user can start the real `secret` in a hidden terminal and wait for a touch or finger meant for something else. It can also read a PIN that is typed into `fido2-assert`, and then only the touch is left to stop it. Setup says all of this.
@@ -98,15 +100,17 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 
 - **With a security chip (TPM 2.0) and systemd 250 or newer:** the system encrypts the index key with the chip and gives it only to the service at start. The service itself needs no access to the chip. The key is not tied to a certain system version, because updates would then lock the user out.
 - **Without a chip:** the passphrase locks the vault, exactly as on a Mac without one. A security key can approve requests there, but does not open the vault.
+- There, the vault locks again when the screen locks. Where that is not known, it stays open for at most 15 minutes after the passphrase, and less if the computer sleeps or `secret lock` runs. Every use still needs its approval.
+- **While there is an `open` entry, only `secret lock` or a new start of the service locks it**, as on a Mac. Neither the screen, sleep nor the 15 minutes do. Any program of the user that starts the real `secret` can then read the values of `open` entries, and see the names and other listed details of every entry, agent access and the history, without an approval. Values of other entries still need theirs.
 - A chip can be cleared, and a virtual machine can lose its own when it is moved. Setup asks for an encrypted backup.
 - The chip does not help if somebody steals the whole computer and its disk is not encrypted.
 
 ### Service
 
-- A systemd service with its own account, started when something connects. Its folder can be read only by that account. It has no network access and as few rights as possible.
+- A systemd service with its own account, started when something connects. Its folder can be read only by that account. It has no network access and as few rights as possible. A small helper with its own account, which cannot read the vault, sends the requests for broker-only entries.
 - **Sessions** use the first process of the terminal and its start time, as on a Mac.
 - **Sleep** is noticed from the difference between two system clocks.
-- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Where the state is not known, including over SSH, `session` entries ask every time.
+- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Another user can fill the system's bus with messages, so that the service gets no answer in time. Somebody who was away then still counts as away. For everybody else the state is not known. Where the state is not known, including over SSH, `session` entries ask every time.
 - Systems without systemd are refused in v0.8.2.
 
 ### Agent access and allowed programs
@@ -123,6 +127,7 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
 - First systems: Ubuntu 24.04 and newer, Debian 13, and current Fedora. Others follow when they have been tested.
 - WSL2 is refused. A Windows program of the same person can probably become its administrator without a password.
 - The previous version is kept, and going back works as on a Mac. An older version refuses a vault it does not know.
+- **An update takes the special permission from the old file before it replaces it**, and the kept version does not have it. A program that has the old file open could otherwise still start it and be recognised. `Integration/linux.sh` shows this, and runs the same steps as the installer will.
 - Uninstalling first offers an encrypted backup or an export to the Secret Service (GNOME Keyring, KWallet), and says that other programs can usually read it there.
 
 ### What Linux does not stop
@@ -150,7 +155,7 @@ So on Windows the service **trusts no caller**. It only knows which user is aski
 
 - The vault stays out of reach, in the service's own account.
 - **The approval is the wall.** The service itself shows the request, checks the approval and binds it to exactly that request.
-- **Broker-only entries are the strongest kind.** The service sends the request to the website itself and never gives the password to a program. On a Mac, the approved `secret` does this. A separate part of the service with few rights does it here.
+- **Broker-only entries are the strongest kind.** The service sends the request to the website itself and never gives the password to a program, as on the other systems.
 - A value released for `run` or `get` goes to a program that another program of the same user may be able to read. Setup, the README and `secret add` recommend broker-only on Windows.
 - `secret` still limits who can open its own process. That stops simple attempts, and is not counted as protection.
 

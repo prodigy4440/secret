@@ -10,9 +10,9 @@ package final class Connections: @unchecked Sendable {
   private let service: Service
   private let answer: Handle
   private let lock = NSLock()
-  /// Lists are handled one at a time, so that however many are asked for, a revocation or an
-  /// approval waits for one at most.
-  private let lists = DispatchQueue(label: "lists")
+  /// Each user's lists are handled one at a time, so that however many somebody asks for, a revocation, an
+  /// approval or another user waits for one at most.
+  private var lists: [UserID: DispatchQueue] = [:]
   private struct Open {
     let close: () -> Void
     var used: TimeInterval
@@ -64,7 +64,12 @@ package final class Connections: @unchecked Sendable {
   /// `reply` is called once, perhaps on another thread. It gets no data if the connection has closed.
   package func handle(_ message: Data, from peer: Peer, reply: @escaping (Data) -> Void) {
     if Self.onlyLists(message) {
-      return lists.async { [self] in
+      let queue = lock.withLock { () -> DispatchQueue in
+        let queue = lists[peer.uid] ?? DispatchQueue(label: "lists")
+        lists[peer.uid] = queue
+        return queue
+      }
+      return queue.async { [self] in
         // Nobody waits for it any more if the connection was closed.
         guard isOpen(peer) else { return reply(Data()) }
         answer(message, peer, reply)
