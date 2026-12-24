@@ -459,16 +459,24 @@ def website():
     root("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
          "-addext", "subjectAltName=DNS:localhost", "-keyout", str(KEYS / "site.pem"), "-out", AUTHORITY)
     root("update-ca-certificates")
-    site = subprocess.Popen(["/usr/bin/python3", str(HERE / "website.py"), AUTHORITY, str(KEYS / "site.pem")],
-                            stdout=subprocess.PIPE, text=True)
-    started.append(site)
-    return "https://localhost:" + site.stdout.readline().split()[1]
+    log = KEYS / "site.log"
+    with log.open("w") as file:
+        started.append(subprocess.Popen(
+            ["/usr/bin/python3", str(HERE / "website.py"), AUTHORITY, str(KEYS / "site.pem")], stdout=file))
+    until("a website", lambda: "port" in log.read_text())
+    return "https://localhost:" + log.read_text().split()[1]
+
+
+def visits():
+    """What the website was asked for so far."""
+    return (KEYS / "site.log").read_text().splitlines()[1:]
 
 
 class Agent:
     """An MCP client that calls itself codex, with the server as its child."""
 
     def __init__(self, folder):
+        self.number = 0
         program = HOME / "codex"
         shutil.copy(HERE / "agent.py", program)
         program.chmod(0o755)
@@ -479,16 +487,40 @@ class Agent:
         self.send("notifications/initialized", answer=False)
 
     def send(self, method, params=None, answer=True):
+        self.number += 1
         message = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if answer:
-            message["id"] = 1
+            message["id"] = self.number
         self.process.stdin.write(json.dumps(message) + "\n")
         self.process.stdin.flush()
-        return json.loads(self.process.stdout.readline()) if answer else None
+        return self.read() if answer is True else None
+
+    def read(self):
+        reply = json.loads(self.process.stdout.readline())
+        assert reply["id"] == self.number, reply
+        return reply
+
+    def start(self, tool, **arguments):
+        """Does not wait for the answer. Returns nothing to type, for a question in a terminal."""
+        self.send("tools/call", {"name": tool, "arguments": arguments}, answer="later")
+        return ""
+
+    def answer(self):
+        result = self.read()["result"]
+        return result["content"][0]["text"], result["isError"]
 
     def call(self, tool, **arguments):
-        result = self.send("tools/call", {"name": tool, "arguments": arguments})["result"]
-        return result["content"][0]["text"], result["isError"]
+        self.start(tool, **arguments)
+        return self.answer()
+
+    def cancel(self):
+        self.send("notifications/cancelled", {"requestId": self.number}, answer=False)
+        return ""
+
+    def stop(self):
+        os.killpg(self.process.pid, signal.SIGKILL)
+        self.process.wait()
+        return ""
 
     def close(self):
         self.process.stdin.close()
@@ -506,39 +538,133 @@ def agents():
     a.run("mkdir -p project && cd project", status=0)
     allowed = expect("an agent can be shown a name", ["codex (agent not verified)", "Allowed "], a.run(
         "secret access allow codex site/token", status=0))
-    action = {"name": "restart", "method": "POST", "url": f"{site}/restart"}
+    expect("no approval for later uses too", "every use by an agent needs its own approval", a.run(
+        "secret access allow codex site/token --fetch method --minutes 5", status=1))
+    a.run("secret access revoke --all", status=0)
+    allowed = expect("a use", "Allowed ", a.run("secret access allow codex site/token --fetch method", status=0))
+    action = {"name": "restart", "method": "POST", "url": f"{site}/restart", "return": ["method"]}
     (HOME / "project" / "action.json").write_text(json.dumps(action))
-    for name, option in (("a use", "--fetch method --minutes 5"), ("a change", "--action action.json")):
-        expect(f"{name} by an agent cannot be allowed", "cannot ask for one in the terminal of an agent",
-               a.run(f"secret access allow codex site/token {option}", status=1))
-    expect("access list", ['"agentVerified":false', "site"], a.run("secret access list", status=0), ['"fetch"'])
+    expect("a change", ["Read all of it", "Allowed "], a.run(
+        "secret access allow codex site/token --action action.json", ("Type yes to continue: ", "yes\n"), status=0))
+    expect("a code", ["which it will see", "Allowed "], a.run("secret access allow codex site/otp --otp", status=0))
+    expect("access list", ['"agentVerified":false', '"fetch"'], a.run("secret access list", status=0))
     expect("agents list", "codex: ", a.run("secret agents list", status=0))
     expect("agents install", "codex: skill ready", a.run("secret agents install codex", status=0))
 
     codex = Agent(HOME / "project")
     expect("agents verify", "codex: found, but not verified", a.run("PATH=~:$PATH secret agents verify", status=1))
     text, failure = codex.call("secret_list")
-    check("the agent sees names", not failure and [e["name"] for e in json.loads(text)] == ["site/token"], text)
-    for tool, more in (("secret_fetch", {}), ("secret_check", {}), ("secret_act", {"action": "restart"}),
-                       ("secret_otp", {})):
-        text, failure = codex.call(tool, name="site/token", **more)
-        check(f"{tool} says why it cannot", failure and "terminal of an agent" in text, text)
-    expect("that does not hold up the user", VALUES[0], a.run("secret get new/TOKEN", status=0))
-    codex.close()
+    check("the agent sees names", not failure and {e["name"] for e in json.loads(text)} == {"site/token", "site/otp"},
+          text)
+    approving(a, codex)
     elsewhere = Agent(HOME)
     text, failure = elsewhere.call("secret_list")
     check("in another folder, it sees nothing", not failure and json.loads(text) == [], text)
     elsewhere.close()
-    a.run("secret edit site/token --mode open", ("Type open to continue: ", "open\n"), status=0)
     expect("an open credential needs nobody", '"GET"', a.run("secret broker site/token", status=0),
            ["asks for your approval"])
     expect("its use is noticed", "without approval", a.run("secret notices", status=0))
     grant = re.search(r"Allowed ([0-9A-F-]{36})", allowed)[1]
     expect("revoke", "Revoked", a.run(f"secret access revoke {grant}", status=0))
     a.run("secret access allow codex site/token", status=0)
-    expect("revoke all", "Revoked 1 grant", a.run("secret access revoke --all", status=0))
+    expect("revoke all", "Revoked 3 grants", a.run("secret access revoke --all", status=0))
     a.run("cd ~; secret edit site/token --mode ask", status=0)
     a.close()
+
+
+DECIDE, GONE = "Type yes to approve it, or no to refuse it: ", "does not wait for this any more"
+
+
+def approving(a, codex):
+    """An agent asks, and the user decides in a terminal of their own."""
+    print("Requests of an agent")
+    b = Terminal()
+
+    def used(name, text, wanted, count):
+        """The agent got this, and nothing that it must not see. The website was asked this often since."""
+        nonlocal before
+        found = visits()[before:]
+        before += len(found)
+        check(name, wanted in text[0] and not any(v in text[0] for v in VALUES) and len(found) == count,
+              f"{text} {found}")
+    before = len(visits())
+    yes, refused = (DECIDE, "yes\n"), "The user refused this"
+    fetch = {"tool": "secret_fetch", "name": "site/token"}
+    begins = ("Waiting for the request of an agent.", lambda: codex.start(**fetch))
+
+    shown = expect("secret approve waits for an agent", ["codex (agent not verified)", "Read method from", "/project",
+                                                         "Nobody can check which program", "Approved."],
+                   b.run("secret approve", begins, yes, status=0))
+    used("the agent gets the field", codex.answer(), '"fields":{"method":"GET"}', 1)
+    check("the user's terminal shows no answer", '"GET"' not in shown, shown)
+    codex.start(**fetch)
+    expect("the user refuses", "Refused.", b.run("secret approve", (DECIDE, "no\n"), status=0))
+    used("the agent is told", codex.answer(), refused, 0)
+
+    codex.start("secret_act", name="site/token", action="restart")
+    expect("a change", ["Run restart: POST localhost", "Approved."], b.run("secret approve", yes, status=0))
+    used("the agent gets the outcome", codex.answer(), '"outcome":"succeeded"', 1)
+    codex.start("secret_otp", name="site/otp")
+    shown = expect("a code", ["which it will see", "Approved."], b.run("secret approve", yes, status=0))
+    text = codex.answer()
+    used("the agent gets it", text, '"code":"', 0)
+    check("the user's terminal does not", json.loads(text[0])["code"] not in shown, shown)
+
+    a.run("secret edit site/token --mode open", ("Type open to continue: ", "open\n"), status=0)
+    codex.start(**fetch)
+    expect("an open credential needs an approval too", "Approved.", b.run("secret approve", yes, status=0))
+    used("the agent gets the field again", codex.answer(), '"GET"', 1)
+    plug("")
+    codex.start(**fetch)
+    expect("a finger", "Approved.", b.run(
+        "secret approve", yes, ("Press Return for the fingerprint reader.", "\r"),
+        ("Touch the fingerprint reader.", finger("own-finger")), status=0))
+    used("it is used", codex.answer(), '"GET"', 1)
+    codex.start(**fetch)
+    expect("a passphrase", ["not the right passphrase", "Approved."], b.run(
+        "secret approve", yes, ("Press Return for the fingerprint reader.", "p"), (PASSPHRASE, "something else\r"), TYPE,
+        status=0))
+    used("it is used too", codex.answer(), '"GET"', 1)
+
+    plug("right")
+    codex.start(**fetch)
+    expect("the agent gives up while the key waits", GONE, b.run(
+        "secret approve", yes, (TOUCH, codex.cancel), status=1))
+    other = Agent(HOME / "project")
+    other.start(**fetch)
+    expect("the agent stops while the user reads", GONE, b.run(
+        "secret approve", (DECIDE, lambda: other.stop() + "yes\n"), status=1))
+    # That was the third one that ended without an approval, so other agents have to wait too. The user does not.
+    text, failure = codex.call(**fetch)
+    check("then agents have to pause", failure and text == "access_denied", text)
+    until("", lambda: False, 61)
+    codex.start(**fetch)
+    expect("the user stops during the touch", "Cancelled", b.run("secret approve", yes, (TOUCH, "\x03"), status=1))
+    used("which refuses it", codex.answer(), refused, 0)
+
+    plug("right touch")
+    other = Agent(HOME / "project")
+    codex.start(**fetch)
+    time.sleep(1)
+    other.start("secret_act", name="site/token", action="restart")
+    time.sleep(1)
+    expect("one of two", ["  2  Run restart", "Approved."], b.run(
+        "secret approve", ("Type the number of one: ", "2\n"), yes, status=0))
+    used("only this one", other.answer(), '"succeeded"', 1)
+    other.close()
+    # The first one still waits, and nobody answers it.
+    begun = time.monotonic()
+    expect("the user's own commands go on", VALUES[0], a.run("secret get new/TOKEN", status=0))
+    used("after 3 minutes, it is over", codex.answer(), refused, 0)
+    check("not earlier", 170 < time.monotonic() - begun < 185, time.monotonic() - begun)
+
+    root("systemctl", "restart", "secret.service")
+    for tool in (fetch, {"tool": "secret_list"}):
+        text, failure = codex.call(**tool)
+        check(f"a locked vault: {tool['tool']}", failure and "Ask the user to run secret approve" in text, text)
+    expect("secret approve opens it", "Approved.", b.run("secret approve", TYPE, begins, yes, status=0))
+    used("and the agent goes on", codex.answer(), '"GET"', 1)
+    b.close()
 
 
 def sessions():
@@ -610,7 +736,7 @@ def leaving():
     install()
     a.run(ENROLL, NAME, ("New passphrase: ", PASS + "\r"), ("Repeat it: ", PASS + "\r"), YES, status=0)
     expect("the backup brings them back", "Restored ", a.run(
-        "secret restore last.backup --apply", words, TYPE, ("Passphrase: ", PASS + "\r"), status=0))
+        "secret restore last.backup --apply", TYPE, words, status=0))
     expect("with their values", VALUES[0], a.run("secret get new/TOKEN", TYPE, status=0))
     a.close()
 
