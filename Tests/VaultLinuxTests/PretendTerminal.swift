@@ -37,7 +37,13 @@ final class PretendTerminal: @unchecked Sendable {
 
   /// Types `text` after `after` was shown. Each one waits for the one before.
   func type(_ text: String, after: String) { plan(after) { text } }
-  func plan(_ after: String, _ work: @escaping () -> String) { lock.withLock { plan.append((after, work)) } }
+  func plan(_ after: String, _ work: @escaping () -> String) {
+    lock.withLock {
+      // What was shown for an earlier question is not the text that this one waits for.
+      if plan.isEmpty { read = "" }
+      plan.append((after, work))
+    }
+  }
   func typeNow(_ text: String) {
     _ = text.utf8CString.withUnsafeBytes { write(person, $0.baseAddress, $0.count - 1) }
   }

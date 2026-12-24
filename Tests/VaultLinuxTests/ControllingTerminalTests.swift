@@ -92,6 +92,10 @@ final class ControllingTerminalTests: XCTestCase {
         XCTAssertTrue(process.isRunning)
         XCTAssertFalse(isNormal(terminal))
         kill(group, number)
+        let end = Date() + 10
+        while process.isRunning, Date() < end { usleep(10_000) }
+        XCTAssertFalse(process.isRunning, "\(part) \(number)")
+        kill(group, SIGKILL)
         process.waitUntilExit()
         XCTAssertTrue(isNormal(terminal), "\(part) \(number)")
         XCTAssertNotEqual(process.terminationStatus, 0)

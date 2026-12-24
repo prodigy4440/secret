@@ -8,6 +8,9 @@ import VaultCore
 // `copyValue`. Each system has a part with these names.
 
 extension Platform {
+  /// macOS checks who calls the service by itself, so there is nothing to do.
+  package static func prepare() throws {}
+
   /// Whether a fingerprint can approve something now. Unlike `hasTouchID`, it says nothing about keys.
   package static var hasBiometrics: Bool {
     LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)

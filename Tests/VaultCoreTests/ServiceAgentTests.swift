@@ -614,7 +614,18 @@ class ServiceAgentTests: ServiceTestCase {
     XCTAssertTrue(service.changes.isEmpty)
   }
 
-  func testRequestsUnderWayAreLimited() throws {
+  func testRequestsUnderWayAreLimited() throws { try requestsAreLimited(to: 16) }
+
+  /// Linux allows fewer, because all users share the helpers that send them.
+  func testAnotherLimitForRequestsUnderWay() throws {
+    var web = site.web
+    web.maximum = 4
+    service = Service(
+      vault: vault, web: web, uptime: { self.now }, date: { self.date }, computer: PretendComputer())
+    try requestsAreLimited(to: 4)
+  }
+
+  private func requestsAreLimited(to maximum: Int) throws {
     let good = try grant(rule())
     let gate = DispatchSemaphore(value: 0)
     let done = DispatchGroup()
@@ -622,7 +633,7 @@ class ServiceAgentTests: ServiceTestCase {
     func ask(_ peer: Peer) throws -> Data {
       try Wire.encode(ClientMessage.proof(proof(challenge(use(good), from: peer), use(good))))
     }
-    for _ in 0..<16 {
+    for _ in 0..<maximum {
       let peer = Peer(uid: alice.uid, connection: UUID())
       done.enter()
       service.handle(try ask(peer), from: peer) { _ in done.leave() }
@@ -637,7 +648,7 @@ class ServiceAgentTests: ServiceTestCase {
       }
     }
     wait(for: [refused], timeout: 2)
-    for _ in 0..<17 { gate.signal() }
+    for _ in 0...maximum { gate.signal() }
     XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
     site.during = {}
     XCTAssertEqual(result(try approve(use(good))).audit, "success")

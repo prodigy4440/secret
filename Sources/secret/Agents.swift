@@ -16,7 +16,7 @@ struct Agents {
 
   init(
     home: URL = FileManager.default.homeDirectoryForCurrentUser,
-    path: String = ProcessInfo.processInfo.environment["PATH"] ?? ""
+    path: String = Launch.value(of: "PATH").map { String(cString: $0) } ?? ""
   ) {
     self.home = home
     paths = path.split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }

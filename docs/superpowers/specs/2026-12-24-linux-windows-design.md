@@ -98,15 +98,17 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 
 - **With a security chip (TPM 2.0) and systemd 250 or newer:** the system encrypts the index key with the chip and gives it only to the service at start. The service itself needs no access to the chip. The key is not tied to a certain system version, because updates would then lock the user out.
 - **Without a chip:** the passphrase locks the vault, exactly as on a Mac without one. A security key can approve requests there, but does not open the vault.
+- There, the vault locks again when the screen locks. Where that is not known, it stays open for at most 15 minutes after the passphrase, and less if the computer sleeps or `secret lock` runs. Every use still needs its approval.
+- **While there is an `open` entry, only `secret lock` or a new start of the service locks it**, as on a Mac. Neither the screen, sleep nor the 15 minutes do. Any program of the user that starts the real `secret` can then read the values of `open` entries, and see the names and other listed details of every entry, agent access and the history, without an approval. Values of other entries still need theirs.
 - A chip can be cleared, and a virtual machine can lose its own when it is moved. Setup asks for an encrypted backup.
 - The chip does not help if somebody steals the whole computer and its disk is not encrypted.
 
 ### Service
 
-- A systemd service with its own account, started when something connects. Its folder can be read only by that account. It has no network access and as few rights as possible.
+- A systemd service with its own account, started when something connects. Its folder can be read only by that account. It has no network access and as few rights as possible. A small helper with its own account, which cannot read the vault, sends the requests for broker-only entries.
 - **Sessions** use the first process of the terminal and its start time, as on a Mac.
 - **Sleep** is noticed from the difference between two system clocks.
-- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Where the state is not known, including over SSH, `session` entries ask every time.
+- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Another user can fill the system's bus with messages, so that the service gets no answer in time. Somebody who was away then still counts as away. For everybody else the state is not known. Where the state is not known, including over SSH, `session` entries ask every time.
 - Systems without systemd are refused in v0.8.2.
 
 ### Agent access and allowed programs
@@ -123,6 +125,7 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
 - First systems: Ubuntu 24.04 and newer, Debian 13, and current Fedora. Others follow when they have been tested.
 - WSL2 is refused. A Windows program of the same person can probably become its administrator without a password.
 - The previous version is kept, and going back works as on a Mac. An older version refuses a vault it does not know.
+- **An update takes the special permission from the old file before it replaces it**, and the kept version does not have it. A program that has the old file open could otherwise still start it and be recognised. `Integration/linux.sh` shows this, and runs the same steps as the installer will.
 - Uninstalling first offers an encrypted backup or an export to the Secret Service (GNOME Keyring, KWallet), and says that other programs can usually read it there.
 
 ### What Linux does not stop
@@ -150,7 +153,7 @@ So on Windows the service **trusts no caller**. It only knows which user is aski
 
 - The vault stays out of reach, in the service's own account.
 - **The approval is the wall.** The service itself shows the request, checks the approval and binds it to exactly that request.
-- **Broker-only entries are the strongest kind.** The service sends the request to the website itself and never gives the password to a program. On a Mac, the approved `secret` does this. A separate part of the service with few rights does it here.
+- **Broker-only entries are the strongest kind.** The service sends the request to the website itself and never gives the password to a program, as on the other systems.
 - A value released for `run` or `get` goes to a program that another program of the same user may be able to read. Setup, the README and `secret add` recommend broker-only on Windows.
 - `secret` still limits who can open its own process. That stops simple attempts, and is not counted as protection.
 

@@ -223,7 +223,7 @@ class ServiceTests: ServiceTestCase {
     try check("changed owner") { try replace("501", "502") }
     try check("cut short") { try original.dropLast(9).save(to: entryFile("a")) }
     try check("readable by others") { Disk.setMode(entryFile("a"), 0o644) }
-    #if canImport(VaultMac)
+    #if canImport(VaultMac) || canImport(VaultLinux)
       try check("symbolic link") {
         let moved = root.appendingPathComponent("moved")
         try? Disk.remove(moved)
@@ -366,7 +366,7 @@ class ServiceTests: ServiceTestCase {
     Disk.setMode(root, 0o700)
     if sealing { return }
     let log = user.appendingPathComponent("history.log")
-    #if canImport(VaultMac)
+    #if canImport(VaultMac) || canImport(VaultLinux)
       let other = root.appendingPathComponent("other")
       try Disk.remove(log)
       try Data().save(to: other)

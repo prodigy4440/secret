@@ -19,6 +19,7 @@ final class ApproverTests: XCTestCase {
   private var tools: PretendTools!
   private var person: PretendTerminal!
   private var cancellation: Cancellation?
+  private var watchdog: DispatchWorkItem?
   private var isAtComputer = true
   private let web = Web(fetch: { _, _, _ in throw Failure("No network") }, send: { _, _, _, _ in .notSent })
   private let use = ServiceRequest.read(names: ["app/key"], purpose: .show)
@@ -37,6 +38,16 @@ final class ApproverTests: XCTestCase {
     service.costs = { _ in SavedPassphrase.Cost.minimum }
     tools = try PretendTools(key)
     person = try PretendTerminal()
+    // A question that nobody answers would wait forever. This ends the input.
+    let watchdog = DispatchWorkItem { [person] in
+      XCTFail("A question was never answered")
+      for _ in 0..<20 {
+        person?.typeNow("\u{4}")
+        usleep(200_000)
+      }
+    }
+    self.watchdog = watchdog
+    DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: watchdog)
     person.type(right + "\r", after: "New passphrase: ")
     person.type(right + "\r", after: "Repeat it: ")
     try change(.newVault)
@@ -45,6 +56,7 @@ final class ApproverTests: XCTestCase {
     XCTAssertEqual(try client().send(.request(add)), .done)
   }
   override func tearDownWithError() throws {
+    watchdog?.cancel()
     tools.remove()
     try MemoryFiles.shared.remove(root)
   }
@@ -321,7 +333,18 @@ final class ApproverTests: XCTestCase {
   func testNobodyTouchesIt() throws {
     try change(.securityKey)
     tools.isTouched = false
+    // Only ends the test if the limit does not work.
+    let late = Cancellation()
+    cancellation = late
+    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { late.cancel() }
     assertRefused("in time") { try approve(seconds: 1) }
+    // The service's own limit counts too, if it is the earlier one.
+    let asked = Challenge(
+      id: UUID(), text: "read app/key", nonce: Data(), expires: Service.clock() + 1,
+      signingHandle: key.credential, signingKind: .securityKey, unlockingHandle: Data(), locks: [])
+    XCTAssertThrowsError(try approver.prove(asked, request: Data(), cancellation: late)) {
+      XCTAssertTrue("\($0)".contains("in time"), "\($0)")
+    }
     cancellation = Cancellation()
     person.plan("Touch your security key.") {
       self.cancellation?.cancel()
@@ -570,6 +593,19 @@ final class ApproverTests: XCTestCase {
       return XCTFail("No challenge")
     }
     XCTAssertEqual(asked.signingHandle, key.credential)
+  }
+
+  func testOnlyWhatWasPreparedIsShown() throws {
+    let setup = ApprovalSetup(for: user.uid, name: "alice", approver: approver) { message, _ in
+      let reply = self.service.handle(message, from: self.admin)
+      guard case .change(let change) = try Wire.decode(ServiceMessage.self, from: reply) else { return reply }
+      let other = ProposedChange(action: change.action, code: Vault.id("x"), replaced: nil)
+      return try Wire.encode(ServiceMessage.change(other))
+    }
+    person.type("no\n", after: "Type yes to continue: ")
+    XCTAssertThrowsError(try setup.enroll(.securityKey)) {
+      XCTAssertTrue("\($0)".contains("Unexpected answer"), "\($0)")
+    }
   }
 
   func testNothingChangesWithoutAYes() throws {

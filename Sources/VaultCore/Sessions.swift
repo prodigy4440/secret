@@ -21,10 +21,15 @@ package protocol Computer: Sendable {
   /// Whether this user is logged in at the computer itself and the screen is not locked. Nil if that
   /// cannot be told.
   func isPresent(_ uid: UserID) -> Bool?
+  /// Whether another program has to answer that. The service then asks before it takes its lock.
+  var takesLongToAsk: Bool { get }
   /// How long the computer has slept since it started.
   func secondsAsleep() -> Double
   /// Whether a security chip can keep the keys.
   var hasChip: Bool { get }
+  /// Whether a vault that a passphrase opened stays open for a while if nobody can tell whether its user is
+  /// still there. Otherwise that locks it, like leaving.
+  var staysOpenIfUnknown: Bool { get }
   /// Whether this system has Touch ID. Only a Mac does.
   var usesTouchID: Bool { get }
   /// What can approve here in place of Touch ID. Empty on a Mac.
@@ -42,6 +47,8 @@ package protocol FingerReader: Sendable {
 }
 
 extension Computer {
+  package var staysOpenIfUnknown: Bool { false }
+  package var takesLongToAsk: Bool { false }
   // A system has to say so itself, because a key that only claims to be one would otherwise count.
   package var usesTouchID: Bool { false }
   package var securityKeys: Set<SecurityKey.Kind> { [] }
@@ -62,6 +69,35 @@ package struct UnknownComputer: Computer {
   package func isPresent(_ uid: UserID) -> Bool? { nil }
   package func secondsAsleep() -> Double { 0 }
   package var hasChip: Bool { true }
+}
+
+/// Asks a computer that takes long, with one question about each user at a time, however many need it.
+final class Presences: @unchecked Sendable {
+  private final class User {
+    let lock = NSLock()
+    var asked = -TimeInterval.infinity
+    var isPresent: Bool?
+  }
+  private let lock = NSLock()
+  private var users: [UserID: User] = [:]
+
+  /// The answer to a question that was asked after `time`.
+  func isPresent(_ uid: UserID, after time: TimeInterval, _ computer: any Computer, now: () -> TimeInterval)
+    -> Bool?
+  {
+    let user = lock.withLock { () -> User in
+      let user = users[uid] ?? User()
+      users[uid] = user
+      return user
+    }
+    return user.lock.withLock {
+      if user.asked <= time {
+        user.asked = now()
+        user.isPresent = computer.isPresent(uid)
+      }
+      return user.isPresent
+    }
+  }
 }
 
 /// Approvals that cover one credential in one terminal for a while. Kept in memory only.
