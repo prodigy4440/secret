@@ -97,6 +97,15 @@
       } catch {}
     }
 
+    func testACredentialThatIsNoTokenIsNeitherSentNorShown() async {
+      let site = Website { [ok] _, send in _ = send(ok) }
+      do {
+        _ = try await Broker().fetch(site.url(), token: "made-up secret")
+        XCTFail("Accepted")
+      } catch { XCTAssertFalse("\(error)".contains("made-up"), "\(error)") }
+      XCTAssertEqual(site.requests, [])
+    }
+
     func testNothingIsKeptBetweenRequests() async throws {
       let site = Website { _, send in
         _ = send(
