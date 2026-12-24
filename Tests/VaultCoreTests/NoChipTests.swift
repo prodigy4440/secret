@@ -42,6 +42,10 @@ final class NoChipTests: XCTestCase {
   private func change(_ proposal: Proposal) throws -> ServiceMessage {
     let reply = try send(.request(.propose(proposal)))
     guard case .proposed(let code) = reply else { return reply }
+    return try confirm(code)
+  }
+  private func confirm(_ code: String) throws -> ServiceMessage {
+    if !computer.usesTouchID { _ = try send(.proposal(uid: user.uid, code: code), from: admin) }
     return try send(.confirm(uid: user.uid, code: code), from: admin)
   }
   private func isLocked() throws -> Bool {
@@ -420,6 +424,43 @@ final class NoChipTests: XCTestCase {
     XCTAssertTrue(isFailure(try change(.removeSigning)))
     XCTAssertTrue(isFailure(try change(.signing(key: Data(count: 65), handle: Data([1])))))
     XCTAssertTrue(isFailure(try change(.downgrade), "Touch ID"))
+    // Whatever is damaged, a Mac says the same.
+    try put(Data("damaged".utf8), "settings")
+    XCTAssertTrue(isFailure(try change(.removeSigning), "needs its passphrase"))
+  }
+
+  /// It approves requests, but only the passphrase opens the vault.
+  func testASecurityKeyApprovesButDoesNotOpenTheVault() throws {
+    computer.usesTouchID = false
+    computer.securityKeys = [.securityKey]
+    try setUpVault()
+    let key = SoftwareAuthenticator()
+    func sign(_ request: ServiceRequest) throws -> ServiceMessage {
+      guard case .challenge(let asked) = try send(.request(request)) else { throw Failure("Not asked") }
+      return try send(
+        .proof(key.proof(asked, request: Wire.encode(ClientMessage.request(request)), uid: user.uid)))
+    }
+    guard case .proposed(let code) = try sign(.propose(key.proposal)) else {
+      return XCTFail("Not proposed")
+    }
+    XCTAssertEqual(try confirm(code), .done)
+    XCTAssertEqual(try sign(read), .values(["value-one"]))
+    guard case .challenge(let asked) = try send(.request(read)) else { return XCTFail("Not asked") }
+    XCTAssertTrue(asked.takesPassphrase)
+    XCTAssertEqual(
+      try send(
+        .proof(Proof(id: asked.id, passphrase: bytes(right), keys: asked.locks.map { _ in Data() }))),
+      .values(["value-one"]))
+
+    XCTAssertEqual(try send(.request(.lock)), .done)
+    XCTAssertTrue(try isLocked())
+    XCTAssertEqual(try send(.unlock(bytes(right))), .done)
+    XCTAssertEqual(try sign(read), .values(["value-one"]))
+
+    XCTAssertTrue(isFailure(try change(.removePassphrase), "needs its passphrase"))
+    XCTAssertEqual(try change(.removeSigning), .done)
+    XCTAssertTrue(isFailure(try change(.removeSigning)))
+    XCTAssertEqual(try approve(read), .values(["value-one"]))
   }
 
   /// The key that opens everything is only ever on disk in its encrypted form.

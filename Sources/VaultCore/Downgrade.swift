@@ -228,7 +228,8 @@ extension Vault {
   }
 
   func checkTouchID(_ uid: UserID) throws {
-    guard try !keys(uid: uid).signing.isEmpty else {
+    let keys = try keys(uid: uid)
+    guard !keys.signing.isEmpty, keys.signingKind == nil else {
       throw Failure("v0.7.0 needs Touch ID. Set it up first with secret service enroll")
     }
   }

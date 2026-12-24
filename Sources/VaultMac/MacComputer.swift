@@ -7,6 +7,7 @@ package struct MacComputer: Computer {
   package init() {}
 
   package var hasChip: Bool { Platform.hasChip }
+  package var usesTouchID: Bool { true }
 
   /// The first process of the caller's session decides, because every program in the terminal has it.
   package func terminal(of process: Int32) -> Terminal? {

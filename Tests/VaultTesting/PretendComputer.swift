@@ -1,12 +1,14 @@
 import VaultCore
 
-/// A computer whose user can come and go.
+/// A computer whose user can come and go. A Mac, unless a test says otherwise.
 package final class PretendComputer: Computer, @unchecked Sendable {
   package var terminals: [Int32: Terminal] = [:]
   /// Who sits in front of an unlocked screen, or nil if nobody can tell.
   package var present: Set<UserID>? = [501, 502]
   package var slept = 0.0
   package var hasChip = true
+  package var usesTouchID = true
+  package var securityKeys: Set<SecurityKey.Kind> = []
 
   package init() {}
 

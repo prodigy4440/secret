@@ -148,16 +148,20 @@ package struct PlainVault {
   }
 
   /// After fingerprints change. Every entry stays readable.
-  package func replaceSigning(_ key: Data, handle: Data, uid: UserID) throws {
+  package func replaceSigning(
+    _ key: Data, handle: Data, kind: SecurityKey.Kind? = nil, uid: UserID
+  ) throws {
     guard !key.isEmpty else { throw Failure("This needs a Touch ID key") }
     let old = try keys(uid: uid)
     try save(
       UserKeys(
-        signing: key, signingHandle: handle, unlocking: old.unlocking,
+        signing: key, signingHandle: handle, signingKind: kind, unlocking: old.unlocking,
         unlockingHandle: old.unlockingHandle), uid: uid)
   }
 
   private func save(_ keys: UserKeys, uid: UserID) throws {
+    // v0.7.0 would take any other key for one of Touch ID.
+    guard keys.signingKind == nil else { throw Failure("Only an encrypted vault can use a security key") }
     try write(
       JSONEncoder().encode(keys), to: user(uid).appendingPathComponent("keys.json"), replacing: true)
   }
