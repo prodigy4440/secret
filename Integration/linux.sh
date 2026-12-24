@@ -448,7 +448,17 @@ if [[ $result = end ]]; then ok "and stays closed to its parent"; else
 fi
 root pkill -KILL -u "$user" -x secret || true
 expect "without a chip, it says so" "the passphrase locks each vault" "$(lines)"
-expect "a passphrase can be prepared there" "proposed(" "$(ask create)"
+prepared=$(root "$real" ask create "$(id -u "$user")")
+expect "an administrator can prepare a passphrase there" "proposed(" "$prepared"
+code=$(sed -n 's/.*"\([^"]*\)".*/\1/p' <<<"$prepared")
+expect "a user cannot" "Only an administrator" "$(ask create)"
+for whose in "$user" "$other"; do
+  expect "nor in the name of $whose" "Only an administrator" "$(run "$real" ask create "$(id -u "$whose")")"
+done
+expect "nor confirm it" "Only an administrator" "$(run "$real" ask confirm "$(id -u "$user")" "$code")"
+expect "an administrator's setup" "confirmed done" "$(root "$real" ask setup "$(id -u "$other")")"
+expect "works for that user" "enrolled: true" "$(as "$other" "$real" ask status 2>&1)"
+expect "and nobody else" "enrolled: false" "$(ask status)"
 expect "a copy cannot even connect" "without the permission" "$(run "$copy" ask status)"
 root chmod 666 /run/secret.socket
 expect "and is refused if it could" "refused: " "$(run "$copy" raw /run/secret.socket "$number")"
@@ -690,10 +700,11 @@ each() { sed -n 's/^lists [0-9]* each //p' <<<"$1"; }
 expect "with a long list" "made-up/entry-599" "$(ask list | cut -c1-2000000)"
 large=$(each "$(lists "$user" 1 3)") alone=$(each "$(lists "$other" 1 1)")
 main=$(systemctl show -P MainPID secret.service)
-# Almost as many as one user may have, each with one list after the other. And one that prepares passphrases.
+# Almost as many as one user may have, each with one list after the other. And an administrator who prepares
+# passphrases for an account without a vault.
 lists "$user" 60 12 >"$work/lists" &
 load=$!
-as "$user" sh -c 'while :; do "$0" ask create >/dev/null; done' "$real" 2>/dev/null &
+root timeout 30 sh -c 'while :; do "$0" ask create "$1" >/dev/null; done' "$real" "$(id -u "$service")" 2>/dev/null &
 started+=($!)
 sleep 2
 busy=$(each "$(lists "$other" 1 5)")

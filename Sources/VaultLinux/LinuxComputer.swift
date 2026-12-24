@@ -9,6 +9,11 @@ package struct LinuxComputer: Computer {
   package let staysOpenIfUnknown = true
   /// Another service has to answer.
   package let takesLongToAsk = true
+  package let securityKeys: Set = [SecurityKey.Kind.securityKey]
+  /// Nil if the tools for it are not installed. They can come at any time.
+  package var fingerReader: (any FingerReader)? {
+    FingerprintReader.installed { isAtComputer($0) }
+  }
 
   /// Only tests change how long the system may take to say who is there.
   package init(hasChip: Bool, seconds: TimeInterval = 0.5) {
@@ -69,6 +74,10 @@ package struct LinuxComputer: Computer {
     away.set(uid, isPresent == false)
     return isPresent
   }
+
+  /// Whether this user can reach what is built into the computer. Not knowing counts as no here, because the
+  /// fingerprint reader approves whatever waits when it is touched.
+  package func isAtComputer(_ uid: UserID) -> Bool { isPresent(uid) == true }
 
   package func secondsAsleep() -> Double {
     // The clock that stops during sleep comes first. Otherwise it can be ahead on a computer that never

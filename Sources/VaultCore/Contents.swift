@@ -62,6 +62,8 @@ package struct Settings: Codable, Equatable {
   package var signingHandle: Data?
   /// If the key belongs to a security key or Windows Hello. The handle is then the credential's ID.
   package var signingKind: SecurityKey.Kind?
+  /// True if a finger on this computer's reader can approve. The service asks the reader itself.
+  package var finger: Bool?
   package var mode: Mode
   package var minutes: Int?
   /// Whole milliseconds since 1970 when this vault replaced the files of v0.7.0.
@@ -70,7 +72,7 @@ package struct Settings: Codable, Equatable {
   var passphrase: SavedPassphrase?
 
   static let fields: Set = [
-    "minutes", "mode", "moved", "passphrase", "signing", "signingHandle", "signingKind",
+    "finger", "minutes", "mode", "moved", "passphrase", "signing", "signingHandle", "signingKind",
   ]
 
   package init(signing: Data?, signingHandle: Data?, limits: Limits = .strictest) {

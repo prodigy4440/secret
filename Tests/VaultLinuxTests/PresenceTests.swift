@@ -42,6 +42,32 @@ final class PresenceTests: XCTestCase {
     }
   }
 
+  /// For the fingerprint reader. Whoever is only logged in from elsewhere cannot touch it.
+  func testOnlyWhoIsSurelyThereIsAtTheComputer() throws {
+    let gnome = Session(desktop: "ubuntu")
+    var locked = gnome, far = gnome
+    (locked.isLocked, far.isRemote) = (true, true)
+    for (session, expected) in [
+      (gnome, true), (locked, false), (far, false), (Session(desktop: "sway"), false),
+      (Session(type: "tty"), false),
+    ] {
+      if listener >= 0 { shutdown(listener, Int32(SHUT_RDWR)) }
+      unlink(folder.appendingPathComponent("bus").path)
+      let computer = try start([(1000, "user", session)])
+      XCTAssertEqual(computer.isAtComputer(1000), expected, "\(session)")
+      XCTAssertFalse(computer.isAtComputer(1001))
+    }
+    var computer = LinuxComputer(hasChip: false)
+    computer.bus = { throw Failure("No logind") }
+    XCTAssertFalse(computer.isAtComputer(1000))
+  }
+
+  func testWhatCanApproveHere() {
+    let computer = LinuxComputer(hasChip: false)
+    XCTAssertEqual(computer.securityKeys, [.securityKey])
+    XCTAssertFalse(computer.usesTouchID)
+  }
+
   // MARK: A bus that stands in for the real one
 
   private var folder: URL!
@@ -384,10 +410,9 @@ final class PresenceTests: XCTestCase {
       guard case .entries = reply else { throw Failure("Unexpected: \(reply)") }
       return false
     }
-    guard case .proposed(let code) = try send(.request(.propose(.create(right)))) else {
-      return XCTFail("Not proposed")
-    }
     let admin = Peer(uid: 0, connection: UUID())
+    let create = ClientMessage.asUser(1000, .request(.propose(.create(right))))
+    guard case .proposed(let code) = try send(create, from: admin) else { return XCTFail("Not proposed") }
     _ = try send(.proposal(uid: 1000, code: code), from: admin)
     XCTAssertEqual(try send(.confirm(uid: 1000, code: code), from: admin), .done)
     XCTAssertEqual(try send(.unlock(right)), .done)

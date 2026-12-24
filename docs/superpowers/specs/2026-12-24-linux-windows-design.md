@@ -83,9 +83,15 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 | **Fingerprint reader** (fprintd) | The service asks the reader itself, so no program can answer for the user. Somebody with the login password can add a finger, and setup says so | Where the computer has one, at the computer itself |
 
 - The user can set up more than one way. Any of them is enough, so the vault is only as strong as the weakest, and setup says that.
-- Before a way to approve is added or removed, the part that runs as administrator shows what will change, with a fingerprint to compare with the one that setup showed.
+- **Setting up, changing or removing a way to approve** happens completely in the part that runs as administrator (`sudo secret service enroll USER`): it runs the tools itself as `root`, makes the credential and its first signature, asks for a new passphrase, shows what will change and for which user, and confirms on the same connection. The user's normal `secret` supplies no key, code, passphrase or choice, because another program of the user could control it and would then make the service build the attacker's key while both halves showed the same fingerprint. The service enforces this: off a Mac it accepts a proposal or a confirmation only on a connection of `root` that names the user, and refuses a proposal from an ordinary user.
+- The administrator learns which user from the account name that setup shows and asks about, never from anything a program of the user can set unnoticed (`SUDO_UID` is only a hint).
+- A change needs no approval by an earlier way, only the administrator, the first signature of a new key or the first finger, and an open vault. Without a security chip, setup asks for the user's passphrase if the vault is locked. An administrator can do everything anyway, so the aim is only that no program of the **user** can.
+- Whoever controls the user's terminal can choose another change there, even a removal, type a passphrase of their own, and type `yes`. They cannot put another key in the place of the one that was touched. Setup accepts whichever key is plugged in, so it asks for only the user's own, and it does not go on while there are two, even if one does not answer.
+- This was checked in two parts: with exchanged answers of the tools the old setup accepted a wrong key and the new one takes nothing from the user's programs, and a program of the user could attach to the waiting tool only while that ran as the user. No single test attacks the whole way.
+- Programs of the user can still **delay** a setup, but not change it: they can lock a vault without a chip again, use up its tries with wrong passphrases, or keep it busy with checking one. Another user who keeps asking for the fingerprint reader can hold it for a reading, or for the 10 seconds in which others go first. Refused requests of the user do not stop a setup.
 - A security key plays the part of Touch ID. `fido2-assert` from the distribution's packages talks to it. That tool needs no trust, because the service checks the signature, the touch and the request itself.
 - A key has no screen. The user sees the request only in the terminal, so a false text there can still trick them into a touch.
+- A touch or a finger only proves that the user was present, not that they saw the request being approved. A program of the same user can start the real `secret` in a hidden terminal and wait for a touch or finger meant for something else. It can also read a PIN that is typed into `fido2-assert`, and then only the touch is left to stop it. Setup says all of this.
 - On a Mac, the passphrase is typed only into a protected window. Linux has no window that is safe on every desktop, so this rule cannot be kept. Setup and the README say so.
 - Wrong tries, waiting times and Argon2id settings are the same as on a Mac.
 - The system's own password prompt (polkit) is not used. Another program can replace what it shows, and it accepts the login password.
@@ -131,7 +137,9 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
 | Another program reads the vault's files or uses a changed `secret` | Blocked |
 | It starts the real `secret` for an `ask` entry | The user sees an unexpected prompt |
 | It learns the passphrase | **Possible, and then it can approve everything.** A security key prevents this |
+| It reads the PIN typed for a security key | **Possible.** Then it needs only the plugged-in key and a touch |
 | It shows false text while the user touches the key | **Possible** |
+| It starts the real `secret` in a hidden terminal and catches a touch or finger meant for something else | **Possible.** The request approved may not be the one the user saw |
 | It pretends to be Codex or Claude Code | **Possible.** It gets only what the rule allows |
 | It uses `open` entries, or a `session` entry in the same terminal | **Possible**, as on a Mac |
 | It reads a value from a program started by `run` | **Possible**, as on a Mac |

@@ -183,8 +183,17 @@ package final class Service: @unchecked Sendable {
   private var exporting: [Peer: (entries: [String: Data], deadline: TimeInterval, end: TimeInterval)] = [:]
   /// Changes that wait for an administrator, with the only code that confirms each one.
   /// `shown` is the administrator's connection that asked what it is.
-  private var proposals: [UserID: (change: Prepared, code: String, deadline: TimeInterval, shown: Peer?)] =
-    [:]
+  private var proposals: [UserID: Proposed] = [:]
+  private struct Proposed {
+    let change: Prepared
+    let code: String
+    let deadline: TimeInterval
+    /// Found out when the user proposed it, because the vault may be locked later.
+    let replaced: SecurityKey.Kind?
+    /// The connection that prepared it.
+    let connection: UUID
+    var shown: Peer?
+  }
   private enum Prepared {
     case change(Proposal)
     /// Only what will be saved, never the passphrase itself.
@@ -197,6 +206,8 @@ package final class Service: @unchecked Sendable {
       case .change(.signing(_, _, let kind)): return .newKey(kind)
       case .change(.removeSigning): return .removeKey
       case .change(.removePassphrase): return .removePassphrase
+      case .change(.finger): return .newFinger
+      case .change(.removeFinger): return .removeFinger
       case .change(.downgrade): return .downgrade
       case .create, .change(.create): return .newVault
       case .passphrase, .lock, .change(.passphrase): return .newPassphrase
@@ -209,6 +220,12 @@ package final class Service: @unchecked Sendable {
   private var deriving: Set<UserID> = []
   /// Wrong passphrases in a row, and when the next one can be tried.
   private var tries: [UserID: (wrong: Int, next: TimeInterval)] = [:]
+  /// Whether the fingerprint reader is being asked. There is one for all users.
+  private var isReading = false
+  /// Whose reading was the last, and who found the reader busy and may still come back. Of these, everybody
+  /// else goes first, so that nobody can keep the reader from the others.
+  private var lastReader: UserID?
+  private var missedReader: [UserID: TimeInterval] = [:]
   private let started: TimeInterval
   /// Tests use the lowest cost, and look around during a check.
   var costs: ((SavedPassphrase.Cost) -> TimeInterval) -> SavedPassphrase.Cost = SavedPassphrase.Cost.chosen
@@ -282,12 +299,21 @@ package final class Service: @unchecked Sendable {
     backups[peer] = nil
     changes[peer] = nil
     shown[peer] = nil
+    // What an administrator did for a user on this connection has that user's number.
+    if peer.uid == 0 {
+      for other in pending.keys where other.connection == peer.connection { refuse(other) }
+    }
     leases.end(connection: peer.connection)
   }
 
   /// Whether the user is being asked something on this connection.
   package func isWaiting(_ peer: Peer) -> Bool {
-    waitingLock.withLock { waiting[peer].map { uptime() < $0 } ?? false }
+    waitingLock.withLock {
+      waiting.contains { other, end in
+        // An administrator is asked about a user.
+        (other == peer || peer.uid == 0 && other.connection == peer.connection) && uptime() < end
+      }
+    }
   }
 
   // MARK: When the user leaves
@@ -415,8 +441,33 @@ package final class Service: @unchecked Sendable {
 
   private func answer(to message: ClientMessage, from peer: Peer) throws -> Reply {
     defer { watchOpenVaults() }
-    do { return try respond(to: message, from: peer) } catch is Locked {
-      return .now(.locked(try vault.locks(uid: peer.uid)))
+    do {
+      if case .asUser(let uid, let inner) = message { return try administer(uid, inner, from: peer) }
+      return try respond(to: message, from: peer)
+    } catch is Locked {
+      var uid = peer.uid
+      if case .asUser(let user, _) = message { uid = user }
+      return .now(.locked(try vault.locks(uid: uid)))
+    }
+  }
+
+  /// Off a Mac, setup runs completely as root. The user's `secret` is an ordinary process there, which another
+  /// program of the user can control, so nothing it says may become a way to approve.
+  private func administer(_ uid: UserID, _ message: ClientMessage, from peer: Peer) throws -> Reply {
+    guard !computer.usesTouchID else { throw Failure("Unsupported message") }
+    guard peer.uid == 0, uid != 0 else { throw Denied("Only an administrator can set up approvals") }
+    let user = Peer(uid: uid, connection: peer.connection)
+    switch message {
+    case .request(.propose(let change)): return try propose(change, from: user)
+    case .proof:
+      guard pending[user]?.request.isProposal == true else {
+        throw Denied("No approval is waiting, or it expired")
+      }
+      return try respond(to: message, from: user)
+    case .request(.ways), .cancel, .waiting, .askingForPassphrase, .notTyped, .unlock:
+      return try respond(to: message, from: user)
+    case .proposal(uid, _), .confirm(uid, _): return try respond(to: message, from: peer)
+    default: throw Failure("Unsupported message")
     }
   }
 
@@ -425,6 +476,7 @@ package final class Service: @unchecked Sendable {
     case .cancel:
       refuse(peer)
       return .now(.done)
+    case .proof(let proof) where proof.finger != nil: return try askReader(proof, from: peer)
     case .proof(let proof) where proof.passphrase != nil: return try checkPassphrase(proof, from: peer)
     case .proof(let proof) where pending[peer]?.request.isProposal == true:
       return .now(try finishProposal(proof, from: peer))
@@ -463,11 +515,18 @@ package final class Service: @unchecked Sendable {
       return .now(.done)
     case .unlock(let passphrase): return try unlock(passphrase, from: peer)
     case .proposal(let uid, let code):
-      let change = try proposal(code, of: uid, for: peer).change
+      let proposed = try proposal(code, of: uid, for: peer)
       proposals[uid]?.shown = peer
-      return .now(.change(ProposedChange(action: change.action, code: code)))
+      return .now(
+        .change(ProposedChange(action: proposed.change.action, code: code, replaced: proposed.replaced)))
     case .confirm(let uid, let code): return .now(try confirm(code, for: uid, from: peer))
-    case .request(.propose(let change)): return try propose(change, from: peer)
+    case .asUser: throw Failure("Unsupported message")
+    case .request(.propose(let change)):
+      // On a Mac the verified `secret` proposes for itself. Elsewhere the user's half is not trusted to.
+      guard computer.usesTouchID else {
+        throw Denied("Only an administrator can set up approvals. Run sudo secret service enroll")
+      }
+      return try propose(change, from: peer)
     case .request(.lock):
       // First of all, because a problem with the files must not stop it.
       endApprovals(uid: peer.uid)
@@ -504,21 +563,21 @@ package final class Service: @unchecked Sendable {
 
   // MARK: Changes that an administrator confirms
 
-  /// Waits for the administrator's half of the same command, on its own connection.
   private func propose(_ change: Proposal, from peer: Peer) throws -> Reply {
+    let uid = peer.uid
     if case .create(let data) = change {
-      guard peer.uid != 0, vault.sealing else { throw Failure("Unsupported message") }
-      try checkCanCreate(peer.uid)
-      return try prepare(data, uid: peer.uid) { bytes, cost in
+      guard uid != 0, vault.sealing else { throw Failure("Unsupported message") }
+      try checkCanCreate(uid)
+      return try prepare(data, from: peer) { bytes, cost in
         .create(try PassphraseLock(P256.KeyAgreement.PrivateKey(), passphrase: bytes, cost: cost, number: 1))
       }
     }
-    guard peer.uid != 0, try vault.isSealed(uid: peer.uid) else {
+    guard uid != 0, try vault.isSealed(uid: uid) else {
       throw Failure("The service is not set up for this user")
     }
     // Damaged settings must not stop the change that repairs them.
-    do { _ = try vault.keys(uid: peer.uid) } catch let error as Locked { throw error } catch {}
-    try vault.checkReady(for: .propose(change), uid: peer.uid)
+    do { _ = try vault.keys(uid: uid) } catch let error as Locked { throw error } catch {}
+    try vault.checkReady(for: .propose(change), uid: uid)
     switch change {
     case .create: throw Failure("Unsupported message")
     case .signing(let key, let handle, let kind?):
@@ -531,27 +590,40 @@ package final class Service: @unchecked Sendable {
       return .now(try askNewKey(change, key: key, credential: handle, kind: kind, from: peer))
     case .signing(let key, let handle, nil):
       guard computer.signs(with: nil) else { throw Failure("This computer has no Touch ID") }
-      guard try vault.hasChip(uid: peer.uid) else { throw Failure("Touch ID needs a security chip") }
+      guard try vault.hasChip(uid: uid) else { throw Failure("Touch ID needs a security chip") }
       guard key.count == 65, (1...4096).contains(handle.count) else {
         throw Failure("Unsupported message")
       }
     case .passphrase(let data):
       // Damaged settings are repaired by this, so they are not read here.
-      guard let old = try vault.passphraseLock(uid: peer.uid) else {
-        return try prepare(data, uid: peer.uid) { .passphrase(try SavedPassphrase($0, cost: $1)) }
+      guard let old = try vault.passphraseLock(uid: uid) else {
+        return try prepare(data, from: peer) { .passphrase(try SavedPassphrase($0, cost: $1)) }
       }
-      guard let key = try vault.softwareKey(uid: peer.uid) else { throw Locked() }
-      return try prepare(data, uid: peer.uid) {
+      guard let key = try vault.softwareKey(uid: uid) else { throw Locked() }
+      return try prepare(data, from: peer) {
         .lock(try PassphraseLock(key, passphrase: $0, cost: $1, number: old.number + 1))
       }
-    case .removeSigning, .removePassphrase: try vault.checkCanRemove(change, uid: peer.uid, on: computer)
-    case .downgrade: try vault.checkTouchID(peer.uid)
+    case .finger:
+      guard computer.reader != nil else {
+        throw Failure("This computer cannot use a fingerprint reader for approvals")
+      }
+      return .now(try askNewFinger(from: peer))
+    case .removeSigning, .removePassphrase, .removeFinger:
+      try vault.checkCanRemove(change, uid: uid, on: computer)
+    case .downgrade: try vault.checkTouchID(uid)
     }
-    return .now(try proposed(change, uid: peer.uid))
+    return .now(try proposed(change, from: peer))
   }
 
-  private func proposed(_ change: Proposal, uid: UserID) throws -> ServiceMessage {
-    proposed(.change(change), code: Vault.id(try Wire.encode(change).base64EncodedString()), uid: uid)
+  private func waysReply(uid: UserID) throws -> ServiceMessage {
+    let ways = try vault.ways(uid: uid)
+    if ways.finger { return .waysWithFinger(ways.kind, passphrase: ways.passphrase) }
+    if let kind = ways.kind { return .waysWithKey(kind, passphrase: ways.passphrase) }
+    return .ways(touchID: ways.signing, passphrase: ways.passphrase)
+  }
+
+  private func proposed(_ change: Proposal, from peer: Peer) throws -> ServiceMessage {
+    proposed(.change(change), code: Vault.id(try Wire.encode(change).base64EncodedString()), from: peer)
   }
 
   /// A new key first signs a challenge like every later one. This shows that it works, that somebody
@@ -559,45 +631,74 @@ package final class Service: @unchecked Sendable {
   private func askNewKey(
     _ change: Proposal, key: Data, credential: Data, kind: SecurityKey.Kind, from peer: Peer
   ) throws -> ServiceMessage {
-    try checkPrompts(peer.uid)
+    try askNew(
+      change, "set up \(kind.name) for approvals",
+      keys: UserKeys(
+        signing: key, signingHandle: credential, signingKind: kind, unlocking: Data(),
+        unlockingHandle: Data()),
+      from: peer)
+  }
+
+  /// The same for the reader, which also shows that the user has a finger there.
+  private func askNewFinger(from peer: Peer) throws -> ServiceMessage {
+    try askNew(
+      .finger, "set up the fingerprint reader for approvals",
+      keys: UserKeys(
+        signing: Data(), signingHandle: Data(), finger: true, unlocking: Data(), unlockingHandle: Data()),
+      from: peer)
+  }
+
+  private func askNew(_ change: Proposal, _ text: String, keys: UserKeys, from peer: Peer) throws
+    -> ServiceMessage
+  {
+    // Refusals do not count here, or a program of the user could keep an administrator from setting up.
+    let uid = peer.uid
     guard pending[peer] == nil else { throw Failure("Another approval is still waiting") }
     let request = ServiceRequest.propose(change)
     let challenge = Challenge(
-      id: UUID(), text: "set up \(kind.name) for approvals", nonce: Self.nonce(),
-      expires: uptime() + request.seconds, signingHandle: credential, signingKind: kind,
+      id: UUID(), text: text, nonce: Self.nonce(), expires: uptime() + request.seconds,
+      signingHandle: keys.signingHandle, signingKind: keys.signingKind, takesFinger: keys.finger,
       unlockingHandle: Data(), locks: [])
     let waiting = Pending(
       request: request, challenge: challenge,
       statement: try Approval.statement(
-        challenge, request: Wire.encode(ClientMessage.request(request)), uid: peer.uid),
-      keys: UserKeys(
-        signing: key, signingHandle: credential, signingKind: kind, unlocking: Data(),
-        unlockingHandle: Data()),
-      entries: [], fingerprints: [], grant: nil, leased: false, warned: false, open: [], inSession: [],
-      terminal: nil, opening: [], ended: ended(peer.uid), limits: [], notices: [], leftBehind: [],
+        challenge, request: Wire.encode(ClientMessage.request(request)), uid: uid),
+      keys: keys, entries: [], fingerprints: [], grant: nil, leased: false, warned: false, open: [],
+      inSession: [],
+      terminal: nil, opening: [], ended: ended(uid), limits: [], notices: [], leftBehind: [],
       knowsOldFiles: true, alerts: AlertReport(), problem: nil)
-    try record(waiting, "attempt", uid: peer.uid)
+    try record(waiting, "attempt", uid: uid)
     pending[peer] = waiting
     return .challenge(challenge)
   }
 
   /// The new key signed. An administrator still has to confirm it, as for every way to approve.
   private func finishProposal(_ proof: Proof, from peer: Peer) throws -> ServiceMessage {
+    try finishProposal(from: peer) { _ = try check(proof, for: $0, from: peer) }
+  }
+
+  private func finishProposal(from peer: Peer, _ approve: (Pending) throws -> Void) throws -> ServiceMessage {
     // Removed first, so an approval can never be tried twice.
     guard let waiting = pending.removeValue(forKey: peer), case .propose(let change) = waiting.request else {
       throw Denied("No approval is waiting, or it expired")
     }
+    let uid = peer.uid
     do {
-      _ = try check(proof, for: waiting, from: peer)
-      return try proposed(change, uid: peer.uid)
+      try approve(waiting)
+      return try proposed(change, from: peer)
     } catch {
-      try? record(waiting, error is Denied ? "denied" : "failed", uid: peer.uid)
+      try? record(waiting, error is Denied ? "denied" : "failed", uid: uid)
       throw error
     }
   }
 
-  private func proposed(_ change: Prepared, code: String, uid: UserID) -> ServiceMessage {
-    proposals[uid] = (change, code, uptime() + Self.proposalSeconds, nil)
+  private func proposed(_ change: Prepared, code: String, from peer: Peer) -> ServiceMessage {
+    let uid = peer.uid
+    var replaced: SecurityKey.Kind?
+    if case .newKey = change.action, !computer.usesTouchID { replaced = (try? vault.ways(uid: uid))?.kind }
+    proposals[uid] = Proposed(
+      change: change, code: code, deadline: uptime() + Self.proposalSeconds, replaced: replaced,
+      connection: peer.connection)
     return .proposed(code: code)
   }
 
@@ -608,8 +709,9 @@ package final class Service: @unchecked Sendable {
   }
 
   private func prepare(
-    _ passphrase: Data, uid: UserID, make: @escaping ([UInt8], SavedPassphrase.Cost) throws -> Prepared
+    _ passphrase: Data, from peer: Peer, make: @escaping ([UInt8], SavedPassphrase.Cost) throws -> Prepared
   ) throws -> Reply {
+    let uid = peer.uid
     guard let text = String(data: passphrase, encoding: .utf8) else { throw Failure("Unsupported message") }
     var bytes = try Passphrase.bytes(text)
     try startDeriving(uid)
@@ -629,7 +731,7 @@ package final class Service: @unchecked Sendable {
           case .change: throw Failure("Unsupported message")
           }
           // The salt is part of it, so the code does not help to guess the passphrase.
-          return proposed(change, code: Vault.id(content.base64EncodedString()), uid: uid)
+          return proposed(change, code: Vault.id(content.base64EncodedString()), from: peer)
         } catch { return Self.failure(error) }
       }
     }
@@ -641,23 +743,22 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private func proposal(_ code: String, of uid: UserID, for peer: Peer) throws -> (
-    change: Prepared, shown: Peer?
-  ) {
+  private func proposal(_ code: String, of uid: UserID, for peer: Peer) throws -> Proposed {
     guard peer.uid == 0 else { throw Denied("Only an administrator can confirm this") }
-    guard let (change, expected, deadline, shown) = proposals[uid], uptime() < deadline, code == expected
+    guard let proposed = proposals[uid], uptime() < proposed.deadline, code == proposed.code,
+      computer.usesTouchID || proposed.connection == peer.connection
     else { throw Denied("This change was not prepared, or it expired") }
-    return (change, shown)
+    return proposed
   }
 
   private func confirm(_ code: String, for uid: UserID, from peer: Peer) throws -> ServiceMessage {
-    let (change, shown) = try proposal(code, of: uid, for: peer)
+    let proposed = try proposal(code, of: uid, for: peer)
     // On a Mac, only the real `secret` can propose something, and it makes the key itself.
-    guard computer.usesTouchID || shown == peer else {
+    guard computer.usesTouchID || proposed.shown == peer else {
       throw Denied("The administrator was not shown what this changes")
     }
     proposals[uid] = nil
-    switch change {
+    switch proposed.change {
     case .passphrase(let saved):
       try vault.checkReady(for: .propose(.removePassphrase), uid: uid)
       try vault.replacePassphrase(saved, uid: uid)
@@ -676,7 +777,11 @@ package final class Service: @unchecked Sendable {
           "The new passphrase works, but its second copy is missing. The next start tries again", .done)
       }
     case .change(.passphrase), .change(.create): throw Failure("Unsupported message")
-    case .change(let change) where change == .removeSigning || change == .removePassphrase:
+    case .change(.finger):
+      try vault.checkReady(for: .propose(.finger), uid: uid)
+      try vault.useFinger(uid: uid)
+      wayChanged(uid)
+    case .change(let change) where [.removeSigning, .removePassphrase, .removeFinger].contains(change):
       try vault.checkReady(for: .propose(change), uid: uid)
       try vault.remove(change, uid: uid, on: computer)
       wayChanged(uid)
@@ -742,10 +847,7 @@ package final class Service: @unchecked Sendable {
         return .done
       }
     case .defaultLimits: return .limits(try vault.defaultLimits(uid: peer.uid))
-    case .ways:
-      let ways = try vault.ways(uid: peer.uid)
-      if let kind = ways.kind { return .waysWithKey(kind, passphrase: ways.passphrase) }
-      return .ways(touchID: ways.signing, passphrase: ways.passphrase)
+    case .ways: return try waysReply(uid: peer.uid)
     case .notices: return .notices(try vault.notices(uid: peer.uid))
     case .alerts:
       let alerts = try vault.alerts(uid: peer.uid)
@@ -1199,9 +1301,10 @@ package final class Service: @unchecked Sendable {
     text = try mentionDecoys(text, about: request, from: peer)
     let keys = try vault.keys(uid: peer.uid)
     let canSign = !keys.signing.isEmpty && computer.signs(with: keys.signingKind)
+    let takesFinger = keys.finger == true && computer.reader != nil
     var takesPassphrase = try vault.checker(uid: peer.uid) != nil
     if !isFree, !leased {
-      if !canSign {
+      if !canSign, !takesFinger {
         guard takesPassphrase else {
           throw Failure("There is no way to approve this yet. Run secret service enroll")
         }
@@ -1209,7 +1312,7 @@ package final class Service: @unchecked Sendable {
         let wait = deriving.contains(peer.uid) ? 0 : try passphraseWait(peer.uid)
         guard wait == 0 else { throw Self.tooMany(wait) }
       } else {
-        // A problem with the count must not stop Touch ID.
+        // A problem with the count must not stop the other ways.
         takesPassphrase = takesPassphrase && (try? passphraseWait(peer.uid)) == 0
       }
     }
@@ -1218,7 +1321,7 @@ package final class Service: @unchecked Sendable {
       // Typing takes longer than a fingerprint.
       expires: now + (takesPassphrase ? max(180, request.seconds) : request.seconds),
       signingHandle: canSign ? keys.signingHandle : Data(), signingKind: canSign ? keys.signingKind : nil,
-      takesPassphrase: takesPassphrase,
+      takesPassphrase: takesPassphrase, takesFinger: takesFinger ? true : nil,
       unlockingHandle: keys.unlockingHandle,
       // A backup can have thousands of entries, so it opens them one by one afterwards.
       locks: request.isExport ? [] : entries.map(\.stored.lock))
@@ -1413,10 +1516,79 @@ package final class Service: @unchecked Sendable {
       proof.keys.count == waiting.challenge.locks.count, computer.signs(with: waiting.keys.signingKind),
       Approval.isSigned(proof, statement: waiting.statement, by: waiting.keys)
     else {
-      countRefusal(uid: peer.uid)
+      if !waiting.request.isProposal { countRefusal(uid: peer.uid) }
       throw Denied("Approval could not be verified")
     }
     return try vault.entryKeys(proof.keys, for: waiting.entries, uid: peer.uid)
+  }
+
+  /// Asks the fingerprint reader about the request that waits on this connection, and about no other. The
+  /// client only says when, so that it can show the text first.
+  private func askReader(_ proof: Proof, from peer: Peer) throws -> Reply {
+    guard let waiting = pending[peer], !waiting.needsNoApproval, waiting.challenge.id == proof.id,
+      proof.finger == true, proof.signature == nil, proof.authenticatorData == nil, proof.passphrase == nil,
+      proof.keys.count == waiting.challenge.locks.count, waiting.challenge.takesFinger == true,
+      let reader = computer.reader
+    else {
+      refuse(peer)
+      throw Denied("Approval could not be verified")
+    }
+    let uid = peer.uid, now = uptime()
+    // Approvals that were already open when the pause began end with it, so this is only a second check.
+    if !waiting.request.isProposal { try checkRefusals(uid) }
+    missedReader = missedReader.filter { now < $0.value + 10 }
+    let isOthersTurn = lastReader == uid && missedReader.keys.contains { $0 != uid }
+    guard !isReading, !isOthersTurn else {
+      if isReading { missedReader[uid] = now }
+      throw Failure("The fingerprint reader is in use. Try again in a moment")
+    }
+    isReading = true
+    lastReader = uid
+    missedReader[uid] = nil
+    let isWanted: @Sendable () -> Bool = { [weak self] in self?.isWaiting(for: proof.id, peer) == true }
+    return .later { [self] in
+      let answer: Result<Bool, any Error>
+      do { answer = .success(try await reader.recognises(uid, isWanted: isWanted)) } catch {
+        answer = .failure(error)
+      }
+      let next = lock.withLock { () -> Reply in
+        isReading = false
+        dropExpired()
+        endIfAway()
+        do { return try finishReading(answer, proof, from: peer) } catch { return .now(Self.failure(error)) }
+      }
+      switch next {
+      case .now(let message): return message
+      case .later(let work): return await work()
+      }
+    }
+  }
+
+  private func isWaiting(for id: UUID, _ peer: Peer) -> Bool {
+    lock.withLock {
+      dropExpired()
+      return pending[peer]?.challenge.id == id
+    }
+  }
+
+  private func finishReading(_ answer: Result<Bool, any Error>, _ proof: Proof, from peer: Peer) throws
+    -> Reply
+  {
+    // The connection may be asking about something else by now, which nobody has approved.
+    guard let waiting = pending[peer], waiting.challenge.id == proof.id else {
+      throw Denied("No approval is waiting, or it expired")
+    }
+    let isRight: Bool
+    do { isRight = try answer.get() } catch {
+      refuse(peer)
+      throw error
+    }
+    guard isRight else {
+      refuse(peer)
+      throw Denied("The fingerprint was not recognised")
+    }
+    if waiting.request.isProposal { return .now(try finishProposal(from: peer) { _ in }) }
+    return try finish(from: peer) { try vault.entryKeys(proof.keys, for: $0.entries, uid: peer.uid) }
   }
 
   /// Seconds until a passphrase can be tried again.
@@ -1787,15 +1959,16 @@ package final class Service: @unchecked Sendable {
     guard let waiting = pending.removeValue(forKey: peer) else { return }
     if waiting.request.usesWeb { leases.end(connection: peer.connection) }
     try? record(waiting, "denied", uid: peer.uid)
-    // Nobody was asked, so nobody refused.
-    guard !waiting.needsNoApproval, counting else { return }
+    // Nobody was asked, so nobody refused. In a setup it was the administrator.
+    guard !waiting.needsNoApproval, !waiting.request.isProposal, counting else { return }
     countRefusal(uid: peer.uid)
   }
 
   /// A pause also ends prompts that are already waiting, or a caller could queue them in advance.
   private func countRefusal(uid: UserID) {
     guard refusals.add(uid: uid, now: uptime()) else { return }
-    for (peer, waiting) in pending where peer.uid == uid && !waiting.isFree {
+    for (peer, waiting) in pending
+    where peer.uid == uid && !waiting.isFree && !waiting.request.isProposal {
       pending[peer] = nil
       try? record(waiting, "denied", uid: uid)
     }
