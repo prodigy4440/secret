@@ -39,6 +39,14 @@ final class InstallerTests: XCTestCase {
     #endif
   }
 
+  func testNoLineIsTooLongForAPackageManager() {
+    let text = "One two three. " + String(repeating: "made-up words ", count: 20)
+    let folded = ServiceCommand.folded(text)
+    XCTAssertTrue(folded.split(separator: "\n").allSatisfy { $0.count <= 64 && !$0.hasSuffix(" ") })
+    XCTAssertEqual(folded.split(whereSeparator: \.isWhitespace), text.split(whereSeparator: \.isWhitespace))
+    XCTAssertEqual(ServiceCommand.folded("/a/very/long/path", width: 5), "/a/very/long/path")
+  }
+
   // MARK: Folders of the system
 
   /// What an installed Fedora 42 says, with one thing changed.

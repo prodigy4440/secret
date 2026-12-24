@@ -82,9 +82,10 @@ package enum ServiceCommand {
     switch holder {
     case .chip:
       print(
-        "The security chip of this computer protects the credentials. If it is cleared or replaced, only a "
-          + "backup helps, so make one with secret backup FILE")
-    case .passphrase(let reason): print("\(reason), so a passphrase will lock the credentials.")
+        folded(
+          "The security chip of this computer protects the credentials. If it is cleared or replaced, only a "
+            + "backup helps, so make one with secret backup FILE"))
+    case .passphrase(let reason): print(folded("\(reason), so a passphrase will lock the credentials."))
     case nil: break
     }
   }
@@ -96,10 +97,22 @@ package enum ServiceCommand {
       // The package manager goes on after this, and dnf even reports success. So the last lines say it.
       let state = Installer.isInstalled ? "was not updated. The earlier version stays" : "is NOT ready to use"
       throw Failure(
-        "\(error)\nsecret \(state). When this problem is solved, run\n"
+        folded("\(error)") + "\n" + folded("secret \(state). When this problem is solved, run") + "\n"
           + "  sudo \(Installer.packaged)/secret service package-install")
     }
     if isNew { print(howToEnroll) }
+  }
+
+  /// dnf shows only the first part of a longer line.
+  static func folded(_ text: String, width: Int = 64) -> String {
+    var lines = [""]
+    for word in text.split(whereSeparator: \.isWhitespace) {
+      if !lines[lines.count - 1].isEmpty, lines[lines.count - 1].count + 1 + word.count > width {
+        lines.append("")
+      }
+      lines[lines.count - 1] += (lines[lines.count - 1].isEmpty ? "" : " ") + word
+    }
+    return lines.joined(separator: "\n")
   }
 
   private static func status() throws {
