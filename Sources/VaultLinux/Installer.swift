@@ -28,11 +28,12 @@ package struct InstallRecord: Codable, Equatable {
 /// 1. `next/` gets the new version.
 /// 2. `old/` gets the one in use. The program in it is the same file under a second name.
 /// 3. `changing` appears. From here, an interrupted change goes back to `old/`.
-/// 4. The service stops, the old program loses its permission, and the new version takes its place.
+/// 4. The service stops, the old program loses its permission, and the new version gets it and takes its
+///    place. Not earlier, because without `changing` nothing would remove a second program with it.
 /// 5. If the service then answers, `changing` disappears and `old/` becomes `previous/`.
 package enum Installer {
   enum Stage: String, CaseIterable {
-    case staged, prepared, kept, marked, stopped, stripped, replaced, started, healthy, finished
+    case staged, prepared, kept, marked, stopped, stripped, permitted, replaced, started, healthy, finished
   }
   package enum Source {
     /// The program that is running. Its units are in it.
@@ -129,8 +130,6 @@ package enum Installer {
     try Platform.reached(.staged)
     try prepareAccount()
     let holder = try prepareKey()
-    // Only now, because the group did not exist before. The program gets its permission before its place.
-    try permit(next + "/secret")
     try sync(next + "/units")
     try sync(next)
     try Platform.reached(.prepared)
@@ -146,6 +145,9 @@ package enum Installer {
       try Platform.reached(.stopped)
       if exists(program) { try strip(program) }
       try Platform.reached(.stripped)
+      // Before it has its place, so that nobody finds a program there that does not work.
+      try permit(next + "/secret")
+      try Platform.reached(.permitted)
       try replaceProgram(with: next + "/secret")
       try activate(next)
       try Platform.reached(.replaced)

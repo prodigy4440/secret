@@ -122,7 +122,7 @@ flock 9
 refused "not during another change" "Another change to secret is in progress"
 exec 9>&-
 number=$(id -u secret-service)
-for stage in staged prepared kept marked stopped stripped replaced started healthy; do
+for stage in staged prepared kept marked stopped stripped permitted replaced started healthy; do
   echo "$stage" >$stop
   try "$work/old/secret" service install
   [[ $status != 0 ]] && ok "a first installation that fails at $stage says so" || bad "$stage: $output"
@@ -258,7 +258,7 @@ answer yes "$secret" service downgrade >/dev/null
 sound "back to the older one" "$v_old"
 
 echo "Interrupted updates"
-for stage in staged prepared kept marked stopped stripped replaced started healthy finished; do
+for stage in staged prepared kept marked stopped stripped permitted replaced started healthy finished; do
   before=$v_old
   [[ $stage != finished ]] || before=$v_new
   echo "$stage" >$stop
@@ -276,8 +276,9 @@ for stage in staged prepared kept marked stopped stripped replaced started healt
   hold
   ! as test -r "$folder/next/secret" || bad "everybody can open the next version at $stage"
   count=$(find "$folder" -perm /6000 -type f -printf '%i\n' | sort -u | wc -l)
-  [[ $stage = prepared || $stage = kept || $stage = marked || $stage = stopped || $stage = stripped || $count -le 1 ]] ||
-    bad "$count programs with the permission at $stage"
+  ((count <= 1)) || bad "$count programs with the permission at $stage"
+  # Without the mark, nothing would go back before the next update.
+  [[ -e $folder/changing || ! $(find "$folder/next" -perm /6000 2>/dev/null) ]] || bad "a new program that nothing removes at $stage"
   if [[ -e $folder/changing ]]; then
     try service update
     expect "ends at $stage, and the installed program repairs it" "Version $v_old is running again" "$output"
