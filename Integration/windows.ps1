@@ -99,11 +99,12 @@ if ($As -eq 'squatter') {
     $service, 'InOut', 10, 'Byte', 'Asynchronous', 0, 0, $access)
   $connected = $pipe.WaitForConnectionAsync()
   Signal 'squatting'
-  Until { Test-Path "$shared\stop-squatting" } 120
+  Until { $connected.IsCompleted -or (Test-Path "$shared\stop-squatting") } 120
   Result 'the real client did reach the false pipe' $connected.IsCompleted
-  $buffer = New-Object byte[] 1024
+  # At once, because what a client sent can be gone when it closes.
   $count = 0
-  try { $count = $pipe.Read($buffer, 0, 1024) } catch {}
+  try { $count = $pipe.ReadAsync((New-Object byte[] 1024), 0, 1024).Result } catch {}
+  Until { Test-Path "$shared\stop-squatting" } 120
   Result 'the real client sent nothing to the false pipe' ($count -eq 0) "$count bytes"
   exit $script:failures
 }

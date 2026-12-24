@@ -43,6 +43,8 @@ package final class PipeHost: @unchecked Sendable {
     service.watch = { [weak self] in self?.watch() }
   }
 
+  // For tests.
+  var silent: Int { lock.withLock { unknown.count } }
   func connections(uid: UserID) -> Int { lock.withLock { open[uid]?.count ?? 0 } }
 
   // MARK: Starting and stopping

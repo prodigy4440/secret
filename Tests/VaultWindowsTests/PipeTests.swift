@@ -167,11 +167,19 @@ final class PipeTests: XCTestCase {
   }
 
   func testSilentConnectionsKeepNobodyOut() throws {
+    host.seconds = 60
     var silent: [VaultWindows.Pipe] = []
     for _ in 0..<200 { silent.append(try raw()) }
+    XCTAssertTrue(eventually { host.silent == PipeHost.maximumConnections })
+    XCTAssertThrowsError(try silent[0].receive(limit: 10, seconds: 5))
     XCTAssertEqual(names(try client().send(list)), [])
-    // They are closed after a while.
-    XCTAssertThrowsError(try silent.last!.receive(limit: 10, seconds: 10))
+  }
+
+  func testASilentConnectionIsClosedAfterAWhile() throws {
+    let pipe = try raw()
+    XCTAssertTrue(eventually { host.silent == 1 })
+    XCTAssertTrue(eventually(5) { host.silent == 0 })
+    XCTAssertThrowsError(try pipe.receive(limit: 10, seconds: 5))
   }
 
   // MARK: Keys
