@@ -18,16 +18,17 @@ static BOOL restrict_token(HANDLE own, DWORD flags, DWORD a, PSID_AND_ATTRIBUTES
   if (way == 2) return step("duplicate", DuplicateTokenEx(own, MAXIMUM_ALLOWED, NULL, SecurityAnonymous, TokenPrimary, token));
   return step("restrict", CreateRestrictedToken(own, flags | (way ? WRITE_RESTRICTED : 0), a, b, c, d, e, f, token));
 }
-static const wchar_t *urls[] = {L"https://localhost:8443/", L"https://localhost:8444/", L"https://example.com/", L"https://letsencrypt.org/", NULL};
+static const wchar_t *urls[] = {L"https://localhost:8444/", L"https://example.com/", NULL};
 static int url, number;
 static BOOL create(HANDLE token, LPCWSTR a, LPWSTR b, LPSECURITY_ATTRIBUTES c, LPSECURITY_ATTRIBUTES d, BOOL e,
   DWORD flags, LPVOID g, LPCWSTR h, LPSTARTUPINFOW how, LPPROCESS_INFORMATION made) {
   wchar_t line[600];
   (void)a; (void)b;
   swprintf(line, 600, L"curl.exe -v --ssl-no-revoke --stderr C:\\SecretTrial\\low\\%d.txt -o NUL %ls", number, urls[url]);
-  if (!desktop) { wchar_t *at = wcsstr(line, L"--ssl-no-revoke"); for (int i = 0; i < 15; i++) at[i] = L' '; }
+  { wchar_t *at = wcsstr(line, L"--ssl-no-revoke"); for (int i = 0; i < 15; i++) at[i] = L' '; }
   a = L"C:\\Windows\\System32\\curl.exe";
   flags = (flags & ~CREATE_NO_WINDOW) | DETACHED_PROCESS;
+  if (desktop) c = d = NULL;
   if (level == 3) return step("start plainly", CreateProcessW(a, line, NULL, NULL, FALSE, flags & ~EXTENDED_STARTUPINFO_PRESENT, g, h, how, made));
   return step("start", CreateProcessAsUserW(token, a, line, c, d, e, flags, g, h, how, made));
 }
@@ -35,7 +36,17 @@ static BOOL end(HANDLE process, UINT code) {
   GetExitCodeProcess(process, &last_code);
   return TerminateProcess(process, code);
 }
+static const char *masks[] = {"0x100000", "0x100008", "0x10000e", "0x100001", "0x10000f", "0x12000f", "GA", NULL};
+static int mask;
 static BOOL set(HANDLE token, TOKEN_INFORMATION_CLASS what, LPVOID data, DWORD size) {
+  if (what == TokenDefaultDacl) {
+    wchar_t text[100];
+    PSECURITY_DESCRIPTOR access;
+    BOOL a, b;
+    swprintf(text, 100, L"D:P(A;;GA;;;SY)(A;;%hs;;;OW)", masks[mask]);
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(text, SDDL_REVISION_1, &access, NULL);
+    GetSecurityDescriptorDacl(access, &a, &((TOKEN_DEFAULT_DACL *)data)->DefaultDacl, &b);
+  }
   if (what == TokenIntegrityLevel && level > 0) {
     if (level > 1) return TRUE;
     CreateWellKnownSid(WinMediumLabelSid, NULL, ((TOKEN_MANDATORY_LABEL *)data)->Label.Sid, &(DWORD){SECURITY_MAX_SID_SIZE});
@@ -66,7 +77,7 @@ static DWORD WINAPI work(void *none) {
   note(line);
   const char *levels[] = {"low", "medium", "its own level", "plain"};
   way = 2; detached = 1;
-  for (url = 0; urls[url]; url++) for (level = 0; level < 4; level++) for (desktop = 0; desktop < 2; desktop++) {
+  for (mask = 0; masks[mask]; mask++) for (level = 0; level < 4; level += 2) for (desktop = 0; desktop < 2; desktop++) for (url = 0; urls[url]; url++) {
     win_pipe *a = NULL, *b = NULL;
     uint8_t answer = 0;
     wchar_t sid[200] = L"";
@@ -79,15 +90,15 @@ static DWORD WINAPI work(void *none) {
     ConvertSidToStringSidW(((TOKEN_USER *)buffer)->User.Sid, &text);
     wcscpy(sid, text);
     uint32_t e1 = win_pipe_listen((win_text)name, (win_text)L"D:P(A;;FA;;;WD)", 1, &a);
-    uint32_t e2 = e1 ? 0 : win_pipe_connect((win_text)name, (win_text)sid, 1000, &b);
+    uint32_t e2 = e1 ? 0 : win_pipe_connect((win_text)name, (win_text)sid, 5000, &b);
     if (e1 || e2) { sprintf(line, "pipes: %u %u", e1, e2); note(line); if (a) win_pipe_free(a); continue; }
     win_pipe_accept(a);
     number++;
     last_code = 9999;
     steps[0] = 0;
-    uint32_t error = win_run_helper(a, (win_text)L"child", 30000, 200 << 20, CreateEventW(NULL, TRUE, FALSE, NULL));
+    uint32_t error = win_run_helper(a, (win_text)L"child", 20000, 200 << 20, CreateEventW(NULL, TRUE, FALSE, NULL));
     uint32_t read = win_pipe_read(b, &answer, 1, 1000);
-    sprintf(line, "%d: %-14s detached %d, unchecked %d: error %u, ended with %lx, reading %u, answer %u,%s", number, levels[level], detached, desktop, error, last_code, read, answer, steps);
+    sprintf(line, "%d: %-14s detached %d, open process %d, mask %s, url %d: error %u, ended with %lx, reading %u, answer %u,%s", number, levels[level], detached, desktop, masks[mask], url, error, last_code, read, answer, steps);
     note(line);
     win_pipe_free(a);
     win_pipe_free(b);

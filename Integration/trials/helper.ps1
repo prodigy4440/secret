@@ -23,18 +23,24 @@ Start-Process python "-c `"import runpy,sys,http.server as h; o=h.ThreadingHTTPS
 Start-Sleep 4
 Get-Content o2, o3, e2, e3
 New-Service $web -StartupType Manual -BinaryPathName "$folder\helper.exe" | Out-Null
-& sc.exe config $web obj= "NT SERVICE\$web"
-& sc.exe sidtype $web restricted
-& sc.exe privs $web SeChangeNotifyPrivilege
-& icacls.exe $folder /grant '*S-1-5-80-483946638-122068358-3381359883-3229547645-3011031164:(OI)(CI)M' | Out-Null
-& sc.exe start $web
-foreach ($i in 1..400) { if ((Get-Content "$folder\log.txt" -ErrorAction SilentlyContinue) -match 'done') { break }; Start-Sleep 1 }
-Get-Content "$folder\log.txt"
-Get-WinEvent -MaxEvents 5 -FilterHashtable @{ LogName = 'Application'; Level = 2 } -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
-
-foreach ($i in 1..40) {
-  $file = "$folder\low\$i.txt"
-  if (Test-Path $file) { $seen = Get-Content $file | Select-String 'curl: \(|^< HTTP|0x8|schannel: .*fail'; "$i " + ($seen -join ' / ') }
+$web1 = '*S-1-5-80-483946638-122068358-3381359883-3229547645-3011031164:(OI)(CI)F'
+& sc.exe config $web obj= "NT SERVICE\$web" | Out-Null
+& sc.exe privs $web SeChangeNotifyPrivilege | Out-Null
+& icacls.exe $folder /grant $web1 | Out-Null
+& icacls.exe "$folder\low" /setintegritylevel '(OI)(CI)L' | Out-Null
+foreach ($kind in 'restricted', 'unrestricted') {
+  "--- $kind"
+  & sc.exe sidtype $web $kind | Out-Null
+  Remove-Item "$folder\log.txt", "$folder\low\*" -ErrorAction SilentlyContinue
+  & sc.exe start $web | Out-Null
+  foreach ($i in 1..400) { if ((Get-Content "$folder\log.txt" -ErrorAction SilentlyContinue) -match 'done') { break }; Start-Sleep 1 }
+  foreach ($line in Get-Content "$folder\log.txt") {
+    $file = "$folder\low\$(($line -split ':')[0]).txt"
+    $seen = if (Test-Path $file) { Get-Content $file | Select-String 'curl: \(|^< HTTP' }
+    $line + ' ## ' + ($seen -join ' / ')
+  }
+  Stop-Service $web
+  Get-Process helper -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 1
 }
-Get-Content "$folder\crl-log"
-& curl.exe --version
+Get-Content "$folder\crl-log" | Group-Object | Select-Object Count
