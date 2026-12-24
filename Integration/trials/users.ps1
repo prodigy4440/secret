@@ -1,6 +1,9 @@
 # Shared by the trials: new normal users, with random passwords that are never shown.
 $ErrorActionPreference = 'Stop'
-if (-not $env:CI) { throw 'This changes the computer. Run it only on a disposable one' }
+# CI sets this; outside CI, set SECRET_TRIAL_DISPOSABLE=1 to confirm the computer is a throwaway one.
+if (-not ($env:CI -or $env:SECRET_TRIAL_DISPOSABLE)) {
+  throw 'This changes the computer. Run it only on a disposable one, with SECRET_TRIAL_DISPOSABLE=1 set'
+}
 function New-User([string]$name) {
   $random = New-Object byte[] 24
   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
