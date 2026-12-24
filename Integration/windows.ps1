@@ -4,7 +4,8 @@
 param(
   [string]$Program,
   [ValidateSet('', 'squatter', 'attacker', 'flooder')][string]$As = '',
-  [int]$ServiceProcess
+  [int]$ServiceProcess,
+  [string]$Key
 )
 $ErrorActionPreference = 'Stop'
 $service = 'SecretVault'
@@ -42,11 +43,97 @@ function Client([string]$command) { (& "$installed\windows-check.exe" $command) 
 
 function Add-Calls {
   Add-Type -AssemblyName System.Core
-  Add-Type -TypeDefinition @'
+  Add-Type -ReferencedAssemblies System.Core -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
 public static class Calls {
+  // Protection as text, for a pipe with the same settings as the service's own.
+  [StructLayout(LayoutKind.Sequential)]
+  struct Attributes { public int Size; public IntPtr Protection; public int Inherit; }
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, int version, out IntPtr all, IntPtr none);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateNamedPipeW(string name, uint open, uint mode, uint most, uint output, uint input, uint time, ref Attributes attributes);
+  public static SafePipeHandle Listen(string name, string protection) {
+    var attributes = new Attributes { Size = Marshal.SizeOf(typeof(Attributes)) };
+    if (protection != null && !ConvertStringSecurityDescriptorToSecurityDescriptorW(protection, 1, out attributes.Protection, IntPtr.Zero))
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    IntPtr pipe = CreateNamedPipeW(@"\\.\pipe\" + name, 0x40000003, 8, 255, 65536, 65536, 0, ref attributes);
+    if (pipe == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    return new SafePipeHandle(pipe, true);
+  }
+
+  // With less than a normal user has: like a page in a browser, or an app from the Store.
+  [DllImport("advapi32", SetLastError = true)]
+  static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32", SetLastError = true)]
+  static extern bool DuplicateTokenEx(IntPtr token, uint access, IntPtr none, int level, int kind, out IntPtr copy);
+  [DllImport("advapi32", SetLastError = true)]
+  static extern bool SetTokenInformation(IntPtr token, int kind, ref Capabilities label, int size);
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool ConvertStringSidToSidW(string text, out IntPtr sid);
+  [DllImport("advapi32", SetLastError = true)]
+  static extern bool ImpersonateLoggedOnUser(IntPtr token);
+  [DllImport("advapi32", SetLastError = true)]
+  static extern bool RevertToSelf();
+  [DllImport("userenv", CharSet = CharSet.Unicode)]
+  static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+  [DllImport("kernelbase", SetLastError = true)]
+  static extern bool CreateAppContainerToken(IntPtr token, ref Capabilities capabilities, out IntPtr result);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr none, uint how, uint flags, IntPtr none2);
+  [DllImport("kernel32")]
+  static extern bool CloseHandle(IntPtr handle);
+  // Also has the layout of a label: a SID and a number.
+  [StructLayout(LayoutKind.Sequential)]
+  struct Capabilities { public IntPtr Sid; public IntPtr More; public uint Count; public uint Reserved; }
+  static void Check(bool good) { if (!good) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+  public static void Visit(string name, bool isApp) {
+    IntPtr own, copy, sid;
+    Check(OpenProcessToken(new IntPtr(-1), 0xF01FF, out own));
+    if (isApp) {
+      if (DeriveAppContainerSidFromAppContainerName("SecretVaultCheck", out sid) != 0) throw new Exception("no app");
+      var none = new Capabilities { Sid = sid };
+      Check(CreateAppContainerToken(own, ref none, out copy));
+      own = copy;
+    }
+    Check(DuplicateTokenEx(own, 0xF01FF, IntPtr.Zero, 2, 2, out copy));
+    if (!isApp) {
+      Check(ConvertStringSidToSidW("S-1-16-4096", out sid));
+      var label = new Capabilities { Sid = sid, More = new IntPtr(0x20) };
+      Check(SetTokenInformation(copy, 25, ref label, 16));
+    }
+    Check(ImpersonateLoggedOnUser(copy));
+    IntPtr pipe = CreateFileW(@"\\.\pipe\" + name, 0x120083, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    int error = Marshal.GetLastWin32Error();
+    if (!RevertToSelf()) Environment.FailFast("Cannot go back");
+    if (pipe == new IntPtr(-1)) throw new Win32Exception(error);
+    CloseHandle(pipe);
+  }
+
+  // Connects from eight threads as fast as Windows allows, and keeps the newest connections open.
+  public static int Opened, Refused;
+  public static volatile bool Stop;
+  public static void Flood(string name) {
+    for (int i = 0; i < 8; i++) {
+      var thread = new Thread(() => {
+        var open = new System.Collections.Generic.Queue<IntPtr>();
+        while (!Stop) {
+          IntPtr pipe = CreateFileW(@"\\.\pipe\" + name, 0x120083, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+          if (pipe == new IntPtr(-1)) { Interlocked.Increment(ref Refused); continue; }
+          Interlocked.Increment(ref Opened);
+          open.Enqueue(pipe);
+          if (open.Count > 500) CloseHandle(open.Dequeue());
+        }
+      });
+      thread.IsBackground = true;
+      thread.Start();
+    }
+  }
+
   [DllImport("kernel32", SetLastError = true)]
   static extern IntPtr OpenProcess(uint access, bool inherit, int process);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -92,11 +179,10 @@ function Receive($pipe, [int]$seconds = 20) {
 
 if ($As -eq 'squatter') {
   # Takes the name before the service starts, and waits for somebody to send something.
-  $everybody = New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'
-  $access = New-Object IO.Pipes.PipeSecurity
-  $access.AddAccessRule((New-Object IO.Pipes.PipeAccessRule($everybody, 'FullControl', 'Allow')))
-  $pipe = New-Object IO.Pipes.NamedPipeServerStream(
-    $service, 'InOut', 10, 'Byte', 'Asynchronous', 0, 0, $access)
+  # Everybody may do everything with it, and its settings are those of the service, which could share it.
+  Add-Calls
+  $first = [Calls]::Listen($service, 'D:(A;;GA;;;WD)')
+  $pipe = New-Object IO.Pipes.NamedPipeServerStream('InOut', $true, $false, $first)
   $connected = $pipe.WaitForConnectionAsync()
   Signal 'squatting'
   Until { $connected.IsCompleted -or (Test-Path "$shared\stop-squatting") } 120
@@ -110,6 +196,7 @@ if ($As -eq 'squatter') {
 }
 
 if ($As -eq 'flooder') {
+  Add-Calls
   $silent = @()
   $talking = @()
   foreach ($i in 1..300) { try { $silent += Connect } catch {} }
@@ -123,10 +210,10 @@ if ($As -eq 'flooder') {
   Result 'opened many connections' ($silent.Count -gt 200 -and $talking.Count -gt 70) "$($silent.Count) and $($talking.Count)"
   Signal 'flooded'
   # Goes on while the other user works.
-  while (-not (Test-Path "$shared\stop-flooding")) {
-    try { $silent += Connect } catch {}
-    if ($silent.Count -gt 5000) { break }
-  }
+  [Calls]::Flood($service)
+  $time = Measure-Command { Until { Test-Path "$shared\stop-flooding" } 240 }
+  [Calls]::Stop = $true
+  Result 'went on fast' ([Calls]::Opened -gt 1000) "$([Calls]::Opened) opened, $([Calls]::Refused) refused in $([int]$time.TotalSeconds) s"
   exit $script:failures
 }
 
@@ -138,7 +225,7 @@ if ($As -eq 'attacker') {
   Result 'the attacker is a normal user' (-not $isAdministrator)
 
   # Files
-  $file = "$data\accounts.json"
+  $file = "$data\users\1000.account"
   Refused 'list the data folder' $denied { [IO.Directory]::GetFileSystemEntries($data) }
   Refused 'read a file' $denied { [IO.File]::ReadAllBytes($file) }
   Refused 'change a file' $denied { [IO.File]::WriteAllText($file, '{}') }
@@ -153,9 +240,17 @@ if ($As -eq 'attacker') {
     [IO.Directory]::SetAccessControl($data, $access)
   }
   Refused 'make a hard link to a file' $denied { [Calls]::Link("$shared\hard", $file) }
-  & cmd /c "mklink /J `"$data\users`" `"$shared`" >nul 2>nul"
-  Result 'swap a folder for a junction' ($LASTEXITCODE -ne 0)
-  & cmd /c "rmdir `"$data\users`" 2>nul & mklink /J `"$data\link`" `"$shared`" >nul 2>nul"
+  # First with a folder of their own, to see that this is how it is done.
+  function Swap([string]$folder) {
+    [IO.Directory]::Move("$folder\users", "$folder\old")
+    & cmd /c "mklink /J `"$folder\users`" `"$shared`" >nul 2>nul"
+    if ($LASTEXITCODE -ne 0) { throw 'no junction' }
+  }
+  [IO.Directory]::CreateDirectory("$shared\own\users") | Out-Null
+  Swap "$shared\own"
+  Result 'swapping a folder for a junction works elsewhere' ((Get-Item "$shared\own\users").LinkType -eq 'Junction')
+  Refused 'swap a folder for a junction' $denied { Swap $data }
+  & cmd /c "mklink /J `"$data\link`" `"$shared`" >nul 2>nul"
   Result 'put a junction into the folder' ($LASTEXITCODE -ne 0)
   & cmd /c "takeown /f `"$data`" >nul 2>nul"
   Result 'take over the folder' ($LASTEXITCODE -ne 0)
@@ -175,12 +270,14 @@ if ($As -eq 'attacker') {
   & sc.exe config $service start= disabled | Out-Null
   Result 'change the service' ($LASTEXITCODE -eq 5) "error $LASTEXITCODE"
 
-  # The key
+  # The key. The service has just used it with the same program.
+  $reply = (& "$installed\windows-check.exe" use-key $Key) -join ' '
+  Result "use the service's key by its name" ($reply -eq 'not opened, error 80090016') $reply
   foreach ($provider in 'Microsoft Software Key Storage Provider', 'Microsoft Platform Crypto Provider') {
     foreach ($options in 'None', 'MachineKey') {
-      Refused "use the service's key ($provider, $options)" 'CryptographicException' {
+      Refused "find the service's key ($provider, $options)" 'Keyset does not exist|not supported|device that is required' {
         [Security.Cryptography.CngKey]::Open(
-          $service, (New-Object Security.Cryptography.CngProvider $provider), $options)
+          $Key, (New-Object Security.Cryptography.CngProvider $provider), $options)
       }
     }
   }
@@ -213,8 +310,22 @@ if ($As -eq 'attacker') {
 
   Refused 'open the connection with full rights' $denied { Connect -rights 0x1F019F }
   Refused 'open it with the right to let others in' $denied { Connect -rights 0x160083 }
-  Refused 'answer in place of the service' "$denied|pipe instances are busy" {
-    New-Object IO.Pipes.NamedPipeServerStream($service, 'InOut', 10)
+  Refused 'open it with only the right to make another one' $denied { Connect -rights 0x120087 }
+  $one = [Calls]::Listen('SecretVaultTwo', 'D:(A;;GA;;;WD)')
+  $two = [Calls]::Listen('SecretVaultTwo', $null)
+  Result 'a pipe that allows it can be shared' (-not $one.IsInvalid -and -not $two.IsInvalid)
+  Refused 'answer in place of the service' $denied { [Calls]::Listen($service, $null) }
+
+  # Programs that Windows gives less than a normal user has. The first pipe lets them in.
+  $open = [Calls]::Listen('SecretVaultOpen', 'D:(A;;GA;;;WD)(A;;GA;;;AC)S:(ML;;NW;;;LW)')
+  foreach ($isApp in $false, $true) {
+    $kind = if ($isApp) { 'an app from the Store' } else { 'a program with low integrity' }
+    $error1 = 'connected'
+    try { [Calls]::Visit('SecretVaultOpen', $isApp) } catch { $error1 = "$_" }
+    Result "$kind reaches a pipe that lets it in" ($error1 -eq 'connected') $error1
+    $open.Dispose()
+    $open = [Calls]::Listen('SecretVaultOpen', 'D:(A;;GA;;;WD)(A;;GA;;;AC)S:(ML;;NW;;;LW)')
+    Refused "connect as $kind" $denied { [Calls]::Visit($service, $isApp) }
   }
 
   # From another computer. The first pipe shows that this way works here at all.
@@ -224,7 +335,7 @@ if ($As -eq 'attacker') {
   try { $works = (Connect -server 'localhost' -name 'SecretVaultControl').IsConnected } catch { Write-Output "        $_" }
   Result 'a remote path reaches an unprotected pipe' $works
   foreach ($server in 'localhost', '127.0.0.1', $env:COMPUTERNAME) {
-    Refused "connect through \\$(if ($server -eq $env:COMPUTERNAME) { 'NAME' } else { $server })" "$denied|Timeout|timed out|network path" {
+    Refused "connect through \\$(if ($server -eq $env:COMPUTERNAME) { 'NAME' } else { $server })" $denied {
       Connect -server $server
     }
   }
@@ -241,7 +352,8 @@ if ($As -eq 'attacker') {
   foreach ($name in $broken.Keys) {
     $pipe = Connect
     Send $pipe $broken[$name]
-    $reply = Receive $pipe
+    # A wrong size must end it at once. Only for the rest of a message, the service waits.
+    $reply = Receive $pipe $(if ($name -match 'half') { 20 } else { 3 })
     Result "send $name" ($reply -eq 'closed') $reply
   }
   $pipe = Connect
@@ -273,14 +385,31 @@ function Finish-As($process, [string]$role, [int]$seconds = 300) {
   Result "$role finished" ($done -and $process.ExitCode -eq 0 -and $text.Count -gt 0) "exit code $($process.ExitCode)"
 }
 function Service-Starts {
+  $script:begun = Get-Date
   & sc.exe start $service | Out-Null
   Until { (Get-Service $service).Status -in 'Running', 'Stopped' } 60
   (Get-Service $service).Status -eq 'Running'
 }
-function Why-Not { "error $((Get-CimInstance Win32_Service -Filter "Name='$service'").ExitCode)" }
+function Set-Service-Words([string]$words) {
+  & sc.exe config $service binPath= "\`"$installed\windows-check.exe\`" $words" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "sc.exe config: $LASTEXITCODE" }
+}
+function Why-Not {
+  $last = Get-WinEvent -MaxEvents 1 -ErrorAction SilentlyContinue -FilterHashtable @{
+    LogName = 'Application'; ProviderName = $service; StartTime = $script:begun
+  }
+  "error $((Get-CimInstance Win32_Service -Filter "Name='$service'").ExitCode): $($last.Message)"
+}
 function Stop-It {
   & sc.exe stop $service | Out-Null
   Until { (Get-Service $service).Status -eq 'Stopped' } 60
+}
+
+function Refuses-To-Start([string]$name, [int]$code, [string]$reason) {
+  $started = Service-Starts
+  $why = Why-Not
+  Result $name (-not $started -and $why -match "^error ${code}: .*$reason") $why
+  if ($started) { Stop-It }
 }
 
 Write-Output '--- This computer'
@@ -293,6 +422,11 @@ New-Item -ItemType Directory $installed | Out-Null
 Copy-Item $Program, $PSCommandPath $installed
 # Swift's own libraries, which an installer will bring along.
 Copy-Item "$(Split-Path (Get-Command swiftCore.dll).Source)\*.dll" $installed
+# So that Windows' log shows the text of an error. The installer will do the same.
+$log = "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$service"
+New-Item $log | Out-Null
+New-ItemProperty $log EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' | Out-Null
+New-ItemProperty $log TypesSupported -PropertyType DWord -Value 7 | Out-Null
 New-Item -ItemType Directory $shared | Out-Null
 & icacls.exe $shared /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 
@@ -321,15 +455,16 @@ $squatter = Start-As 'squatter'
 Until { (Test-Path "$shared\squatting") -or $squatter.HasExited } 120
 $reply = Client 'list'
 Result 'the client notices the false pipe' ($reply -match 'Another program answers') $reply
-Result 'the service does not start beside it' (-not (Service-Starts)) (Why-Not)
+Refuses-To-Start 'the service does not start beside it' 231 'Another program uses the name'
 Signal 'stop-squatting'
 Finish-As $squatter 'squatter'
 
 Write-Output '--- The service'
 $started = Service-Starts
 Result 'the service starts' $started (Why-Not)
-if (Test-Path "$data\log.txt") { Get-Content "$data\log.txt" }
 if (-not $started) { throw 'Nothing else can be tested without the service' }
+try { Until { (Get-Content "$data\log.txt" -Raw -ErrorAction SilentlyContinue) -match 'ready' } } catch {}
+Get-Content "$data\log.txt"
 $reply = Client 'add'
 Result 'the user can add an entry' ($reply -eq 'done') $reply
 $reply = Client 'list'
@@ -337,67 +472,164 @@ Result 'the user sees it' ($reply -eq 'entries: made-up/entry') $reply
 Stop-It
 Result 'it starts again' (Service-Starts) (Why-Not)
 Result 'the key opens the vault again' ((Client 'list') -eq 'entries: made-up/entry')
-Add-Type -AssemblyName System.Core
-$software = New-Object Security.Cryptography.CngProvider 'Microsoft Software Key Storage Provider'
-Result "another account, even an administrator, does not have the service's key" (
-  -not [Security.Cryptography.CngKey]::Exists($service, $software))
+# Windows starts the same program as the service's account, which writes what it found and ends.
+Stop-It
+Set-Service-Words 'find-key'
+& sc.exe start $service | Out-Null
+try { Until { (Get-Content "$data\log.txt" -Raw) -match "$service-" } } catch {}
+$found = "$(Get-Content "$data\log.txt" | Select-String "^$service-" | Select-Object -Last 1)" -split ' ', 2
+$key = $found[0]
+Result "the service's account can use its key" ($key -match "^$service-[0-9a-f]{32}$" -and $found[1] -eq 'used') $found[1]
+$reply = (& "$installed\windows-check.exe" use-key $key) -join ' '
+Result "another account, even an administrator, does not have the service's key" ($reply -eq 'not opened, error 80090016') $reply
+Until { (Get-Service $service).Status -eq 'Stopped' } 60
+Set-Service-Words "service software $me"
+Result 'it starts once more' (Service-Starts) (Why-Not)
 $keys = "$env:SystemRoot\ServiceProfiles\$service"
 $found = @(Get-ChildItem $keys -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object FullName -match '\\Crypto\\Keys\\')
 Result 'the key is in the profile of the service' ($found.Count -gt 0) "$($found.Count)"
 foreach ($one in @($found | Select-Object -First 1)) { (Get-Acl $one.FullName).Sddl }
 
 $number = (Get-CimInstance Win32_Service -Filter "Name='$service'").ProcessId
-Finish-As (Start-As 'attacker' "-ServiceProcess $number") 'attacker'
+Finish-As (Start-As 'attacker' "-ServiceProcess $number -Key $key") 'attacker'
 
 $flooder = Start-As 'flooder'
 Until { (Test-Path "$shared\flooded") -or $flooder.HasExited } 120
 $good = 0
-foreach ($i in 1..20) { if ((Client 'list') -eq 'entries: made-up/entry') { $good++ } }
-Result 'another user can work during a flood' ($good -eq 20) "$good of 20"
+$time = Measure-Command {
+  foreach ($i in 1..20) { if ((Client 'list') -eq 'entries: made-up/entry') { $good++ } }
+}
+Result 'another user can work during a flood' ($good -eq 20) "$good of 20 in $([int]$time.TotalSeconds) s"
 Signal 'stop-flooding'
 Finish-As $flooder 'flooder'
 Result 'the service still runs' ((Get-CimInstance Win32_Service -Filter "Name='$service'").ProcessId -eq $number)
 
 Write-Output '--- Swapped files, if somebody with more rights did it'
 Add-Calls
-function Refuses-To-Start([string]$name) {
-  $started = Service-Starts
-  Result $name (-not $started) (Why-Not)
-  if ($started) { Stop-It }
-}
 Stop-It
-[Calls]::Link("$shared\hard", "$data\accounts.json")
-Refuses-To-Start 'a file with a second name'
+$file = "$data\users\1000.account"
+$damaged = '1000.account is damaged'
+[Calls]::Link("$shared\hard", $file)
+Refuses-To-Start 'a file with a second name' 1064 $damaged
 Remove-Item "$shared\hard"
-Move-Item "$data\accounts.json" "$data\kept.json"
-& cmd /c "mklink `"$data\accounts.json`" `"$data\kept.json`" >nul"
-Refuses-To-Start 'a symbolic link in place of a file'
-[IO.File]::Delete("$data\accounts.json")
-Refuses-To-Start 'a missing list of users'
-Move-Item "$data\kept.json" "$data\accounts.json"
+Move-Item $file "$data\kept.account"
+& cmd /c "mklink `"$file`" `"$data\kept.account`" >nul"
+Refuses-To-Start 'a symbolic link in place of a file' 1064 $damaged
+[IO.File]::Delete($file)
+Refuses-To-Start 'a vault without its user' 1064 'not known whose vault'
+Move-Item "$data\kept.account" $file
 Move-Item "$data\users" "$data\kept"
 & cmd /c "mklink /J `"$data\users`" `"$data\kept`" >nul"
-Refuses-To-Start 'a junction in place of a folder'
+Refuses-To-Start 'a junction in place of a folder' 1064 'Unsafe service folder'
 [IO.Directory]::Delete("$data\users")
 Move-Item "$data\kept" "$data\users"
 & icacls.exe $data /grant '*S-1-5-32-545:R' | Out-Null
-Refuses-To-Start 'a folder that others can read'
+Refuses-To-Start 'a folder that others can read' 1064 'Unsafe service folder'
 & icacls.exe $data /remove '*S-1-5-32-545' | Out-Null
 
 Write-Output '--- More rights than the service needs'
 & sc.exe privs $service SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
-Refuses-To-Start 'one more privilege'
+Refuses-To-Start 'one more privilege' 5 'more rights than it needs'
 & sc.exe privs $service SeChangeNotifyPrivilege | Out-Null
 & sc.exe sidtype $service unrestricted | Out-Null
-Refuses-To-Start 'not restricted to its own files'
+Refuses-To-Start 'not restricted to its own files' 5 'more rights than it needs'
 & sc.exe sidtype $service restricted | Out-Null
 Result 'everything restored, it starts' (Service-Starts) (Why-Not)
 Result 'nothing was lost' ((Client 'list') -eq 'entries: made-up/entry')
+Stop-It
+Set-Service-Words "service early-key $me"
+Refuses-To-Start 'a key is not made while the service starts' 1064 'cannot keep a key'
+Set-Service-Words "service software $me"
+
+Write-Output '--- Stopped during a change'
+$lost = 0
+$saved = 0
+foreach ($round in 1..6) {
+  $null = Service-Starts
+  $adding = Start-Process "$installed\windows-check.exe" "add-many round$round" -PassThru -NoNewWindow `
+    -RedirectStandardOutput "$shared-many.txt" -RedirectStandardError "$shared-many-errors.txt"
+  Until { (Get-Content "$shared-many.txt" -ErrorAction SilentlyContinue).Count -gt 2 }
+  Start-Sleep -Milliseconds (37 * $round)
+  Stop-It
+  $null = $adding.WaitForExit(60000)
+  $names = @(Get-Content "$shared-many.txt" | Where-Object { $_ -match "^round$round/" })
+  $null = Service-Starts
+  $all = (Client 'list') -split ' '
+  $saved += $names.Count
+  $lost += @($names | Where-Object { $_ -notin $all }).Count
+  Stop-It
+}
+Result 'everything that was reported as saved is there' ($saved -gt 12 -and $lost -eq 0) "$lost of $saved lost"
+
+Write-Output '--- Crashes'
+$errors = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+$dumps = "$env:ProgramData\SecretVaultDumps"
+New-Item -ItemType Directory $dumps | Out-Null
+& icacls.exe $dumps /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
+New-Item "$errors\Consent", "$errors\LocalDumps" -Force | Out-Null
+# Windows keeps its reports here and sends nothing.
+foreach ($one in @{ Disabled = 0; DontShowUI = 1; ForceQueue = 1; DisableArchive = 0; BypassDataThrottling = 1 }.GetEnumerator()) {
+  Set-ItemProperty $errors $one.Key $one.Value -Type DWord
+}
+Set-ItemProperty "$errors\Consent" DefaultConsent 4 -Type DWord
+$latin = [Text.Encoding]::GetEncoding(28591)
+# What a crash left on the disk, and which of the made-up texts are in it.
+function Crash([scriptblock]$start) {
+  $before = Get-Date
+  & $start | Out-Null
+  # Windows writes its report after the program has ended.
+  foreach ($i in 1..20) {
+    Start-Sleep -Milliseconds 500
+    if (-not (Get-Process WerFault, windows-check -ErrorAction SilentlyContinue)) { break }
+  }
+  Start-Sleep 3
+  $files = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows\WER", "$env:LOCALAPPDATA\Microsoft\Windows\WER", $dumps `
+      -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $before)
+  $found = @()
+  foreach ($file in $files) {
+    $stream = New-Object IO.FileStream($file.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+    $bytes = New-Object byte[] $stream.Length
+    $null = $stream.Read($bytes, 0, $bytes.Length)
+    $stream.Dispose()
+    $text = $latin.GetString($bytes)
+    foreach ($place in 'MADE-UP-ON-HEAP', 'MADE-UP-ON-STACK', 'REGISTER') { if ($text.Contains($place)) { $found += $place } }
+  }
+  "$(@($files | Where-Object Extension -in '.dmp', '.mdmp').Count) dumps, $($files.Count) files, with: $(($found | Sort-Object -Unique) -join ', ')"
+}
+function As-Program([string]$words) {
+  Start-Process "$installed\windows-check.exe" "crash $words" -Wait -NoNewWindow -RedirectStandardOutput "$shared-crash.txt"
+}
+foreach ($asked in $false, $true) {
+  if ($asked) {
+    Set-ItemProperty "$errors\LocalDumps" DumpFolder $dumps -Type ExpandString
+    Set-ItemProperty "$errors\LocalDumps" DumpType 2 -Type DWord
+  }
+  $kind = if ($asked) { ' (an administrator asked for full dumps)' } else { '' }
+  $seen = Crash { As-Program '' }
+  Result "a crash without protection leaves values behind$kind" ($seen -match 'MADE-UP') $seen
+  $seen = Crash { As-Program 'heap' }
+  Write-Output "        only without the heap$kind`: $seen"
+  $seen = Crash { As-Program 'protected' }
+  Result "a protected program leaves nothing$kind" ($seen -match '^0 dumps.*with: $') $seen
+  Set-Service-Words "service crash $me"
+  $seen = Crash { $null = Service-Starts }
+  Result "the service leaves nothing$kind" ($seen -match '^0 dumps.*with: $') "$seen, $(Why-Not)"
+}
+Remove-Item -Recurse "$errors\LocalDumps", $dumps
+Set-Service-Words "service software $me"
+
+Write-Output '--- Libraries'
+$folder = "$shared\libraries"
+New-Item -ItemType Directory $folder | Out-Null
+Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\secret-check.dll"
+$env:PATH += ";$folder"
+Result 'Windows looks for a library in PATH' ((& "$installed\windows-check.exe" library secret-check.dll) -eq 'found')
+Result 'the program does not' ((& "$installed\windows-check.exe" protected-library secret-check.dll) -eq 'not found')
 
 Write-Output '--- Remove'
 Stop-It
 & sc.exe delete $service | Out-Null
 Remove-LocalUser $user
-Remove-Item -Recurse -Force $data, $shared, $installed
+Remove-Item -Recurse -Force $data, $shared, $installed, $log
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'

@@ -1,5 +1,6 @@
 import Foundation
 import VaultTesting
+import WindowsCalls
 import XCTest
 
 @testable import VaultCore
@@ -68,6 +69,14 @@ final class PipeTests: XCTestCase {
       .done)
   }
 
+  /// The files of the entries.
+  private func records() throws -> [URL] {
+    let folder = root.appendingPathComponent("users/1000/vault/records")
+    let all = try files.list(folder)
+    XCTAssertFalse(all.isEmpty)
+    return all.map { folder.appendingPathComponent($0) }
+  }
+
   // MARK: Messages
 
   func testMessagesReachTheServiceAsThisUser() throws {
@@ -117,14 +126,22 @@ final class PipeTests: XCTestCase {
   }
 
   func testBrokenMessagesEndOnlyTheirConnection() throws {
-    // The size, and what follows it.
-    for bytes: [UInt8] in [
-      [0, 0, 0, 0], [255, 255, 255, 255], [1, 0, 16, 0, 1], [9, 0, 0, 0, 1], [7], [200, 0, 0, 0],
-    ] {
+    /// The size, and what follows it.
+    func closes(_ bytes: [UInt8], within seconds: TimeInterval) throws {
       let pipe = try raw()
       try pipe.write(Data(bytes), seconds: 1)
-      XCTAssertThrowsError(try pipe.receive(limit: 100, seconds: 5), "\(bytes)")
+      XCTAssertThrowsError(try pipe.receive(limit: 100, seconds: seconds), "\(bytes)") {
+        // Not merely that nothing came until then.
+        XCTAssertEqual(($0 as? VaultWindows.Pipe.Broken)?.code, 109, "\(bytes): \($0)")
+      }
     }
+    // An impossible size ends it at once, and not only when the time for the rest is up.
+    host.seconds = 60
+    for bytes: [UInt8] in [[0, 0, 0, 0], [255, 255, 255, 255], [255, 255, 255, 127], [1, 0, 16, 0, 1]] {
+      try closes(bytes, within: 3)
+    }
+    host.seconds = 1
+    for bytes: [UInt8] in [[9, 0, 0, 0, 1], [7], [200, 0, 0, 0]] { try closes(bytes, within: 5) }
     let pipe = try raw()
     try pipe.send(Data("nonsense".utf8), seconds: 1)
     let reply = try Wire.decode(ServiceMessage.self, from: pipe.receive(limit: 1000, seconds: 5))
@@ -140,9 +157,57 @@ final class PipeTests: XCTestCase {
     let size = Data([UInt8(one.count), 0, 0, 0])
     try pipe.write(size + one + size + one, seconds: 1)
     var replies = 0
-    while (try? pipe.receive(limit: 100_000, seconds: 5)) != nil { replies += 1 }
+    var end: Error?
+    while end == nil {
+      do {
+        _ = try pipe.receive(limit: 100_000, seconds: 5)
+        replies += 1
+      } catch { end = error }
+    }
     XCTAssertLessThan(replies, 2)
+    XCTAssertEqual((end as? VaultWindows.Pipe.Broken)?.code, 109, "closed, and not only quiet: \(end!)")
     XCTAssertEqual(names(try client().send(list)), ["app/key"])
+  }
+
+  /// Windows ends a read when the other end writes nothing. That must not count as the end of the wait.
+  func testAnEmptyWriteDoesNotEndTheWaitForAnAnswer() throws {
+    try add("app/key")
+    try start()
+    // Another program has the entry open, so the service tries again for two seconds.
+    let held = try records().map { try hold($0) }
+    defer { held.forEach(letGo) }
+    let pipe = try openPipe(pipeName)
+    defer { letGo(pipe) }
+    let one = try Wire.encode(list)
+    XCTAssertTrue(write([UInt8(one.count), 0, 0, 0] + one, to: pipe))
+    XCTAssertTrue(eventually { host.busy == 1 })
+    XCTAssertTrue(write([], to: pipe))
+    let closed = eventually(1) { host.connections(uid: 1000) == 0 }
+    XCTAssertEqual(host.busy, 1, "the list was still under way")
+    XCTAssertTrue(closed)
+  }
+
+  func testStoppingWaitsForAChange() throws {
+    try add("app/key")
+    let before = try records()
+    let held = try before.map { try hold($0) }
+    let client = try client()
+    // Cannot delete the file yet, and tries again.
+    let done = expectation(description: "answered")
+    Thread {
+      _ = try? client.send(.request(.delete(name: "app/key")))
+      done.fulfill()
+    }.start()
+    XCTAssertTrue(eventually { host.busy == 1 })
+    Thread {
+      Thread.sleep(forTimeInterval: 0.5)
+      held.forEach(letGo)
+    }.start()
+    host.stop()
+    XCTAssertEqual(host.busy, 0)
+    XCTAssertEqual(before.filter { files.exists($0) }.count, before.count - 1, "the change was finished")
+    wait(for: [done], timeout: 10)
+    try start()
   }
 
   func testAClosedConnectionEndsItsQuestion() throws {
@@ -190,6 +255,31 @@ final class PipeTests: XCTestCase {
 
   // MARK: Keys
 
+  /// As after somebody cleared the chip: the key's name is still there, but not the key.
+  func testALostKeyKeepsNobodyFromANewOne() throws {
+    let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["APPDATA"]!)
+      .appendingPathComponent("Microsoft/Crypto/Keys")
+    func all() -> Set<String> {
+      Set((try? FileManager.default.contentsOfDirectory(atPath: native(folder))) ?? [])
+    }
+    let chip = ChipKeys(provider: keys.provider, name: "secret-test-\(UUID())")
+    let before = all()
+    let lost = try chip.create()
+    let new = all().subtracting(before)
+    XCTAssertEqual(new.count, 1)
+    for name in new { try Data("lost".utf8).write(to: folder.appendingPathComponent(name)) }
+    let details = StoredEntry.Details(
+      uid: 1000, name: "a", description: "", rule: "touch", created: 1, modified: 1, revision: UUID())
+    let old = try StoredEntry("made-up", details: details, for: lost.unlocking)
+    XCTAssertThrowsError(try chip.unlock(old.lock, handle: lost.handle))
+    let next = try chip.create()
+    let entry = try StoredEntry("made-up", details: details, for: next.unlocking)
+    XCTAssertEqual(try entry.open(with: chip.unlock(entry.lock, handle: next.handle)), "made-up")
+    try? chip.delete()
+    XCTAssertThrowsError(try chip.unlock(entry.lock, handle: next.handle), "deleted beside the lost one")
+    for name in new { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+  }
+
   func testTheChipsKeyOpensWhatWasLockedForIt() throws {
     XCTAssertTrue(keys.isAvailable)
     let chip = try keys.create(), other = try keys.create()
@@ -216,8 +306,12 @@ final class PipeTests: XCTestCase {
     let before = try content()
     XCTAssertFalse(before.isEmpty)
     let empty = ChipKeys(provider: keys.provider, name: "secret-test-none")
+    // Another key under the name of the lost one.
     let wrong = ChipKeys(provider: keys.provider, name: "secret-test-\(UUID())")
-    _ = try wrong.create()
+    var key: win_key = 0
+    let name = try XCTUnwrap(keys.names().first).replacingOccurrences(of: keys.name, with: wrong.name)
+    XCTAssertEqual(win_key_create(wide(keys.provider), wide(name), &key), 0)
+    win_key_free(key)
     defer { try? wrong.delete() }
     let none = ChipKeys(provider: "No Such Provider")
     XCTAssertFalse(none.isAvailable)

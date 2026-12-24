@@ -25,17 +25,39 @@ final class AccountsTests: XCTestCase {
     XCTAssertEqual(try again.number(for: "S-1-5-18"), 1002)
   }
 
-  func testNobodyGetsAnotherUsersVault() throws {
+  func testADamagedUserFileStopsEverything() throws {
     _ = try Accounts(root: root, files: files).number(for: a)
-    try files.makeFolder(root.appendingPathComponent("users"))
-    try files.makeFolder(root.appendingPathComponent("users/1000"))
-    let list = root.appendingPathComponent("accounts.json")
-    for text in ["", "{", #"{"S-1":1000,"S-2":1000}"#, #"{"S-1":0}"#] {
-      try files.write(Data(text.utf8), to: list, replacing: true) { _ in }
-      XCTAssertThrowsError(try Accounts(root: root, files: files), text)
+    let one = root.appendingPathComponent("users/1000.account")
+    let two = root.appendingPathComponent("users/1001.account")
+    func check(_ text: String, _ file: URL, _ reason: String) throws {
+      try files.write(Data(text.utf8), to: file, replacing: true) { _ in }
+      XCTAssertThrowsError(try Accounts(root: root, files: files), text) {
+        XCTAssertTrue("\($0)".contains(reason), "\($0)")
+      }
     }
-    try files.delete(list)
-    XCTAssertThrowsError(try Accounts(root: root, files: files), "missing")
+    for text in ["", "{}", String(repeating: "S-1-", count: 100)] { try check(text, one, "1000.account is") }
+    try files.write(Data(a.utf8), to: one, replacing: true) { _ in }
+    try check(a, two, ".account is damaged")
+    try files.delete(two)
+    for name in ["7", "x", "", "-1"] {
+      let file = root.appendingPathComponent("users/\(name).account")
+      try check(b, file, "\(name).account is damaged")
+      try files.delete(file)
+    }
+    XCTAssertEqual(try Accounts(root: root, files: files).number(for: a), 1000)
+  }
+
+  /// For example after somebody put back only some of the files from a backup.
+  func testNobodyGetsTheNumberOfAVaultWhoseUserIsNotKnown() throws {
+    let accounts = try Accounts(root: root, files: files)
+    for (user, number) in [(a, 1000), (b, 1001)] {
+      XCTAssertEqual(try accounts.number(for: user), UserID(number))
+      try files.makeFolder(root.appendingPathComponent("users/\(number)"))
+    }
+    try files.delete(root.appendingPathComponent("users/1001.account"))
+    XCTAssertThrowsError(try Accounts(root: root, files: files).number(for: "S-1-5-21-7-7-7-1001")) {
+      XCTAssertTrue("\($0)".hasPrefix("It is not known whose vault"), "\($0)")
+    }
   }
 
   func testTheAccountOfTheServiceIsTheOneWindowsMakes() throws {

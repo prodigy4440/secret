@@ -80,4 +80,4 @@ jobs:
         if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'service'
         shell: powershell
         run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
-        timeout-minutes: 8
+        timeout-minutes: 15

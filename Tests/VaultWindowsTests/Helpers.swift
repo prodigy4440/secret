@@ -45,7 +45,21 @@ func eventually(_ seconds: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
     return handle
   }
   func letGo(_ handle: HANDLE) { CloseHandle(handle) }
+
+  /// A connection of a program that does not use this one's code.
+  func openPipe(_ name: String) throws -> HANDLE {
+    let handle = CreateFileW(Array(name.utf16) + [0], DWORD(0xC000_0000), 0, nil, DWORD(3), 0, nil)
+    guard let handle, handle != INVALID_HANDLE_VALUE else { throw Failure("Cannot connect") }
+    return handle
+  }
+  /// Also writes nothing, which is still a message to Windows.
+  func write(_ bytes: [UInt8], to handle: HANDLE) -> Bool {
+    var count: DWORD = 0
+    return WriteFile(handle, bytes, DWORD(bytes.count), &count, nil)
+  }
 #else
   func hold(_ file: URL, sharing: Int32 = 0) throws -> Int { 0 }
   func letGo(_ handle: Int) {}
+  func openPipe(_ name: String) throws -> Int { 0 }
+  func write(_ bytes: [UInt8], to handle: Int) -> Bool { false }
 #endif
