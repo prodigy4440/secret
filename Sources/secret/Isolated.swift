@@ -318,7 +318,9 @@ final class Places {
       if !damaged.isEmpty {
         note(
           "\(damaged.count) damaged isolated grants cannot be used. "
-            + "Remove them with secret access revoke \(damaged[0])")
+            // Only the files of v0.7.0 have IDs that `revoke` takes.
+            + (UUID(uuidString: damaged[0]).map { "Remove them with secret access revoke \($0.uuidString)" }
+              ?? "Remove them with secret access revoke --all, which ends all other access too"))
       }
       _ = try local.get()
       return true
