@@ -110,7 +110,7 @@ extension Places {
     print("Any program that runs as you will be able to \(action), without asking you.")
     if !Platform.hasChip {
       print(
-        "This Mac has no security chip, so the key of your vault then stays in memory until it restarts\n"
+        "This \(Words.computer) has no security chip, so the key of your vault then stays in memory until it restarts\n"
           + "or you run secret lock, even while the screen is locked.")
     }
     print("Type open to continue: ", terminator: "")

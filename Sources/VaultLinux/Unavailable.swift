@@ -31,12 +31,6 @@ extension Client {
   package func verifyExecutable(_ url: URL) throws { try Platform.checkProgram() }
 }
 
-extension Web {
-  package static let unavailable = Web(
-    fetch: { _, _, _ in throw Failure("secret cannot send requests on Linux yet") },
-    send: { _, _, _, _ in .notSent })
-}
-
 package func copyValue(_ value: String, seconds: UInt32 = 30) throws {
   throw Failure("secret cannot use the clipboard on Linux yet")
 }

@@ -28,10 +28,22 @@ package protocol Computer: Sendable {
   /// Whether a vault that a passphrase opened stays open for a while if nobody can tell whether its user is
   /// still there. Otherwise that locks it, like leaving.
   var staysOpenIfUnknown: Bool { get }
+  /// Whether this system has Touch ID. Only a Mac does.
+  var usesTouchID: Bool { get }
+  /// What can approve here in place of Touch ID. Empty on a Mac.
+  var securityKeys: Set<SecurityKey.Kind> { get }
 }
 
 extension Computer {
   package var staysOpenIfUnknown: Bool { false }
+  // A system has to say so itself, because a key that only claims to be one would otherwise count.
+  package var usesTouchID: Bool { false }
+  package var securityKeys: Set<SecurityKey.Kind> { [] }
+
+  /// Whether a key of this kind can approve here. Nil is Touch ID.
+  func signs(with kind: SecurityKey.Kind?) -> Bool {
+    kind.map(securityKeys.contains) ?? usesTouchID
+  }
 }
 
 /// Knows nothing, so nothing is ever covered by an earlier approval.

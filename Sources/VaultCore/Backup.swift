@@ -112,7 +112,7 @@ package struct BackupEntry: Equatable {
     if EntryKind(rule: rule) != .password {
       parts.append("broker only")
     } else if rule == "touch" || username != nil || production(name) {
-      parts.append("Touch ID")
+      parts.append(Words.asksFirst)
     }
     if username != nil { parts.append("without its username") }
     if let programs = limits?.programs {

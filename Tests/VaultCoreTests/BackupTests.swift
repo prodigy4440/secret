@@ -517,7 +517,7 @@ final class BackupTests: XCTestCase {
     XCTAssertEqual(
       isolated("a", Limits(mode: .session, minutes: 5), rule: "https://a.example/me").protection(),
       " (isolated, broker only, session, 5 minutes)")
-    XCTAssertEqual(isolated("a", Limits(mode: .open)).protection(toLogin: true), " (Touch ID)")
+    XCTAssertEqual(isolated("a", Limits(mode: .open)).protection(toLogin: true), " (\(Words.asksFirst))")
     XCTAssertEqual(
       isolated("a", Limits(mode: .ask, programs: [Self.identity, Self.odd]), expires: "2027-03-01")
         .protection(),
@@ -526,12 +526,12 @@ final class BackupTests: XCTestCase {
     let copy = Program(path: "/usr/bin/made-up", identity: "another")
     let limits = Limits(mode: .ask, programs: [Self.identity, copy, Self.odd])
     let lost = "without its limit to made-up, a+20+22b+22+3A+20+5C+E9"
-    XCTAssertEqual(isolated("a", limits).protection(toLogin: true), " (Touch ID, \(lost))")
+    XCTAssertEqual(isolated("a", limits).protection(toLogin: true), " (\(Words.asksFirst), \(lost))")
     XCTAssertEqual(
       isolated("a", limits, rule: "https://a.example/me").protection(toLogin: true),
       " (broker only, \(lost))")
     var login = isolated("a", limits)
     login.username = "me"
-    XCTAssertEqual(login.protection(toLogin: true), " (Touch ID, without its username, \(lost))")
+    XCTAssertEqual(login.protection(toLogin: true), " (\(Words.asksFirst), without its username, \(lost))")
   }
 }

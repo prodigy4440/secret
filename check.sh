@@ -4,8 +4,8 @@ cd "$(dirname "$0")"
 # Other systems share this part, so it may use only what they have too. Any other line with this word
 # is refused as well, even in a comment, so that no spelling gets past.
 if grep -rnE --include='*.swift' '(^|[[:space:];])import[[:space:]]' Sources/VaultCore |
-  grep -vE ':[0-9]+:(import (Foundation|Argon2)|  import (Crypto|CryptoKit|CommonCrypto))$'; then
-  echo "Sources/VaultCore may import only Foundation, Argon2, CryptoKit and Crypto." >&2
+  grep -vE ':[0-9]+:(import (Foundation|Argon2)|  import (Crypto|CryptoKit|CommonCrypto|FoundationNetworking))$'; then
+  echo "Sources/VaultCore may import only Foundation, FoundationNetworking, Argon2, CryptoKit and Crypto." >&2
   exit 1
 fi
 # The commands reach each system only through its own part, which System.swift chooses.

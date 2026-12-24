@@ -77,9 +77,12 @@ package final class Connection: @unchecked Sendable {
   // MARK: Messages
 
   package func send(_ message: Data, seconds: TimeInterval) throws {
-    let end = Service.clock() + seconds
     var length = UInt32(message.count).bigEndian
-    var rest = Data(bytes: &length, count: 4) + message
+    try write(Data(bytes: &length, count: 4) + message, until: Service.clock() + seconds)
+  }
+
+  func write(_ data: Data, until end: TimeInterval) throws {
+    var rest = data
     while !rest.isEmpty {
       // Without the flag, a closed connection would end the whole program.
       let flags = Int32(MSG_NOSIGNAL) | Int32(MSG_DONTWAIT)
@@ -104,7 +107,7 @@ package final class Connection: @unchecked Sendable {
     return try read(length, until: end)
   }
 
-  private func read(_ count: Int, until end: TimeInterval) throws -> Data {
+  func read(_ count: Int, until end: TimeInterval) throws -> Data {
     var data = Data()
     // In parts, so that a promised length alone takes no memory.
     var part = [UInt8](repeating: 0, count: min(count, 65536))

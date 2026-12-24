@@ -60,6 +60,8 @@ package struct Settings: Codable, Equatable {
   /// Both are nil without Touch ID.
   package var signing: Data?
   package var signingHandle: Data?
+  /// If the key belongs to a security key or Windows Hello. The handle is then the credential's ID.
+  package var signingKind: SecurityKey.Kind?
   package var mode: Mode
   package var minutes: Int?
   /// Whole milliseconds since 1970 when this vault replaced the files of v0.7.0.
@@ -67,7 +69,9 @@ package struct Settings: Codable, Equatable {
   /// Nil if there is none.
   var passphrase: SavedPassphrase?
 
-  static let fields: Set = ["minutes", "mode", "moved", "passphrase", "signing", "signingHandle"]
+  static let fields: Set = [
+    "minutes", "mode", "moved", "passphrase", "signing", "signingHandle", "signingKind",
+  ]
 
   package init(signing: Data?, signingHandle: Data?, limits: Limits = .strictest) {
     self.signing = signing
@@ -81,7 +85,8 @@ package struct Settings: Codable, Equatable {
   static func decode(_ content: Data) throws -> Settings {
     try Unknown.check(content)
     let settings = try Record.decode(Settings.self, from: content, fields: fields)
-    guard (settings.signing == nil) == (settings.signingHandle == nil), (try? settings.limits.check()) != nil,
+    guard (settings.signing == nil) == (settings.signingHandle == nil),
+      settings.signingKind == nil || settings.signing != nil, (try? settings.limits.check()) != nil,
       (try? settings.passphrase?.cost.check()) != nil || settings.passphrase == nil
     else { throw Damaged() }
     return settings
@@ -114,6 +119,9 @@ enum Unknown {
     }
     if let mode = json["mode"] as? String, Mode(rawValue: mode) == nil { throw NeedsNewerVersion() }
     if let kind = json["kind"] as? String, Kind(rawValue: kind) == nil { throw NeedsNewerVersion() }
+    if let kind = json["signingKind"] as? String, SecurityKey.Kind(rawValue: kind) == nil {
+      throw NeedsNewerVersion()
+    }
     let programs = json["programs"] as? [[String: Any]] ?? []
     guard programs.allSatisfy({ Set($0.keys).isSubset(of: ["identity", "path"]) }) else {
       throw NeedsNewerVersion()

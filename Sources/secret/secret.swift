@@ -1,7 +1,7 @@
 import Foundation
 import VaultCore
 
-/// For the parts of the help about the login Keychain and v0.7.0, which only a Mac has.
+/// For the parts of the help about the login Keychain and the files of v0.7.0, which only a Mac has.
 private func mac(_ line: String) -> String { hasLoginKeychain ? line + "\n" : "" }
 
 let usage = """
@@ -26,7 +26,7 @@ let usage = """
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials in an encrypted vault, away from other programs
-  \(mac("secret service downgrade [--cancel]    Go back to v0.7.0 with your credentials"))\
+  secret service downgrade [--cancel]    Go back to \(Words.olderVersion) with your credentials
   \(mac("secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"))\
   secret vault default [ask | session [--minutes N] | open]
                                          How often new credentials ask for approval

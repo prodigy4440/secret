@@ -2,7 +2,7 @@ import Foundation
 import VaultCore
 @_exported import VaultUnix
 
-// What the commands need from Linux, besides `ServiceClient`. The part for a Mac has the same names.
+// What the commands need from Linux. The part for a Mac has the same names.
 
 package enum Platform {
   package static let sealing = true
@@ -12,15 +12,22 @@ package enum Platform {
   /// Has to come before anything else. Connects at once, whatever the command is, so that the special
   /// group is gone before the first file is opened and long before another program starts.
   package static func prepare() throws {
-    // The service must not wait for itself.
-    let isService = CommandLine.arguments.dropFirst().starts(with: ["service", "run"])
-    link = try ThisProgram.start(connectingTo: isService ? nil : LinuxService.socket).map(ServiceLink.init)
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    // These two never come back. They stay on the main thread, because Swift has as many threads for
+    // asynchronous work as there are processors, and waiting on the only one would stop everything.
+    if [["service", "run"], ["service", "web"]].contains(arguments) {
+      _ = try ThisProgram.start(connectingTo: nil)
+      // The real requests go here.
+      if arguments[1] == "web" { try WebHelper.serve(web: .direct) }
+      try LinuxService.serve(web: .helper())
+    }
+    link = try ThisProgram.start(connectingTo: LinuxService.socket).map(ServiceLink.init)
   }
 
   /// Fails without the service, because credentials are nowhere else.
   package static func connect(seconds: TimeInterval) throws -> ServiceClient? {
     do {
-      let client = ServiceClient(try link.get())
+      let client = try link.get().client()
       client.seconds = seconds
       client.asks = seconds >= 30
       return client
@@ -41,8 +48,6 @@ package enum ServiceCommand {
     _ args: [String], setUpVault: @escaping () throws -> Void, offerImport: @escaping () throws -> Void
   ) throws {
     switch args {
-    // Started by systemd.
-    case ["run"]: try LinuxService.serve(web: .unavailable)
     case ["status"]:
       guard
         case .status(let version, let isEnrolled, let entries)? = try Platform.connect(seconds: 10)?

@@ -20,12 +20,14 @@ package enum LinuxService {
     return info
   }
 
+  /// What systemd gave.
+  static func given(_ name: String) -> String? { Launch.value(of: name).map { String(cString: $0) } }
+
   /// Runs until systemd ends it.
   package static func serve(web: Web) throws -> Never {
     // Values are in its memory while it works.
     guard secret_forbid_dumps() == 0 else { throw Failure("Cannot protect the service") }
     try Protection.check()
-    func given(_ name: String) -> String? { Launch.value(of: name).map { String(cString: $0) } }
     // systemd has opened the socket, and passes it as the first file after the usual three.
     guard given("LISTEN_PID") == "\(getpid())", given("LISTEN_FDS") == "1",
       let folder = given("STATE_DIRECTORY"), getuid() != 0

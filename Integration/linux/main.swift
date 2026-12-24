@@ -132,13 +132,15 @@ case "enroll" where arguments.count == 3:
   // Makes a vault with this many entries. Needs the same account, folder and key as the service.
   attempt {
     let environment = ProcessInfo.processInfo.environment
-    guard let key = try ServiceKey.given(environment["CREDENTIALS_DIRECTORY"]) else { throw Failure("No key") }
+    guard let key = try ServiceKey.given(environment["CREDENTIALS_DIRECTORY"]) else {
+      throw Failure("No key")
+    }
     let root = URL(fileURLWithPath: environment["STATE_DIRECTORY"]!)
     let vault = try Vault(root: root, sealing: true)
     let user = Peer(uid: UserID(arguments[1])!, connection: UUID())
     try key.enroll(user.uid, in: vault)
     let service = Service(
-      vault: vault, web: .unavailable, clock: Service.clock, date: Date.init, maximumEntries: 2000,
+      vault: vault, web: .helper(), clock: Service.clock, date: Date.init, maximumEntries: 2000,
       computer: UnknownComputer())
     func send(_ message: ClientMessage) throws -> ServiceMessage {
       try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: user))
@@ -161,11 +163,29 @@ case "ask" where arguments.count == 2:
     try Platform.prepare()
     guard let client = try Platform.connect(seconds: 60) else { return }
     switch arguments[1] {
-    case "status": print(try client.exchange(.status))
-    case "create": print(try client.exchange(.request(.propose(.create(Data("a made-up passphrase".utf8))))))
-    default: print(try client.exchange(.request(.list(after: ""))))
+    case "status": print(try client.send(.status))
+    case "create": print(try client.send(.request(.propose(.create(Data("a made-up passphrase".utf8))))))
+    default: print(try client.send(.request(.list(after: ""))))
     }
   }
+case "web" where arguments.count == 3:
+  // What the service does for a request to a website. Swift has too few threads to wait here on one.
+  Task {
+    let web = Web.helper(), url = URL(string: arguments[2])!
+    if arguments[1] == "GET" {
+      do {
+        let reply = try await web.fetch(url, "made-up-token", false)
+        print("fetched", reply.status, reply.json ?? "nothing")
+      } catch { print("refused:", error) }
+    } else {
+      print((try? await web.send(url, arguments[1], Data("{}".utf8), "made-up-token")) ?? .notSent)
+    }
+    exit(0)
+  }
+  while true { sleep(1000) }
+case "present" where arguments.count == 2:
+  print(
+    LinuxComputer(hasChip: false).isPresent(UserID(arguments[1])!).map { $0 ? "here" : "away" } ?? "unknown")
 case "terminal" where arguments.count == 2:
   print(
     LinuxComputer(hasChip: false).terminal(of: Int32(arguments[1])!).map { "leader \($0.leader)" } ?? "none")

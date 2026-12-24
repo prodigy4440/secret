@@ -44,7 +44,7 @@ final class LinkTests: XCTestCase {
   }
 
   private func connect() throws -> Connection { try Connection.open(path, account: getuid()) }
-  private func client() throws -> ServiceClient { ServiceClient(ServiceLink(try connect())) }
+  private func client() throws -> ServiceClient { ServiceLink(try connect()).client() }
   private func ask(_ connection: Connection) throws {
     try connection.send(Wire.encode(status), seconds: 5)
     let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
@@ -66,7 +66,7 @@ final class LinkTests: XCTestCase {
   func testMessagesInTurn() throws {
     let client = try client()
     for _ in 0..<3 {
-      guard case .status(_, let enrolled, _) = try client.exchange(status) else { return XCTFail() }
+      guard case .status(_, let enrolled, _) = try client.send(status) else { return XCTFail() }
       XCTAssertFalse(enrolled)
     }
     XCTAssertEqual(host.connections(uid: getuid()), 1)
@@ -136,7 +136,7 @@ final class LinkTests: XCTestCase {
   }
 
   func testTheLeastRecentlyUsedConnectionGives() throws {
-    let all = try (0..<ServiceHost.maximumConnections).map { _ in try connect() }
+    let all = try (0..<Connections.maximum).map { _ in try connect() }
     for connection in all { try ask(connection) }
     try ask(all[0])
     let new = try connect()
@@ -144,7 +144,7 @@ final class LinkTests: XCTestCase {
     assertClosed(all[1], "the least recently used one")
     try ask(all[0])
     withExtendedLifetime(all) {
-      XCTAssertEqual(host.connections(uid: getuid()), ServiceHost.maximumConnections)
+      XCTAssertEqual(host.connections(uid: getuid()), Connections.maximum)
     }
   }
 
@@ -166,11 +166,11 @@ final class LinkTests: XCTestCase {
     let other = root.appendingPathComponent("silent").path
     let listener = try Connection.listen(other)
     defer { close(listener) }
-    let client = ServiceClient(ServiceLink(try Connection.open(other, account: getuid())))
+    let client = ServiceLink(try Connection.open(other, account: getuid())).client()
     client.seconds = 0.2
-    XCTAssertThrowsError(try client.exchange(status)) { XCTAssertTrue($0 is Unanswered, "\($0)") }
+    XCTAssertThrowsError(try client.send(status)) { XCTAssertTrue($0 is Unanswered, "\($0)") }
     // An answer that comes later must not be taken for the answer to another question.
-    XCTAssertThrowsError(try client.exchange(status)) { XCTAssertTrue($0 is Unanswered, "\($0)") }
+    XCTAssertThrowsError(try client.send(status)) { XCTAssertTrue($0 is Unanswered, "\($0)") }
   }
 
   /// A program connects only once, but `secret_lock` of the MCP server must still end its approvals.
@@ -183,10 +183,10 @@ final class LinkTests: XCTestCase {
         signing: own.record.signing, signingHandle: own.record.signingHandle, unlocking: chip.unlocking,
         unlockingHandle: chip.unlockingHandle), uid: getuid())
     let link = ServiceLink(try connect())
-    var client: ServiceClient? = ServiceClient(link)
+    var client: ServiceClient? = link.client()
     guard case .challenge = try client?.send(.request(.check)) else { return XCTFail("Not asked") }
     XCTAssertEqual(try client?.send(.waiting), .done)
-    client = ServiceClient(link)
+    client = link.client()
     guard case .failed = try client?.send(.waiting) else { return XCTFail("Still waiting") }
     XCTAssertEqual(host.connections(uid: getuid()), 1)
   }
@@ -226,29 +226,29 @@ final class LinkTests: XCTestCase {
     let key = ServiceKey(secret: Data(repeating: 7, count: 32))
     try start(key: key)
     try key.enroll(getuid(), in: Vault(root: root.appendingPathComponent("vault"), sealing: true))
-    XCTAssertTrue(isListed(try client().exchange(list)), "nobody has to do anything for it")
+    XCTAssertTrue(isListed(try client().send(list)), "nobody has to do anything for it")
     try start(key: key)
-    XCTAssertTrue(isListed(try client().exchange(list)))
+    XCTAssertTrue(isListed(try client().send(list)))
   }
 
   func testALostKeyIsReportedAndDeletesNothing() throws {
     let key = ServiceKey(secret: Data(repeating: 7, count: 32))
     try start(key: key)
     try key.enroll(getuid(), in: Vault(root: root.appendingPathComponent("vault"), sealing: true))
-    XCTAssertTrue(isListed(try client().exchange(list)))
+    XCTAssertTrue(isListed(try client().send(list)))
     let before = try contents()
     for wrong in [nil, ServiceKey(secret: Data(repeating: 8, count: 32))] {
       try start(key: wrong)
       let client = try client()
-      guard case .failed(let text, _) = try client.exchange(list) else { return XCTFail("Not refused") }
+      guard case .failed(let text, _) = try client.send(list) else { return XCTFail("Not refused") }
       XCTAssertEqual(text, ServiceKey.lost)
       // Not even a new vault without a chip can take its place.
       let new = ClientMessage.request(.propose(.create(Data("a made-up passphrase".utf8))))
-      guard case .failed = try client.exchange(new) else { return XCTFail("A new vault was made") }
+      guard case .failed = try client.send(new) else { return XCTFail("A new vault was made") }
       XCTAssertEqual(try contents(), before)
     }
     try start(key: key)
-    XCTAssertTrue(isListed(try client().exchange(list)))
+    XCTAssertTrue(isListed(try client().send(list)))
   }
 
   private func contents() throws -> [String: Data] {
@@ -266,17 +266,21 @@ final class LinkTests: XCTestCase {
     let right = Data("a made-up passphrase".utf8)
     let client = try client()
     client.seconds = 60
-    guard case .proposed(let code) = try client.exchange(.request(.propose(.create(right)))) else {
+    guard case .proposed(let code) = try client.send(.request(.propose(.create(right)))) else {
       return XCTFail("Not proposed")
     }
-    let reply = service.handle(
-      try Wire.encode(ClientMessage.confirm(uid: getuid(), code: code)),
-      from: Peer(uid: 0, connection: UUID()))
-    XCTAssertEqual(try Wire.decode(ServiceMessage.self, from: reply), .done)
-    guard case .locked(let locks) = try client.exchange(list) else { return XCTFail("Not locked") }
-    XCTAssertTrue(locks.allSatisfy(\.unlockingHandle.isEmpty))
-    XCTAssertEqual(try client.exchange(.unlock(Data("a wrong passphrase".utf8))), .wrongPassphrase)
-    XCTAssertEqual(try client.exchange(.unlock(right)), .done)
-    XCTAssertTrue(isListed(try client.exchange(list)))
+    let admin = Peer(uid: 0, connection: UUID())
+    func confirm(_ message: ClientMessage) throws -> ServiceMessage {
+      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: admin))
+    }
+    _ = try confirm(.proposal(uid: getuid(), code: code))
+    XCTAssertEqual(try confirm(.confirm(uid: getuid(), code: code)), .done)
+    var notes: [String?] = []
+    client.askPassphrase = {
+      notes.append($0)
+      return $0 == nil ? Data("a wrong passphrase".utf8) : right
+    }
+    XCTAssertTrue(isListed(try client.send(list)))
+    XCTAssertEqual(notes, [nil, "That was not the right passphrase."])
   }
 }

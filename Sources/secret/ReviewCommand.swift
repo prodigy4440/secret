@@ -347,7 +347,7 @@ extension Places {
         isolated = rules
         if !damaged.isEmpty {
           review.unreadable.append(
-            "Agent access in the vault (\(damaged.count)). Try again, also after restarting this Mac. If that "
+            "Agent access in the vault (\(damaged.count)). Try again, also after restarting this \(Words.computer). If that "
               + "does not help, remove all agent access with secret access revoke --all")
         }
       } catch { review.unreadable.append("Agent access in the vault. \(error)") }

@@ -6,16 +6,23 @@
 import Foundation
 
 /// Public halves of a user's two Secure Enclave keys, plus the encrypted handles needed to use
-/// them. Only this Mac's Secure Enclave can use a handle.
+/// them. Only this Mac's Secure Enclave can use a handle. On other systems, the first one belongs to a
+/// security key or Windows Hello, and its handle is the credential's ID.
 package struct UserKeys: Codable, Equatable {
   package let signing: Data
   package let signingHandle: Data
+  /// Nil for Touch ID, and left out of files and messages then.
+  package let signingKind: SecurityKey.Kind?
   package let unlocking: Data
   package let unlockingHandle: Data
 
-  package init(signing: Data, signingHandle: Data, unlocking: Data, unlockingHandle: Data) {
+  package init(
+    signing: Data, signingHandle: Data, signingKind: SecurityKey.Kind? = nil, unlocking: Data,
+    unlockingHandle: Data
+  ) {
     self.signing = signing
     self.signingHandle = signingHandle
+    self.signingKind = signingKind
     self.unlocking = unlocking
     self.unlockingHandle = unlockingHandle
   }
