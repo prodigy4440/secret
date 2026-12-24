@@ -581,6 +581,16 @@ if systemctl is-active --quiet systemd-logind; then
   lock false
   root pkill -KILL -u "$other"
   end desktop
+  # What gdm really does: it opens the session without a name. Then only GNOME's own unit tells.
+  session unnamed wayland "" seat0
+  expect "at a desktop without a name" unknown "$(present)"
+  root systemd-run --quiet --collect --machine="$user@.host" --user --slice=session.slice \
+    --unit=org.gnome.Shell@wayland.service sleep 600
+  same "unless GNOME runs" here "$(present)"
+  lock true
+  same "and is not locked" away "$(present)"
+  lock false
+  end unnamed
   session other wayland sway seat0
   expect "at a desktop that may not say so" unknown "$(present)"
   lock true

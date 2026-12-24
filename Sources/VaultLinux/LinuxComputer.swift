@@ -65,7 +65,7 @@ package struct LinuxComputer: Computer {
     guard let sessions = try? Presence.sessions(of: uid, bus()) else {
       return away.contains(uid) ? false : nil
     }
-    let isPresent = Presence.isPresent(sessions)
+    let isPresent = Presence.isPresent(sessions, showsDesktop: { Presence.showsDesktop(uid) })
     away.set(uid, isPresent == false)
     return isPresent
   }
