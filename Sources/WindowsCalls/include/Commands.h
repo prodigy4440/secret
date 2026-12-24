@@ -62,10 +62,6 @@ uint32_t win_hold(win_text path, win_text sddl, win_handle *file);
 
 // Programs
 
-/// The mandatory level of a program, such as 0x1000 for low or 0x2000 for medium. 0 when it cannot be read,
-/// so a program that this one cannot even look at never passes for a harmless one.
-uint32_t win_integrity_level(uint32_t number);
-
 /// Where Windows has its own programs.
 uint32_t win_system_folder(uint16_t *path, uint32_t length);
 /// `count` is without the zero at the end. Error 203 if there is none.
