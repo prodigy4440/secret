@@ -34,6 +34,10 @@ final class Places {
       guard case .status(_, let enrolled, _) = try client.send(.status) else {
         throw Failure("Unexpected answer from the secret service")
       }
+      // Otherwise the user would type a value before hearing that nothing can keep it.
+      guard enrolled || hasLoginKeychain else {
+        throw Failure("secret is not set up for you yet. Run \(Words.enroll), with your name")
+      }
       // Another user of this Mac may have installed it only for themselves.
       return enrolled ? .ready(client) : .none
     } catch { return .failed(error) }
@@ -334,6 +338,8 @@ final class Places {
         throw Denied(
           "\(request.name) is an authenticator code. Use --otp, or no option to show only its name")
       }
+      // Nothing that has no effect yet is stored, because an update could give it one.
+      guard Platform.asksForAgents || request.kind == .metadata else { throw Denied(ServiceClient.noAgent) }
       var rule = try request.rule(workspace: workspace, policy: entry.rule)
       if rule.action != nil {
         try store.review(rule.reviewText)
@@ -342,11 +348,6 @@ final class Places {
       }
       try change(.allow(rule))
       print("Allowed \(rule.id)")
-      if !Platform.asksForAgents, rule.kind != .metadata {
-        note(
-          "secret cannot check which agent asks, and cannot ask you in the terminal of an agent. So the agent can "
-            + "use this only while \(rule.name) needs no approval, and never for a change or a code")
-      }
       return true
     default: return false
     }

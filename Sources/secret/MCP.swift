@@ -287,6 +287,8 @@ final class MCPServer {
   private func useIsolated(
     _ tool: String, _ name: String, _ args: JSON, _ places: Places, agent: Client, call: Cancellation
   ) throws -> Output {
+    // Not left to the service, because every refusal there makes the user wait for their own approvals.
+    guard Platform.asksForAgents else { throw Denied(ServiceClient.noAgent) }
     let changing = tool == "secret_act"
     let coding = tool == "secret_otp"
     guard
@@ -304,11 +306,6 @@ final class MCPServer {
       how = .act(choices: choices.compactMapValues(Action.Value.init))
     }
     guard !call.isCancelled else { throw Denied("Cancelled") }
-    // Not left to the service, because every refusal there makes the user wait for their own approvals.
-    let mode = try places.entry(name)?.mode ?? .ask
-    if !Platform.asksForAgents, changing || coding || mode == .ask {
-      throw Denied(ServiceClient.noAgent)
-    }
     let use = GrantUse(grant: rule.id, agent: agent, workspace: workspace, how: how)
     var sent = false
     let reply: ServiceMessage

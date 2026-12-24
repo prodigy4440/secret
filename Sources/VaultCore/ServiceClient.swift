@@ -26,8 +26,8 @@ package final class ServiceClient {
   package static let noTerminal = "This needs an approval, and secret can only ask for it in a terminal"
   /// The terminal of an agent belongs to the agent. It could answer there, read along, or show another text.
   package static let noAgent =
-    "This needs an approval, and secret cannot ask for one in the terminal of an agent. On Linux, an agent can "
-    + "use only what needs no approval at that moment"
+    "Every use by an agent needs an approval, and secret cannot ask for one in the terminal of an agent. So on "
+    + "Linux, an agent can be shown names, but cannot use a credential"
   /// When asking for it last did not help. One command asks the service several things, and must not ask
   /// the user again for each of them.
   private var refused: TimeInterval?
