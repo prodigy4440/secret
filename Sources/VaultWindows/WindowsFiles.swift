@@ -183,11 +183,16 @@ package struct WindowsFiles: Files {
 
   package func state(_ file: URL) -> FileState? {
     guard let (error, handle) = try? tryOpen(file, win_look), !Self.isMissing(error) else { return nil }
-    guard let handle, let info = try? describe(handle), let hasName = try? hasName(handle, of: file) else {
-      // Something is there, although Windows does not say what. It must not look like nothing.
-      return FileState(file: 0, mode: 0, links: 0, owner: 0, size: 0, modified: [0, 0], changed: [0, 0])
+    var info = win_file()
+    if let handle, let known = try? describe(handle), let hasName = try? hasName(handle, of: file) {
+      guard hasName else { return nil }
+      info = known
+    } else if let folder = try? openFolder(file.deletingLastPathComponent()) {
+      // Nobody may open the file, but its folder still knows it.
+      let error = folder.use { win_find($0, wide(file.lastPathComponent), &info) }
+      if Self.isMissing(error) { return nil }
     }
-    guard hasName else { return nil }
+    // If Windows says nothing at all, something is still there. It must not look like nothing.
     func time(_ time: Int64) -> [Int] {
       // Seconds between 1601 and 1970.
       [Int(time / 10_000_000) - 11_644_473_600, Int(time % 10_000_000) * 100]

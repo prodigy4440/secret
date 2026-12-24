@@ -291,6 +291,36 @@ uint32_t win_list(win_handle folder, void *context, void (*each)(void *, win_tex
   return error == ERROR_NO_MORE_FILES ? 0 : error;
 }
 
+uint32_t win_find(win_handle folder, win_text name, win_file *info) {
+  const size_t length = wcslen(TEXT16(name)) * sizeof(wchar_t);
+  // Aligned as the entries need it.
+  uint64_t buffer[8192];
+  FILE_INFO_BY_HANDLE_CLASS kind = FileIdBothDirectoryRestartInfo;
+  while (GetFileInformationByHandleEx(folder, kind, buffer, sizeof buffer)) {
+    kind = FileIdBothDirectoryInfo;
+    const char *next = (const char *)buffer;
+    for (;;) {
+      const FILE_ID_BOTH_DIR_INFO *entry = (const FILE_ID_BOTH_DIR_INFO *)next;
+      if (entry->FileNameLength == length && !memcmp(entry->FileName, name, length)) {
+        *info = (win_file){
+          .number = (uint64_t)entry->FileId.QuadPart,
+          .attributes = entry->FileAttributes,
+          .size = entry->EndOfFile.QuadPart,
+          .modified = entry->LastWriteTime.QuadPart,
+          .changed = entry->ChangeTime.QuadPart,
+          .is_folder = (entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+          .is_special = (entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0,
+        };
+        return 0;
+      }
+      if (!entry->NextEntryOffset) break;
+      next += entry->NextEntryOffset;
+    }
+  }
+  uint32_t error = failed();
+  return error == ERROR_NO_MORE_FILES ? ERROR_FILE_NOT_FOUND : error;
+}
+
 // The connection
 
 struct win_pipe {

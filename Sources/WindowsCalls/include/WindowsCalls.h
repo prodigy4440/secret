@@ -72,6 +72,9 @@ uint32_t win_move(win_text from, win_text to, int replacing);
 uint32_t win_make_folder(win_text path, win_text sddl);
 uint32_t win_remove_folder(win_text path);
 uint32_t win_list(win_handle folder, void *context, void (*each)(void *context, win_text name, uint32_t length));
+/// What the folder itself knows about a file with exactly this name, for a file that cannot be opened.
+/// It does not know the number of links.
+uint32_t win_find(win_handle folder, win_text name, win_file *info);
 
 // The connection
 
