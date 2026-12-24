@@ -41,7 +41,7 @@ class HostTestCase: XCTestCase {
 
   func start(_ keys: ChipKeys? = nil, hasChip: Bool = true) throws {
     host?.stop()
-    vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
+    vault = try (keys ?? self.keys).vault(root, files: files)
     let web = Web(
       fetch: { _, _, _ in throw Failure("Tests send no requests") },
       send: { _, _, _, _ in throw Failure("Tests send no requests") })

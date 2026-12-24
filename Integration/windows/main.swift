@@ -21,7 +21,7 @@ func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
   let files = try WindowsFiles()
   try files.checkFolder(root)
   let accounts = try Accounts(root: root, files: files)
-  let vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
+  let vault = try keys.vault(root, files: files)
   vault.prepare()
   let service = Service(
     vault: vault, web: .helper(), clock: Service.clock, date: Date.init, maximumEntries: 2000,

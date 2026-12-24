@@ -93,6 +93,21 @@ package struct ChipKeys: Sendable {
     }
   }
 
+  /// The vaults of all users. The service opens entries itself, so a client never needs a key.
+  package func vault(_ root: URL, files: any Files) throws -> Vault {
+    // The vault knows which key of the chip is a user's. It stays for as long as the program.
+    final class Later: @unchecked Sendable { var vault: Vault? }
+    let later = Later()
+    let vault = try Vault(
+      root: root, files: files, cleaning: true, sealing: true,
+      entryKey: { [self] lock, uid in
+        guard let vault = later.vault else { throw Failure(Self.failed) }
+        return try unlock(lock, handle: vault.keys(uid: uid).unlockingHandle)
+      })
+    later.vault = vault
+    return vault
+  }
+
   /// Every vault that this key locks is lost afterwards. For removing the service.
   package func delete() throws {
     // One that cannot be deleted must not keep the others.
