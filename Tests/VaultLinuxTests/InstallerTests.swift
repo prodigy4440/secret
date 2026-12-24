@@ -72,6 +72,19 @@ final class InstallerTests: XCTestCase {
     }
   }
 
+  /// Otherwise an update that fails could not go back.
+  func testRaisesTheNumberOnlyAfterTheUpdate() throws {
+    final class Update: @unchecked Sendable { var isUnfinished = true }
+    let update = Update()
+    try DataFormat.take(folder) { update.isUnfinished }
+    usleep(500_000)
+    XCTAssertNil(try DataFormat.found(in: folder))
+    update.isUnfinished = false
+    let end = Date().addingTimeInterval(5)
+    while try DataFormat.found(in: folder) == nil, Date() < end { usleep(50_000) }
+    XCTAssertEqual(try DataFormat.found(in: folder), DataFormat.current)
+  }
+
   func testDoesNotFollowALink() throws {
     let file = folder.appendingPathComponent(DataFormat.name)
     try FileManager.default.createSymbolicLink(
