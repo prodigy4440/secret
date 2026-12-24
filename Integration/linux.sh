@@ -4,6 +4,7 @@
 # Also starts the service as systemd would, and tries its keys.
 # Usage: linux.sh --disposable. Needs root or sudo without a password, swift and clang.
 # SWIFT_SDK names an installed static Linux SDK, which makes a program that cannot load any library.
+# If SKIPS is set, only the checks named there may be left out, such as "chip user-namespace".
 set -euo pipefail
 # Some computers start with a mask that lets everybody write.
 umask 022
@@ -18,9 +19,10 @@ root() {
 scratch=${SCRATCH:-.build}
 work=$(mktemp -d)
 installed=/usr/lib/secret
-user=secret-check-user
-service=secret-service
-group=secret-client
+user="secret-check-user"
+other="secret-check-other"
+service="secret-service"
+group="secret-client"
 units=/etc/systemd/system
 key=/etc/credstore.encrypted/secret.index-key
 [[ ! -e $installed && ! -e $units/secret.service ]] || { echo "secret is installed here" >&2; exit 1; }
@@ -32,19 +34,36 @@ cleanup() {
   root rm -rf "$units/secret.service" "$units/secret.socket" "$key" /var/lib/secret
   root systemctl daemon-reload 2>/dev/null || true
   [[ ! ${chip:-} ]] || root pkill -x swtpm || true
-  root pkill -KILL -u "$user,$service" 2>/dev/null || true
+  root pkill -KILL -u "$user,$other,$service" 2>/dev/null || true
   # Forced, because a process that was just ended can still count for a moment.
   root userdel --force "$user" 2>/dev/null || true
+  root userdel --force "$other" 2>/dev/null || true
   root userdel --force "$service" 2>/dev/null || true
   root groupdel "$group" 2>/dev/null || true
-  root rm -rf "$installed" "$work"
-  [[ ${scope:-0} = 0 ]] || echo "$scope" | root tee "$yama" >/dev/null
+  root rm -rf "$installed"
+  for file in ${changed[@]+"${changed[@]}"}; do
+    root sh -c 'cat "$1" >"$2"' - "$work/$(basename "$file")" "$file"
+  done
+  root rm -rf "$work"
 }
 trap cleanup EXIT
 failed=0
 ok() { echo "ok      $1"; }
 bad() { echo "FAILED  $1"; failed=1; }
-skip() { echo "skipped $1"; }
+skip() { # name, what it is
+  echo "skipped $1: $2"
+  if [[ ${SKIPS+set} && " $SKIPS " != *" $1 "* ]]; then bad "$1 may not be skipped here"; fi
+}
+# A container shares these settings with the computer around it, so they are left alone there.
+changed=()
+setting() { # file, value. Fails if it cannot be changed
+  if systemd-detect-virt --quiet --container || [[ ! -e $1 ]]; then return 1; fi
+  if [[ ! -e $work/$(basename "$1") ]]; then
+    cat "$1" >"$work/$(basename "$1")"
+    changed+=("$1")
+  fi
+  echo "$2" | root tee "$1" >/dev/null
+}
 # The output has to contain this, and must not contain the made-up value unless that is what is expected.
 expect() { # what it shows, expected text, output
   if [[ $3 = *"$2"* && ( $2 = made-up-value || $3 != *made-up-value* ) ]]; then ok "$1"; else bad "$1: $3"; fi
@@ -56,12 +75,13 @@ as() { # account, command
 }
 
 # Where only a parent may debug a program, most of these attacks would fail for that reason alone.
-yama=/proc/sys/kernel/yama/ptrace_scope
-scope=$(cat "$yama" 2>/dev/null || echo 0)
-[[ $scope = 0 ]] || echo 0 | root tee "$yama" >/dev/null
+setting /proc/sys/kernel/yama/ptrace_scope 0 || true
+# Ubuntu allows no user namespaces to ordinary programs, and collects core dumps itself.
+setting /proc/sys/kernel/apparmor_restrict_unprivileged_userns 0 || true
+setting /proc/sys/kernel/core_pattern core || true
 
 echo "Building"
-build=(--scratch-path "$scratch" -c release --product linux-check)
+build=(--scratch-path "$scratch" -c release)
 if [[ ${SWIFT_SDK:-} ]]; then
   build+=(--swift-sdk "$SWIFT_SDK")
 else
@@ -69,8 +89,10 @@ else
   build+=(--static-swift-stdlib --disable-dead-strip -Xswiftc -static-executable)
 fi
 # The linker warns about functions that could load a library. None of them is used here.
-swift build "${build[@]}" 2>&1 | grep -v "warning: \(Using\|the use of\)"
-program=$(swift build "${build[@]}" --show-bin-path)/linux-check
+for product in secret linux-check; do
+  swift build "${build[@]}" --product "$product" 2>&1 | grep -v "warning: \(Using\|the use of\)"
+done
+programs=$(swift build "${build[@]}" --show-bin-path)
 clang -Wall -Werror -o "$work/attack" Integration/linux/attack.c
 clang -shared -fPIC -o "$work/evil.so" Integration/linux/evil.c
 chmod 755 "$work"
@@ -78,19 +100,21 @@ chmod 755 "$work"
 root groupadd --system "$group"
 root useradd --system --shell /usr/sbin/nologin "$service"
 root useradd --user-group --shell /bin/bash "$user"
+root useradd --user-group --shell /bin/bash "$other"
 number=$(id -u "$service") group_number=$(getent group "$group" | cut -d: -f3)
 root mkdir -p "$installed" "$work/run" "$work/user"
-root cp "$program" "$installed/secret"
+# `linux-check` uses the same parts as `secret`, but stops where the script wants to attack.
+root cp "$programs/secret" "$programs/linux-check" "$installed/"
 # Other accounts may not be able to look into this folder.
-cp "$program" "$work/plain"
-root chown "root:$group" "$installed/secret"
-root chmod 2755 "$installed/secret"
+cp "$programs/linux-check" "$work/plain"
+root chown "root:$group" "$installed/secret" "$installed/linux-check"
+root chmod 2755 "$installed/secret" "$installed/linux-check"
 root chown "$service" "$work/run"
 root chown "$user" "$work/user"
-real=$installed/secret copy=$work/user/copy socket=$work/run/socket
+real=$installed/linux-check copy=$work/user/copy secret=$installed/secret socket=$work/run/socket
 as "$user" cp "$real" "$copy"
 
-parts=$(readelf -l "$real")
+parts=$(readelf -l "$secret")
 if [[ $parts = *LOAD* && $parts != *INTERP* ]]; then ok "one static file"; else bad "one static file"; fi
 
 as "$service" "$work/plain" listen "$socket" "$group_number" >"$work/listen" 2>&1 &
@@ -110,7 +134,7 @@ if as "$user" sh -c "chgrp $group $copy || echo x >> $real || mv $copy $real || 
 else
   ok "the user cannot give the group to a copy or change the real file"
 fi
-expect "the group cannot be entered without being a member" "" \
+expect "the group cannot be entered without being a member" assword \
   "$(run sg "$group" "$copy ${raw[*]}" </dev/null)"
 
 root usermod -aG "$group" "$user"
@@ -136,11 +160,12 @@ fi
 expect "no_new_privs" "without the permission" "$(run "$work/attack" no-new-privileges "$real" "${hello[@]}")"
 expect "no_new_privs, if the program checks nothing itself" "not recognised" \
   "$(run "$work/attack" no-new-privileges "$real" "${raw[@]}")"
-result=$(run "$work/attack" user-namespace "$real" "${raw[@]}")
+# Inside, every other account has the number 65534.
+result=$(run "$work/attack" user-namespace "$real" raw "$socket" 65534)
 if [[ $result = "unshare: "* || $result = *"_map: "* || $result = *"setgroups: "* ]]; then
-  skip "a user namespace, which is switched off here"
+  skip user-namespace "switched off here"
 else
-  expect "a user namespace" "" "$result"
+  expect "a user namespace" "not recognised" "$result"
 fi
 expect "opened files and connections of another program" made-up-value \
   "$(run "$work/attack" given "$socket" "$real" "${hello[@]}")"
@@ -148,7 +173,7 @@ expect "a copy with them is still not recognised" "not recognised" \
   "$(run "$work/attack" given "$socket" "$copy" "${raw[@]}")"
 expect "sharing the table of open files does not show the connection" made-up-value \
   "$(run "$work/attack" shared-files "$real" "${hello[@]}")"
-expect "sharing the current folder" "" "$(run "$work/attack" shared-folder "$real" "${raw[@]}")"
+expect "sharing the current folder" "not recognised" "$(run "$work/attack" shared-folder "$real" "${raw[@]}")"
 
 echo "Loading code"
 loaders=(
@@ -184,6 +209,7 @@ steps() { # program, steps or bare-steps, the stage at which it crashes or none
       until grep -q "^$stage" "$6" || ! kill -0 $pid; do sleep 0.02; done
       grep -q "^$stage" "$6" || { echo "$stage: ended: $(cat "$6")"; exit; }
       echo "$stage: $("$7" running $pid 2>&1 | sort -u | tr "\n" ";")"
+      echo "$stage groups: $(cat /proc/$pid/task/*/status | grep -E "^(Gid|Groups):" | tr -s "\t " " " | sort | uniq -c)"
       # The crash handler can wait forever, so the program is ended afterwards.
       [ $stage = "$8" ] && { kill -SEGV $pid; sleep 1; kill -KILL $pid; break; }
       echo >&3
@@ -207,7 +233,7 @@ done
 control=$(steps "$copy" bare-steps connected)
 [[ $control = *"crash handler ran"* ]] || bad "The crash handler does nothing here: $control"
 control=$(handler=enable=no steps "$copy" bare-steps connected)
-[[ $control = *"core dump"* ]] || skip "core dumps, which this computer does not put into the current folder"
+[[ $control = *"core dump"* ]] || skip core-dumps "this computer does not put them into the current folder"
 for mode in bare-steps steps; do
   if [[ $mode = steps ]]; then by="the program's own protection too"; else by="Linux alone"; fi
   result=$(steps "$real" $mode none)
@@ -226,6 +252,51 @@ for mode in bare-steps steps; do
     fi
   done
 done
+own=$(id -g "$user")
+closed() { # what it shows. The program must be closed to others at every moment
+  result=$(steps "$real" steps none)
+  for stage in started connected dropped; do
+    line=$(grep "^$stage: " <<<"$result" || true)
+    if [[ $line = "$stage: " ]]; then ok "$1, $stage"; else bad "$1, $stage: $line"; fi
+  done
+}
+# Every line of every thread, with how often it is there.
+groups=$(sed -n '/^dropped groups/,$p' <<<"$result" | sed 's/^dropped groups: //; s/^ *//; s/ *$//')
+if [[ $groups =~ ^([0-9]+)\ Gid:\ $own\ $own\ $own\ $own$'\n'([0-9]+)\ Groups:\ $own$ &&
+  ${BASH_REMATCH[1]} -ge 2 && ${BASH_REMATCH[1]} = "${BASH_REMATCH[2]}" ]]; then
+  ok "every thread has lost the group"
+else
+  bad "every thread has lost the group: $groups"
+fi
+for value in 1 2; do
+  if setting /proc/sys/fs/suid_dumpable $value; then
+    closed "even with fs.suid_dumpable=$value"
+    setting /proc/sys/fs/suid_dumpable 0
+  else
+    skip suid-dumpable "the setting belongs to the computer around this container"
+  fi
+done
+# Without the kernel's help, which an ordinary copy does not get, only the program's own call closes it.
+own_call() {
+  as "$user" bash -c '
+    exec 3<>"$1"
+    "$2" steps "$3" "$4" <&3 >"$5" 2>&1 &
+    pid=$!
+    until grep -q ^started "$5"; do sleep 0.02; done
+    "$6" running $pid
+    kill -KILL $pid' - "$work/go" "$copy" "$socket" "$number" "$work/user/own-call" "$work/attack" 2>/dev/null
+}
+result=$(own_call)
+if [[ ! $result ]]; then ok "it closes itself first of all"; else bad "it closes itself first of all: $result"; fi
+if command -v strace >/dev/null; then
+  calls=$(cd / && root strace -f -qq -u "$user" -o "$work/calls" -e trace=prctl,connect,setresgid \
+    "$real" "${hello[@]}" 2>&1; root grep -oE 'PR_SET_DUMPABLE, SUID_DUMP_DISABLE|connect\(|setresgid\(' "$work/calls" |
+    uniq | tr '\n' ' ')
+  expect "it closes itself again after giving up the group" \
+    "PR_SET_DUMPABLE, SUID_DUMP_DISABLE connect( setresgid( PR_SET_DUMPABLE, SUID_DUMP_DISABLE" "$(tail -1 <<<"$calls")"
+else
+  skip strace "it is not installed"
+fi
 mkfifo "$work/hold"
 chmod 666 "$work/hold"
 result=$(as "$user" bash -c '
@@ -239,18 +310,40 @@ result=$(as "$user" bash -c '
 if [[ $result = "has the group" ]]; then ok "a fork that keeps the group"; else
   bad "a fork that keeps the group: $result"
 fi
-expect "a program that it starts is not recognised" "not recognised" \
-  "$(cd / && run "$real" child "$socket" "$number" "$copy" raw)"
-expect "and gets neither the group nor the connection" "group gone connections 0" \
-  "$(cd / && run "$real" child "$socket" "$number" "$copy" files)"
+for place in "$socket" "$work/run/nothing"; do
+  if [[ $place = "$socket" ]]; then when="after connecting"; else when="after a failed connection"; fi
+  expect "a program that it starts gets nothing $when" "group gone connections 0 variables HOME" \
+    "$(run env EXTRA=1 "$real" child "$place" "$number" "$copy" files)"
+done
+expect "and is not recognised" "not recognised" \
+  "$(run "$real" child "$socket" "$number" "$copy" raw)"
 status=0
 as "$user" "$work/attack" closed "$real" number "$socket" "$number" || status=$?
 if [[ $status = 10 ]]; then ok "a start without input and output"; else
   bad "a start without input and output: the connection took their place ($status)"
 fi
 
+# What an update has to do. A descriptor of the old file would otherwise still start the real program.
+expect "a descriptor of the program starts it" made-up-value \
+  "$(run bash -c 'exec 9<"$0"; exec /proc/self/fd/9 "$@"' "$real" "${hello[@]}")"
+mkfifo "$work/update"
+chmod 666 "$work/update"
+as "$user" bash -c 'exec 9<"$0"; echo open; read -r _ <"$1"; shift; exec /proc/self/fd/9 "$@"' \
+  "$real" "$work/update" "${raw[@]}" >"$work/old" 2>&1 &
+old=$!
+until grep -q open "$work/old"; do sleep 0.1; done
+root cp "$work/plain" "$real.new"
+root chown "root:$group" "$real.new"
+root chmod 2755 "$real.new"
+root chmod g-s "$real"
+root mv "$real.new" "$real"
+echo >"$work/update"
+wait $old || true
+expect "but not after an update, which takes the group from the old file first" "not recognised" \
+  "$(cat "$work/old")"
+
 [[ -d /run/systemd/system ]] || {
-  skip "the service, because systemd does not run here"
+  skip service "systemd does not run here"
   exit $failed
 }
 
@@ -272,6 +365,31 @@ fi
 start
 expect "nothing runs before somebody connects" inactive "$(systemctl is-active secret.service || true)"
 expect "the service starts and answers" "enrolled: false" "$(ask status)"
+expect "secret says so" "The service is running" "$(run "$secret" service status)"
+as "$user" cp "$secret" "$work/user/secret"
+expect "a copy of secret cannot" "without the permission" "$(run "$work/user/secret" list)"
+expect "secret refuses what is missing" "only secret service status works" "$(run "$secret" service install)"
+expect "secret keeps the variables for a command" "KEPT" \
+  "$(run env KEPT=1 "$secret" __complete run --clean-env --keep '')"
+if [[ $(run env "${loaders[@]}" "$secret" service status) = "The service is running"* ]]; then
+  ok "loader variables do nothing to secret"
+else
+  bad "loader variables do nothing to secret"
+fi
+: >"$work/user/backup"
+sleep 60 | as "$user" script -qc "$secret restore $work/user/backup" /dev/null >/dev/null 2>&1 &
+started+=($!)
+sleep 1
+waiting=$(pgrep -u "$user" -x secret | head -1)
+group_ids=$(grep ^Gid: "/proc/${waiting:-0}/status" | tr '\t' ' ')
+own_group=$(id -g "$user")
+expect "secret gives the group up before it asks for anything" \
+  "Gid: $own_group $own_group $own_group $own_group" "$group_ids"
+result=$(run "$work/attack" running "${waiting:-0}")
+if [[ ! $result ]]; then ok "and stays closed to other programs"; else
+  bad "and stays closed to other programs: $result"
+fi
+root pkill -KILL -u "$user" -x secret || true
 expect "without a chip, it says so" "the passphrase locks each vault" "$(lines)"
 expect "a passphrase can be prepared there" "proposed(" "$(ask create)"
 expect "a copy cannot even connect" "without the permission" "$(run "$copy" ask status)"
@@ -297,10 +415,10 @@ expect "it starts again after a crash" "enrolled: false" "$(ask status)"
 echo "        $(systemd-analyze security --no-pager secret.service 2>/dev/null | tail -1)"
 
 echo "Keys"
-enroll() {
+enroll() { # account, number of entries
   root systemctl stop secret.socket secret.service
   root systemd-run --quiet --wait --pipe -p User="$service" -p StateDirectory=secret -p StateDirectoryMode=0700 \
-    -p LoadCredentialEncrypted=secret.index-key "$real" enroll "$(id -u "$user")" 2>&1
+    -p LoadCredentialEncrypted=secret.index-key "$real" enroll "$(id -u "$1")" "$2" 2>&1
 }
 vault() { root find /var/lib/secret -type f ! -name 'history*' -exec sha256sum {} + | sort; }
 unchanged() {
@@ -310,7 +428,7 @@ with_key() { # what locks it
   expect "a key locked with $1" chip "$(root "$real" key "$1" 2>&1)"
   expect "an existing key is never replaced" "There is a key already" "$(root "$real" key "$1" 2>&1 || true)"
   expect "only root can read it" "600 root" "$(root stat -c '%a %U' $key)"
-  expect "a new vault" "" "$(enroll)"
+  expect "a new vault" "made 0" "$(enroll "$user" 0)"
   start
   expect "the key opens it without the user" "entries(" "$(ask list)"
   start
@@ -318,6 +436,45 @@ with_key() { # what locks it
   expect "the service says so" "opens the vaults" "$(lines)"
 }
 with_key host
+echo "Load"
+root systemctl stop secret.socket secret.service
+root rm -rf /var/lib/secret
+expect "a large vault" "made 600 made 3" "$(enroll "$user" 600) $(enroll "$other" 3)"
+start
+wait_for_list() { # prints the longest of 20 lists of the other user, in milliseconds
+  local longest=0 began now i
+  for i in $(seq 20); do
+    began=$(date +%s%N)
+    [[ $(as "$other" "$real" ask list 2>&1) = *"entries("* ]] || { echo "no list ($i)"; return; }
+    now=$((($(date +%s%N) - began) / 1000000))
+    if ((now > longest)); then longest=$now; fi
+  done
+  echo "$longest"
+}
+expect "with a long list" "made-up/entry-599" "$(ask list | cut -c1-2000000)"
+alone=$(wait_for_list)
+main=$(systemctl show -P MainPID secret.service)
+# As many as one user may have, each with lists as fast as it can.
+for _ in $(seq 64); do
+  as "$user" sh -c 'while :; do "$0" ask list | grep -c entry-599 >>"$1"; "$0" ask create >/dev/null; done' \
+    "$real" "$work/user/lists" 2>/dev/null &
+done
+sleep 5
+busy=$(wait_for_list)
+echo "        the longest wait of another user: $alone ms alone, $busy ms now," \
+  "$(grep -c 1 "$work/user/lists" || true) lists," \
+  "$(root grep -E "Threads|VmHWM" "/proc/$main/status" | tr -s '\t\n ' ' ')"
+lists=$(grep -c 1 "$work/user/lists" || true)
+if [[ $busy =~ ^[0-9]+$ ]] && ((busy < 2000 && lists > 64)); then ok "one user does not hold up another"; else
+  bad "one user does not hold up another: $busy ms, during $lists lists"
+fi
+root pkill -KILL -u "$user" || true
+expect "the service is still the same one" "$main" "$(systemctl show -P MainPID secret.service)"
+root systemctl stop secret.socket secret.service
+root rm -rf /var/lib/secret
+expect "the vault can be made again" "made 0" "$(enroll "$user" 0)"
+start
+expect "and a new vault opens" "entries(" "$(ask list)"
 before=$(vault)
 root mv $key "$work/key"
 start
@@ -339,7 +496,7 @@ if [[ ! $chip ]]; then
     expect "a computer without a chip" 'passphrase("This computer has no security chip")' \
       "$(root "$real" key host+tpm2 2>&1)"
   fi
-  skip "a security chip. Integration/linux/Dockerfile has a simulated one"
+  skip chip "Integration/linux/Dockerfile has a simulated one"
   exit $failed
 fi
 plug() { # folder of the chip

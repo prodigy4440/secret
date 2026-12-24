@@ -119,6 +119,7 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
 - First systems: Ubuntu 24.04 and newer, Debian 13, and current Fedora. Others follow when they have been tested.
 - WSL2 is refused. A Windows program of the same person can probably become its administrator without a password.
 - The previous version is kept, and going back works as on a Mac. An older version refuses a vault it does not know.
+- **An update takes the special permission from the old file before it replaces it**, and the kept version does not have it. A program that has the old file open could otherwise still start it and be recognised. `Integration/linux.sh` shows this, and runs the same steps as the installer will.
 - Uninstalling first offers an encrypted backup or an export to the Secret Service (GNOME Keyring, KWallet), and says that other programs can usually read it there.
 
 ### What Linux does not stop

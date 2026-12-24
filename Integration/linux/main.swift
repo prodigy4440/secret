@@ -128,15 +128,33 @@ case "raw" where arguments.count == 3:
 case "key" where arguments.count == 2:
   _ = secret_drop_group()
   attempt { print(try ServiceKey.setUp(lockedWith: arguments[1])) }
-case "enroll" where arguments.count == 2:
-  // Needs the same account, folder and key as the service.
+case "enroll" where arguments.count == 3:
+  // Makes a vault with this many entries. Needs the same account, folder and key as the service.
   attempt {
     let environment = ProcessInfo.processInfo.environment
-    guard let key = try ServiceKey.given(environment["CREDENTIALS_DIRECTORY"]) else {
-      throw Failure("No key")
-    }
+    guard let key = try ServiceKey.given(environment["CREDENTIALS_DIRECTORY"]) else { throw Failure("No key") }
     let root = URL(fileURLWithPath: environment["STATE_DIRECTORY"]!)
-    try key.enroll(UserID(arguments[1])!, in: Vault(root: root, sealing: true))
+    let vault = try Vault(root: root, sealing: true)
+    let user = Peer(uid: UserID(arguments[1])!, connection: UUID())
+    try key.enroll(user.uid, in: vault)
+    let service = Service(
+      vault: vault, web: .unavailable, clock: Service.clock, date: Date.init, maximumEntries: 2000,
+      computer: UnknownComputer())
+    func send(_ message: ClientMessage) throws -> ServiceMessage {
+      try Wire.decode(ServiceMessage.self, from: service.handle(Wire.encode(message), from: user))
+    }
+    for number in 0..<Int(arguments[2])! {
+      let add = ClientMessage.request(
+        .add(
+          name: "made-up/entry-\(number)", value: "made-up-value", description: "for a test", rule: "touch"))
+      var reply = try send(add)
+      if case .locked(let locks) = reply {
+        _ = try send(.open(keys: key.open(locks, uid: user.uid)))
+        reply = try send(add)
+      }
+      guard reply == .done else { throw Failure("\(reply)") }
+    }
+    print("made", arguments[2])
   }
 case "ask" where arguments.count == 2:
   attempt {

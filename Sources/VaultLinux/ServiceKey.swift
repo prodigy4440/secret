@@ -61,7 +61,7 @@ package struct ServiceKey {
   package func enroll(_ uid: UserID, in vault: Vault) throws { try vault.enroll(keys(for: uid), uid: uid) }
 
   /// What opens these locks of a vault.
-  func open(_ locks: [VaultLock], uid: UserID) -> [Data] {
+  package func open(_ locks: [VaultLock], uid: UserID) -> [Data] {
     locks.compactMap { try? derive($0.lock, uid: uid, for: .index) }
   }
 

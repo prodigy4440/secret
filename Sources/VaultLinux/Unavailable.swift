@@ -32,7 +32,7 @@ extension Client {
 }
 
 extension Web {
-  static let unavailable = Web(
+  package static let unavailable = Web(
     fetch: { _, _, _ in throw Failure("secret cannot send requests on Linux yet") },
     send: { _, _, _, _ in .notSent })
 }

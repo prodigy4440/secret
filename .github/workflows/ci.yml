@@ -111,14 +111,28 @@ jobs:
       - run: ../build-again.sh swift build -c release
       - run: .build/release/portable check sample.json
   linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The computer has its own settings of the kernel, the container a simulated security chip.
+        where: [computer, container]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Attack the connection and start the service on this disposable computer
-        run: Integration/linux.sh --disposable
+        if: matrix.where == 'computer'
+        run: |
+          sudo apt-get install -y strace
+          SKIPS="chip" Integration/linux.sh --disposable
+      - name: The same in a container with a security chip
+        if: matrix.where == 'container'
+        run: |
+          echo core | sudo tee /proc/sys/kernel/core_pattern
+          echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          SKIPS="suid-dumpable" Integration/linux-container.sh
   # The rule for main asks for this one, so it fails unless everything passed.
   verify:
     if: always()
