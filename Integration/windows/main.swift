@@ -262,9 +262,15 @@ func spy(_ number: String) -> Never {
   func open(_ kind: String, _ rights: [DWORD], _ open: (DWORD, DWORD) -> HANDLE?) -> Int {
     var closed = 0
     for number in stride(from: DWORD(4), to: 100_000, by: 4) where number != GetCurrentProcessId() {
+      // Another helper is as untrusted as this one, so reaching one is no gain. Only a program at a higher
+      // level, or one whose level cannot even be read, counts as reaching something.
+      let sibling = kind == "process" && (0x1000..<0x2000).contains(win_integrity_level(number))
       for right in rights {
         if let handle = open(right, number) {
-          found.append("\(kind) \(kind == "process" ? image(number) : "") right \(String(right, radix: 16))")
+          if !sibling {
+            found.append(
+              "\(kind) \(kind == "process" ? image(number) : "") right \(String(right, radix: 16))")
+          }
           CloseHandle(handle)
         } else if GetLastError() == ERROR_ACCESS_DENIED {
           if right == rights[0] { closed += 1 }

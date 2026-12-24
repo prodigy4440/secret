@@ -393,3 +393,25 @@ uint32_t win_run_helper(
   LocalFree(access.lpSecurityDescriptor);
   return error;
 }
+
+// Programs
+
+uint32_t win_integrity_level(uint32_t number) {
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, number);
+  if (!process) return 0;
+  HANDLE token = NULL;
+  uint32_t level = 0;
+  if (OpenProcessToken(process, TOKEN_QUERY, &token)) {
+    DWORD size = 0;
+    GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &size);
+    TOKEN_MANDATORY_LABEL *label = size ? malloc(size) : NULL;
+    if (label && GetTokenInformation(token, TokenIntegrityLevel, label, size, &size)) {
+      PSID sid = label->Label.Sid;
+      level = *GetSidSubAuthority(sid, (DWORD)(*GetSidSubAuthorityCount(sid) - 1));
+    }
+    free(label);
+    CloseHandle(token);
+  }
+  CloseHandle(process);
+  return level;
+}
