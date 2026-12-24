@@ -4,7 +4,6 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -56,8 +55,6 @@ int secret_peer_pidfd(int socket) {
 }
 
 int secret_forbid_dumps(void) { return prctl(PR_SET_DUMPABLE, 0, 0, 0, 0); }
-
-int secret_is_privileged(void) { return getauxval(AT_SECURE) != 0; }
 
 int secret_drop_group(void) {
     gid_t own = getgid(), real, effective, saved;

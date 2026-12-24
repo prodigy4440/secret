@@ -18,8 +18,6 @@ int secret_peer_has_group(int socket, gid_t group);
 int secret_peer_pidfd(int socket);
 // Keeps this process out of core dumps and away from debuggers, whatever the system's setting.
 int secret_forbid_dumps(void);
-// Whether the kernel gave this program more rights than its caller has.
-int secret_is_privileged(void);
 // Sets the real, effective and saved group of every thread to the real one. 0 if that is so afterwards.
 int secret_drop_group(void);
 // Renames, but never replaces anything.

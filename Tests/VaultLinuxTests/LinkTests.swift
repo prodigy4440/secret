@@ -44,7 +44,7 @@ final class LinkTests: XCTestCase {
   }
 
   private func connect() throws -> Connection { try Connection.open(path, account: getuid()) }
-  private func client() throws -> ServiceClient { ServiceClient(try connect()) }
+  private func client() throws -> ServiceClient { ServiceClient(ServiceLink(try connect())) }
   private func ask(_ connection: Connection) throws {
     try connection.send(Wire.encode(status), seconds: 5)
     let reply = try connection.receive(limit: Wire.limit, start: 5, seconds: 5)
@@ -166,11 +166,29 @@ final class LinkTests: XCTestCase {
     let other = root.appendingPathComponent("silent").path
     let listener = try Connection.listen(other)
     defer { close(listener) }
-    let client = ServiceClient(try Connection.open(other, account: getuid()))
+    let client = ServiceClient(ServiceLink(try Connection.open(other, account: getuid())))
     client.seconds = 0.2
     XCTAssertThrowsError(try client.exchange(status)) { XCTAssertTrue($0 is Unanswered, "\($0)") }
     // An answer that comes later must not be taken for the answer to another question.
     XCTAssertThrowsError(try client.exchange(status)) { XCTAssertTrue($0 is Unanswered, "\($0)") }
+  }
+
+  /// A program connects only once, but `secret_lock` of the MCP server must still end its approvals.
+  func testAnApprovalEndsWithItsClient() throws {
+    let key = ServiceKey(secret: Data(repeating: 7, count: 32))
+    try start(key: key)
+    let own = SoftwareKeys(), chip = try key.keys(for: getuid())
+    try Vault(root: root.appendingPathComponent("vault"), sealing: true).enroll(
+      UserKeys(
+        signing: own.record.signing, signingHandle: own.record.signingHandle, unlocking: chip.unlocking,
+        unlockingHandle: chip.unlockingHandle), uid: getuid())
+    let link = ServiceLink(try connect())
+    var client: ServiceClient? = ServiceClient(link)
+    guard case .challenge = try client?.send(.request(.check)) else { return XCTFail("Not asked") }
+    XCTAssertEqual(try client?.send(.waiting), .done)
+    client = ServiceClient(link)
+    guard case .failed = try client?.send(.waiting) else { return XCTFail("Still waiting") }
+    XCTAssertEqual(host.connections(uid: getuid()), 1)
   }
 
   func testTheCallerIsTheProcessThatConnected() throws {
@@ -186,6 +204,14 @@ final class LinkTests: XCTestCase {
     XCTAssertThrowsError(try VerifiedCaller(accepted.socket, group: 0))
     XCTAssertThrowsError(try Connection.open(root.appendingPathComponent("own").path, account: getuid() + 1))
     withExtendedLifetime(connection) {}
+  }
+
+  func testOnlyAnOldKernelMayNotShowTheProcess() throws {
+    let refused = Denied("no")
+    XCTAssertNil(try VerifiedCaller.handle(-1, error: ENOPROTOOPT, refused))
+    for error in [ESRCH, EINVAL, ENODATA, EMFILE, 0] {
+      XCTAssertThrowsError(try VerifiedCaller.handle(-1, error: error, refused), "\(error)")
+    }
   }
 
   // MARK: Keys

@@ -23,9 +23,9 @@ package struct ServiceKey {
   private let secret: Data
   init(secret: Data) { self.secret = secret }
 
-  /// Nil if this computer has no such key.
-  package static func given(_ environment: [String: String]) throws -> ServiceKey? {
-    guard let folder = environment["CREDENTIALS_DIRECTORY"] else { return nil }
+  /// `folder` is where systemd put it. Nil if this computer has no such key.
+  package static func given(_ folder: String?) throws -> ServiceKey? {
+    guard let folder else { return nil }
     let file = URL(fileURLWithPath: folder).appendingPathComponent(name)
     guard FileManager.default.fileExists(atPath: file.path) else { return nil }
     guard let secret = try? Data(contentsOf: file), secret.count == 32 else {
@@ -81,29 +81,38 @@ package struct ServiceKey {
     case passphrase(String)
   }
 
-  /// Makes a key that only this computer can open. Needs root. `lockedWith` is another one only in tests.
-  package static func setUp(at file: URL = file, lockedWith kind: String = "host+tpm2") throws -> Holder {
+  /// Makes a key that only this computer can open. Needs root. Only tests use another chip or another way
+  /// to lock it.
+  package static func setUp(
+    at file: URL = file, lockedWith kind: String = "host+tpm2", chip: String = "/dev/tpmrm0"
+  ) throws -> Holder {
     // Replacing it would lose every vault.
     guard !FileManager.default.fileExists(atPath: file.path) else { throw Failure("There is a key already") }
     let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-    let new = file.deletingLastPathComponent().appendingPathComponent(".\(name)-\(UUID().uuidString)")
-    defer { unlink(new.path) }
     // Not bound to a version of the system (PCRs), because an update would then lock everybody out.
     let options = ["--name=" + name, "--with-key=" + kind, "--tpm2-pcrs="]
-    guard (try? run("/usr/bin/systemd-creds", ["encrypt"] + options + ["-", new.path], input: secret)) != nil
-    else {
-      return .passphrase(
-        FileManager.default.fileExists(atPath: "/dev/tpmrm0")
-          ? "systemd cannot use the security chip of this computer" : "This computer has no security chip")
+    let locked: Data
+    do {
+      locked = try run("/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret)
+    } catch {
+      guard !FileManager.default.fileExists(atPath: chip) else {
+        // The passphrase alone would be weaker, so that must not happen by accident.
+        throw Failure(
+          "This computer has a security chip, but systemd could not use it. Nothing was changed. "
+            + "systemd-creds has-tpm2 shows what is missing")
+      }
+      return .passphrase("This computer has no security chip")
     }
-    guard try run("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, new.path, "-"]) == secret else {
-      throw Failure("The new key cannot be opened again")
+    // Before it is saved, because a vault may depend on it from then on.
+    guard try run("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked) == secret
+    else { throw Failure("The new key cannot be opened again") }
+    let folder = file.deletingLastPathComponent(), files = DiskFiles()
+    // An interrupted setup leaves one behind.
+    for old in (try? files.list(folder)) ?? []
+    where old.hasPrefix(".tmp-") && UUID(uuidString: String(old.dropFirst(5))) != nil {
+      unlink(folder.appendingPathComponent(old).path)
     }
-    chmod(new.path, 0o600)
-    let files = DiskFiles()
-    try files.flush(new)
-    guard secret_rename_new(new.path, file.path) == 0 else { throw Failure("Cannot save the new key") }
-    try files.flush(file.deletingLastPathComponent())
+    try files.write(locked, to: file, replacing: false) { _ in }
     return .chip
   }
 

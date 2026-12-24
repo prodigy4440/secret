@@ -1,9 +1,9 @@
 import Foundation
 import LinuxCalls
 import VaultCore
+import VaultUnix
 
-/// What the installed `secret` does with its special group. Every start calls `prepare` first, and then
-/// `connect`, or `giveUpGroup` if it needs no service. Until then it must not start another program.
+/// What the installed `secret` does with its special group.
 package enum ThisProgram {
   /// All that this program itself needs to know. Libraries read other variables, some of which name
   /// files to load.
@@ -13,33 +13,46 @@ package enum ThisProgram {
     "Linux started secret without the permission that it needs, as in the sandbox of a coding agent. "
     + "Run this command outside the sandbox"
 
-  /// Has to come before anything else. Returns the variables that the caller gave, for a program that
-  /// `run` starts later.
-  package static func prepare() throws -> [String: String] {
+  /// Moments at which Integration/linux.sh attacks.
+  package enum Stage { case started, connected }
+
+  /// Has to come before anything else. The group lasts only until this returns or fails, so nothing else
+  /// can forget to give it up. A program needs the group only once, to connect.
+  ///
+  /// `account` is the service's own, normally the owner of the socket. What the caller gave stays in
+  /// `Launch.given`, for a program that `run` starts later.
+  package static func start(
+    connectingTo socket: String?, account: UserID? = nil, reached: (Stage) -> Void = { _ in }
+  ) throws -> Result<Connection, Error> {
+    defer { giveUpGroup() }
     // Linux does this already for a program with a special group, unless its settings say otherwise.
     guard secret_forbid_dumps() == 0 else { throw Failure("Cannot protect this program") }
-    var given: [String: String] = [:]
-    var next: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = environ
-    while let line = next?.pointee {
-      let parts = String(cString: line).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-      // The first one counts, as for the C library.
-      if parts.count == 2, given[String(parts[0])] == nil { given[String(parts[0])] = String(parts[1]) }
-      next = next?.advanced(by: 1)
+    clearVariables()
+    reached(.started)
+    guard let socket else { return .failure(Connection.NotRunning()) }
+    return Result {
+      let account = try account ?? LinuxService.account(socket)
+      guard getegid() != getgid() else { throw Denied(sandboxed) }
+      let connection = try Connection.open(socket, account: account)
+      reached(.connected)
+      return connection
     }
-    clearenv()
-    for (name, value) in given where kept.contains(name) { setenv(name, value, 1) }
-    return given
   }
 
-  /// Connects to the service. The group is gone afterwards, whether that worked or not.
-  package static func connect(to path: String, account: UserID) throws -> Connection {
-    defer { giveUpGroup() }
-    guard getegid() != getgid() else { throw Denied(sandboxed) }
-    return try Connection.open(path, account: account)
+  private static func clearVariables() {
+    var given: [[CChar]] = []
+    var next: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = environ
+    while let line = next?.pointee {
+      given.append(Array(UnsafeBufferPointer(start: line, count: strlen(line) + 1)))
+      next = next?.advanced(by: 1)
+    }
+    Launch.given = given
+    clearenv()
+    for name in kept { if let value = Launch.value(of: name) { setenv(name, value, 1) } }
   }
 
   /// Ends the program if the group stays, because everything it starts would then have it too.
-  package static func giveUpGroup() {
+  private static func giveUpGroup() {
     // Changing the group brings back the system's own setting for debuggers and core dumps.
     guard secret_drop_group() == 0, secret_forbid_dumps() == 0 else {
       fputs("secret: Cannot give up a permission\n", stderr)

@@ -21,8 +21,14 @@ package struct VerifiedCaller {
     // Every program of a member of this group could look like the real one.
     if let group, group == 0 || gid != group || secret_peer_has_group(socket, group) != 0 { throw refused }
     (self.uid, self.process) = (uid, process)
-    let fd = secret_peer_pidfd(socket)
-    handle = fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    handle = try Self.handle(secret_peer_pidfd(socket), error: errno, refused)
+  }
+
+  /// Only an old kernel may give none. Otherwise the process has ended, or something is wrong.
+  static func handle(_ file: Int32, error: Int32, _ refused: Denied) throws -> FileHandle? {
+    guard file < 0 else { return FileHandle(fileDescriptor: file, closeOnDealloc: true) }
+    guard error == ENOPROTOOPT else { throw refused }
+    return nil
   }
 
   /// Whether that process still exists, as far as this kernel can tell.

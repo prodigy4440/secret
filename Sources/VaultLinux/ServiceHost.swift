@@ -6,6 +6,8 @@ import VaultCore
 /// Follows the version for a Mac.
 package final class ServiceHost: @unchecked Sendable {
   static let maximumConnections = 64
+  /// Of all users together. Linux/secret.service allows enough threads and open files for them.
+  static let maximumTotal = 1024
   /// How long the content of a message may take, once it has begun, and an answer until it is read.
   var messageSeconds: TimeInterval = 10
 
@@ -23,9 +25,9 @@ package final class ServiceHost: @unchecked Sendable {
   private let lock = NSLock()
   private var open: [UserID: [UUID: Open]] = [:]
   private var isStopped = false
-  /// Lists are handled one at a time, so that however many are asked for, a revocation or an approval
-  /// waits for one at most.
-  private let lists = NSLock()
+  /// Each user's lists are handled one at a time, so that however many somebody asks for, a revocation, an
+  /// approval or another user waits for one at most.
+  private var lists: [UserID: NSLock] = [:]
 
   /// Only tests, which connect within one process, leave out the group.
   package init(
@@ -80,7 +82,7 @@ package final class ServiceHost: @unchecked Sendable {
     let (accepted, closing) = lock.withLock { () -> (Bool, Connection?) in
       let mine = open[peer.uid, default: [:]]
       var closing: UUID?
-      if isStopped { return (false, nil) }
+      if isStopped || open.values.reduce(0, { $0 + $1.count }) >= Self.maximumTotal { return (false, nil) }
       if mine.count >= Self.maximumConnections {
         // One program must not keep others out, least of all a revocation. So the least recently used one
         // goes, even if it is waiting for a list, but never an approval or a change.
@@ -102,8 +104,14 @@ package final class ServiceHost: @unchecked Sendable {
     // One message at a time. The client also waits for each answer.
     while let message = try? connection.receive(limit: Wire.limit, start: nil, seconds: messageSeconds),
       // Its number could already belong to a program in another terminal.
-      caller.isRunning, let reply = answer(message, connection, peer)
+      caller.isRunning
     {
+      if message.isEmpty {
+        // The client cannot connect again, so this stands for a new connection.
+        service.disconnected(peer)
+        continue
+      }
+      guard let reply = answer(message, connection, peer) else { break }
       guard (try? connection.send(reply, seconds: messageSeconds)) != nil else { break }
     }
     lock.withLock {
@@ -117,7 +125,12 @@ package final class ServiceHost: @unchecked Sendable {
   /// Nil if nobody waits for it any more.
   private func answer(_ message: Data, _ connection: Connection, _ peer: Peer) -> Data? {
     if Self.onlyLists(message) {
-      return lists.withLock { connection.isClosed ? nil : handle(message, connection, peer) }
+      let turn = lock.withLock { () -> NSLock in
+        let turn = lists[peer.uid] ?? NSLock()
+        lists[peer.uid] = turn
+        return turn
+      }
+      return turn.withLock { connection.isClosed ? nil : handle(message, connection, peer) }
     }
     count(peer, 1)
     defer { count(peer, -1) }

@@ -1,6 +1,7 @@
 import Foundation
 import LinuxCalls
 import VaultCore
+import VaultUnix
 
 /// The service itself, as systemd starts it. See the files in Linux/.
 package enum LinuxService {
@@ -24,14 +25,14 @@ package enum LinuxService {
     // Values are in its memory while it works.
     guard secret_forbid_dumps() == 0 else { throw Failure("Cannot protect the service") }
     try Protection.check()
-    let environment = ProcessInfo.processInfo.environment
+    func given(_ name: String) -> String? { Launch.value(of: name).map { String(cString: $0) } }
     // systemd has opened the socket, and passes it as the first file after the usual three.
-    guard environment["LISTEN_PID"] == "\(getpid())", environment["LISTEN_FDS"] == "1",
-      let folder = environment["STATE_DIRECTORY"], getuid() != 0
+    guard given("LISTEN_PID") == "\(getpid())", given("LISTEN_FDS") == "1",
+      let folder = given("STATE_DIRECTORY"), getuid() != 0
     else { throw Failure("Only systemd starts the service. See secret service status") }
     let listener: Int32 = 3
     guard secret_close_on_exec(listener) == 0 else { throw Failure("Cannot use the socket") }
-    let key = try ServiceKey.given(environment)
+    let key = try ServiceKey.given(given("CREDENTIALS_DIRECTORY"))
     let vault = try Vault(root: URL(fileURLWithPath: folder), sealing: true)
     vault.prepare()
     let service = Service(
