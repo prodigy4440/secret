@@ -652,8 +652,10 @@ sleep 1
 root kill -SEGV "$(find_helper)"
 wait $endless || true
 expect "also if the helper crashes" "unknown(status: nil)" "$(cat "$work/endless")"
-sleep 1
-expect "no helper stays" "0 left" "$(systemctl list-units --plain --no-legend 'secret-web@*' | wc -l) left"
+# A busy computer needs a moment to clear it away.
+left() { systemctl list-units --plain --no-legend 'secret-web@*' | wc -l; }
+for _ in {1..40}; do (($(left) == 0)) && break; sleep 0.5; done
+expect "no helper stays" "0 left" "$(left) left"
 expect "nothing about it was written down" "no lines" \
   "$(root journalctl --no-pager -o cat -u 'secret-web@*' | grep -E "localhost|token|endless" || echo no lines)"
 echo "        $(systemd-analyze security --no-pager secret-web@.service 2>/dev/null | tail -1)"
