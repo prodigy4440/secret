@@ -7,6 +7,7 @@
 //   screen facts             sessions, and who may open the window station and the normal desktop
 #define COBJMACROS
 #include <windows.h>
+#include <initguid.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <uiautomation.h>
