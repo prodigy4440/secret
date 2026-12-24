@@ -304,21 +304,20 @@ uint32_t win_run(win_text program, uint16_t *command, const uint16_t *environmen
 /// change this.
 static const wchar_t closed[] = L"D:P(A;;GA;;;SY)(A;;0x100000;;;OW)";
 
-/// This account without privileges and at the lowest level. Windows does not let it change, read or stand in
-/// for anything of this program, although both have the same account.
+/// This account at the lowest level. Windows does not let it change, read or stand in for anything of this
+/// program, although both have the same account. The service has no privileges that it could hand on.
 static uint32_t helper_token(PSECURITY_DESCRIPTOR access, HANDLE *token) {
   uint8_t sid[SECURITY_MAX_SID_SIZE];
   DWORD size = sizeof sid;
   TOKEN_MANDATORY_LABEL level = {.Label = {.Sid = sid, .Attributes = SE_GROUP_INTEGRITY}};
   TOKEN_DEFAULT_DACL usual;
   BOOL present, is_default;
+  const DWORD rights = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
   HANDLE own;
-  if (!OpenProcessToken(
-        GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &own))
-    return failed();
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &own)) return failed();
   uint32_t error = 0;
   // The usual protection of a new thread comes from here.
-  if (!CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, token)) {
+  if (!DuplicateTokenEx(own, rights, NULL, SecurityAnonymous, TokenPrimary, token)) {
     error = failed();
     *token = NULL;
   } else if (!CreateWellKnownSid(WinLowLabelSid, NULL, sid, &size)
@@ -358,7 +357,8 @@ uint32_t win_run_helper(
       command, MAX_PATH + 100, L"\"%ls\" %ls %llu", program, TEXT16(words), (unsigned long long)(uintptr_t)its);
     if (UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &its, sizeof its, NULL, NULL)
       && CreateProcessAsUserW(token, program, command, &access, &access, TRUE,
-        CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &how.StartupInfo, &made)) {
+        // At this level, even an invisible console would stop it.
+        CREATE_SUSPENDED | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &how.StartupInfo, &made)) {
       if (AssignProcessToJobObject(job, made.hProcess) && ResumeThread(made.hThread) == 1) {
         HANDLE both[] = {made.hProcess, stop};
         // Otherwise the other end would not notice when the helper ends.
