@@ -126,6 +126,7 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
   - The result goes only to the connection that asked, never to `secret approve`. The agent gets what it gets on a Mac: chosen fields, the outcome of a change, or a sign-in code, which it sees. It never gets a password.
   - One approval is for one use. `--minutes` is refused on Linux.
   - A request ends when its time is over, the agent stops, access is revoked, or the vault locks.
+  - The time is 3 minutes, less than the agents wait themselves: by default, the current Codex waits 5 minutes, and Claude Code at least 30 for a local server. A cancelled call ends the request at once. An agent that gives up without saying so leaves it until its time is over. If a change was approved but nobody read its outcome, the next prompt for it says so, as on a Mac.
   - Requests of agents have their own limit and their own pause after refusals. Otherwise an agent could hold up the user's own commands.
   - While a vault without a chip is locked, the agent is told so, and the user opens it with `secret approve`.
   - Not on a Mac: its service refuses these messages.
