@@ -10,15 +10,16 @@ package struct Caller {
   /// Stays with that process, even if its number is used again. Nil before Linux 6.5.
   private let handle: FileHandle?
 
-  /// Accepts only the installed program, which alone gets this group from the kernel.
-  package init(_ socket: Int32, group: gid_t) throws {
+  /// Accepts only the installed program, which alone gets this group from the kernel. Only tests, which
+  /// connect within one process, leave out the group.
+  package init(_ socket: Int32, group: gid_t?) throws {
     var process: pid_t = 0
     var uid: uid_t = 0
     var gid: gid_t = 0
-    guard secret_peer(socket, &process, &uid, &gid) == 0, gid == group, group != 0,
-      // Every program of a member of this group could look like the real one.
-      secret_peer_has_group(socket, group) == 0
-    else { throw Denied("Only the installed secret can use the service") }
+    let refused = Denied("Only the installed secret can use the service")
+    guard secret_peer(socket, &process, &uid, &gid) == 0 else { throw refused }
+    // Every program of a member of this group could look like the real one.
+    if let group, group == 0 || gid != group || secret_peer_has_group(socket, group) != 0 { throw refused }
     (self.uid, self.process) = (uid, process)
     let fd = secret_peer_pidfd(socket)
     handle = fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)

@@ -6,6 +6,10 @@
 
 // A new local socket, which programs that this one starts do not inherit.
 int secret_socket(void);
+// The next connection of a listening socket, also not inherited.
+int secret_accept(int socket);
+// For one that somebody else opened. 0 if that worked.
+int secret_close_on_exec(int file);
 // The process at the other end, as the kernel recorded it at connect() or listen(). 0 if known.
 int secret_peer(int socket, pid_t *pid, uid_t *uid, gid_t *gid);
 // Whether the other end's supplementary groups had this one: 1 or 0, or -1 if that cannot be told.

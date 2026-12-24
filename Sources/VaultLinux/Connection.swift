@@ -8,6 +8,9 @@ package final class Connection: @unchecked Sendable {
   /// The other end closed the connection.
   struct Closed: Error {}
   struct TooSlow: Error {}
+  struct NotRunning: Error, CustomStringConvertible {
+    let description = "The secret service is not running. Run secret service status"
+  }
 
   package let socket: Int32
 
@@ -23,7 +26,7 @@ package final class Connection: @unchecked Sendable {
     guard try withAddress(path, { Foundation.connect(connection.socket, $0, $1) }) == 0 else {
       switch errno {
       case EPERM, EACCES: throw Denied(Program.sandboxed)
-      default: throw Failure("The secret service is not running. Run secret service status")
+      default: throw NotRunning()
       }
     }
     var process: pid_t = 0

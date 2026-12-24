@@ -19,6 +19,10 @@
 
 int secret_socket(void) { return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0); }
 
+int secret_accept(int socket) { return accept4(socket, NULL, NULL, SOCK_CLOEXEC); }
+
+int secret_close_on_exec(int file) { return fcntl(file, F_SETFD, FD_CLOEXEC); }
+
 int secret_peer(int socket, pid_t *pid, uid_t *uid, gid_t *gid) {
     struct ucred peer;
     socklen_t size = sizeof(peer);

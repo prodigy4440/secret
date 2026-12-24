@@ -32,7 +32,7 @@ import PackageDescription
       // Only for Integration/linux.sh.
       .executableTarget(
         name: "linux-check", dependencies: ["LinuxCalls", "VaultLinux"], path: "Integration/linux",
-        exclude: ["attack.c", "evil.c"]),
+        exclude: ["Dockerfile", "attack.c", "evil.c"]),
       .testTarget(
         name: "VaultLinuxTests", dependencies: ["LinuxCalls", "VaultCore", "VaultLinux", "VaultTesting"]),
     ]

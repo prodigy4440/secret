@@ -2,7 +2,8 @@ import Foundation
 import LinuxCalls
 import VaultCore
 
-/// The first and last thing that the installed `secret` does with its special group.
+/// What the installed `secret` does with its special group. Every start calls `prepare` first, and then
+/// `connect`, or `giveUpGroup` if it needs no service. Until then it must not start another program.
 package enum Program {
   /// All that this program itself needs to know. Libraries read other variables, some of which name
   /// files to load.
