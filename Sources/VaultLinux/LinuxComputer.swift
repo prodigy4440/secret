@@ -10,6 +10,10 @@ package struct LinuxComputer: Computer {
 
   package init(hasChip: Bool) { self.hasChip = hasChip }
 
+  // Only tests replace these two.
+  var bus: @Sendable () throws -> SystemBus = { try SystemBus(seconds: 0.5) }
+  var clock: @Sendable (clockid_t) -> Double = Service.seconds
+
   /// The first process of the caller's session decides, because every program in the terminal has it.
   package func terminal(of process: Int32) -> Terminal? {
     guard let own = Self.facts(process), let first = Self.facts(own.leader), own.device != 0,
@@ -36,14 +40,16 @@ package struct LinuxComputer: Computer {
     return (leader, device, String(fields[19]))
   }
 
-  /// Not known yet, so nothing is covered by an earlier approval.
-  package func isPresent(_ uid: UserID) -> Bool? { nil }
+  package func isPresent(_ uid: UserID) -> Bool? {
+    guard let sessions = try? Presence.sessions(of: uid, bus()) else { return nil }
+    return Presence.isPresent(sessions)
+  }
 
   package func secondsAsleep() -> Double {
     // The clock that stops during sleep comes first. Otherwise it can be ahead on a computer that never
     // slept.
-    let awake = Service.seconds(CLOCK_MONOTONIC)
-    return max(0, Service.seconds(CLOCK_BOOTTIME) - awake)
+    let awake = clock(CLOCK_MONOTONIC)
+    return max(0, clock(CLOCK_BOOTTIME) - awake)
   }
 }
 
@@ -51,7 +57,7 @@ extension Service {
   /// Keeps counting during sleep, and cannot be moved by changing the date.
   package static func clock() -> Double { seconds(CLOCK_BOOTTIME) }
 
-  fileprivate static func seconds(_ clock: clockid_t) -> Double {
+  @Sendable static func seconds(_ clock: clockid_t) -> Double {
     var time = timespec()
     clock_gettime(clock, &time)
     return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9

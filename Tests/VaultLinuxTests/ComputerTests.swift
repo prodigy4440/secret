@@ -61,8 +61,7 @@ final class ComputerTests: XCTestCase {
     XCTAssertNil(LinuxComputer.facts(in: ""))
   }
 
-  func testSleepAndPresence() {
-    XCTAssertNil(computer.isPresent(getuid()), "nobody can tell yet")
+  func testTheClocks() {
     XCTAssertGreaterThanOrEqual(computer.secondsAsleep(), 0)
     XCTAssertLessThan(abs(computer.secondsAsleep() - computer.secondsAsleep()), 1)
     let before = Service.clock()
