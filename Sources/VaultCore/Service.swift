@@ -431,9 +431,7 @@ package final class Service: @unchecked Sendable {
     switch change {
     case .create: throw Failure("Unsupported message")
     case .signing(let key, let handle):
-      guard try vault.hasChip(uid: peer.uid) else {
-        throw Failure("\(Words.approverAtStart) needs a security chip")
-      }
+      guard try vault.hasChip(uid: peer.uid) else { throw Failure("Touch ID needs a security chip") }
       guard key.count == 65, (1...4096).contains(handle.count) else {
         throw Failure("Unsupported message")
       }

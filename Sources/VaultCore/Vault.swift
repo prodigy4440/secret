@@ -610,7 +610,7 @@ package struct Vault: Sendable {
 
   package func enroll(_ keys: UserKeys, uid: UserID) throws {
     guard !plain.files.exists(folder(Self.sealedName, uid)) else {
-      throw Failure("Entries exist. Replace only the \(Words.approvalKey)")
+      throw Failure("Entries exist. Replace only the Touch ID key")
     }
     try plain.enroll(keys, uid: uid)
     known.lock.withLock { known.users[uid] = nil }
@@ -657,8 +657,7 @@ package struct Vault: Sendable {
     guard settings.signing != nil else {
       throw Failure(
         way == .removeSigning
-          ? "\(Words.approverAtStart) is not set up"
-          : "The passphrase is the only way to approve. Set up \(Words.approver) first")
+          ? "Touch ID is not set up" : "The passphrase is the only way to approve. Set up Touch ID first")
     }
   }
 

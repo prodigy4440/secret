@@ -451,7 +451,7 @@ extension Places {
   private func acceptUnusable(_ entries: [BackupEntry], toLogin: Bool) throws {
     guard !entries.isEmpty else { return }
     print(
-      "\(Words.approverAtStart) is unavailable. Until it works, secret cannot use these entries on this \(Words.computer):"
+      "\(Words.approving) is unavailable. Until it works, secret cannot use these entries on this \(Words.computer):"
     )
     for entry in entries { print("  \(entry.name)\(entry.protection(toLogin: toLogin))") }
     try Self.accept("Type yes to restore anyway: ")
