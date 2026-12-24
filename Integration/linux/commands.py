@@ -200,7 +200,6 @@ def prepare():
     KEYS.mkdir(exist_ok=True)
     KEYS.chmod(0o755)
     root("clang", "-shared", "-fPIC", "-o", DEVICES, str(PRETEND / "devices.c"), "-ldl")
-    pathlib.Path("/etc/ld.so.preload").write_text(DEVICES + "\n")
     for script in ("keys.py", "scan.py"):
         started.append(subprocess.Popen(["/usr/bin/python3", str(PRETEND / script)], stdout=subprocess.DEVNULL))
     folder = pathlib.Path("/etc/systemd/system/fprintd.service.d")
@@ -218,6 +217,9 @@ def prepare():
     (KEYS / "scan").unlink(missing_ok=True)
     if enrolling.returncode:
         raise SystemExit("fprintd did not learn the finger")
+    # Only after fprintd has started, which stays because of `-t`. It uses more of libudev than the pretend part
+    # has, so with that it crashes when it starts, depending on the compiler and on whether a key is plugged in.
+    pathlib.Path("/etc/ld.so.preload").write_text(DEVICES + "\n")
 
 
 def install():
