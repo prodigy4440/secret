@@ -158,7 +158,8 @@ static void one_command(wchar_t *line) {
       if (names[i][0]) print_text(GetDlgItem(window, 100 + i), names[i]);
   } else if (!wcscmp(command, L"click")) {
     HWND button = wait_for(_wtoi(rest), 20);
-    if (button) PostMessageW(button, BM_CLICK, 0, 0);
+    // Returns once the window has seen it, so that nobody reads the old question again.
+    if (button) SendMessageW(button, BM_CLICK, 0, 0);
   } else if (!wcscmp(command, L"early")) {
     // As soon as the button is there, and not only once it may be pressed.
     for (int i = 0; i < 2000; i++, Sleep(5)) {

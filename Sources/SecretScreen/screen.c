@@ -90,13 +90,16 @@ static int read_question(uint32_t milliseconds) {
 static HFONT font, large;
 static int scale(int size) { return MulDiv(size, (int)GetDpiForWindow(window), 96); }
 
+static HWND control(int number) { return GetDlgItem(window, number); }
+
 static void finish(uint8_t how) {
   if (outcome) return;
   outcome = how;
+  // Shows that it was accepted, until the next question.
+  for (int i = HELLO; i <= CONFIRM; i++)
+    if (control(i)) EnableWindow(control(i), FALSE);
   SetEvent(answered);
 }
-
-static HWND control(int number) { return GetDlgItem(window, number); }
 
 static HWND add(const wchar_t *kind, const wchar_t *text, DWORD style, int number) {
   return CreateWindowExW(
@@ -191,7 +194,6 @@ static void take_passphrase(void) {
   } else {
     typed_count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, first, count, typed, sizeof typed, NULL, NULL);
     SetWindowTextW(control(NOTE), L"Checking the passphrase\x2026");
-    EnableWindow(control(PASSPHRASE), FALSE);
     finish(typed_count > 0 ? TYPED : CANCELLED);
   }
   SecureZeroMemory(first, sizeof first);

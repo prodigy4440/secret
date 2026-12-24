@@ -160,7 +160,7 @@ func attackScreen() {
     ("nothing", [0]), ("too short", [4] + group.prefix(4)),
     ("too long", [255] + [UInt8](repeating: 48, count: 255)), ("two letters", [2] + Array("BA".utf8)),
     ("a group", [UInt8(group.count)] + group), ("other signs", [8] + Array("S-1-5-x ".utf8)),
-    ("a zero", [8] + Array("S-1-5\u{0}-1".utf8)), ("a program", [UInt8(program.count)] + program),
+    ("a zero", [15] + Array("S-1-5-32-544\u{0}-1".utf8)), ("a program", [UInt8(program.count)] + program),
     ("nobody", [28] + Array("S-1-5-21-1111-2222-3333-4444".utf8)), ("half", [40, 83]),
   ]
   for (name, bytes) in messages {

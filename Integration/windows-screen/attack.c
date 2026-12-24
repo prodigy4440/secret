@@ -512,7 +512,7 @@ int wmain(int count, wchar_t **words) {
     if (!read_wanted()) return 1;
     printf("holding\n");
     fflush(stdout);
-    Sleep(60000);
+    Sleep(600000);
     return wanted[0].length == 0;
   }
   if (count > 2 && !wcscmp(words[1], L"limited")) return limited(count, words);

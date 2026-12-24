@@ -112,7 +112,9 @@ Set-Service-Words 'attack-screen'
 try { Until { (Get-Content "$data\log.txt" -Raw -ErrorAction SilentlyContinue) -match 'screen attacked' } 200 } catch {}
 $lines = @(Get-Content "$data\log.txt" | Where-Object { $_ -match '^screen .*:' })
 $lines | ForEach-Object { "        $_" }
-Result "it starts nothing for a wrong message" ($lines.Count -eq 10 -and -not ($lines -notmatch ': (closed|30)$')) "$($lines.Count) messages"
+# Only what looks like a user's number is looked for at all.
+$right = @($lines | Where-Object { $_ -match $(if ($_ -match '^screen (a group|nobody):') { ': 30$' } else { ': closed$' }) })
+Result "it starts nothing for a wrong message" ($lines.Count -eq 10 -and $right.Count -eq 10) "$($right.Count) of $($lines.Count) messages"
 Result 'it still runs, alone' ((Get-Service $small).Status -eq 'Running' -and (Screens) -eq 1) "$(Screens) programs"
 Until { (Get-Service $service).Status -eq 'Stopped' } 60
 Set-Service-Words 'service software nobody'
