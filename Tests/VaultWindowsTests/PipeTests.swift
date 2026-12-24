@@ -30,7 +30,6 @@ final class PipeTests: XCTestCase {
     try vault.enroll(
       UserKeys(
         signing: user.signing.publicKey.x963Representation, signingHandle: Data("signing".utf8),
-        signingKind: .windowsHello,
         unlocking: chip.unlocking, unlockingHandle: chip.handle), uid: accounts.number(for: me))
   }
   override func tearDown() {
@@ -148,6 +147,8 @@ final class PipeTests: XCTestCase {
 
   func testAClosedConnectionEndsItsQuestion() throws {
     try add("app/key")
+    try vault.replaceSigning(
+      user.signing.publicKey.x963Representation, handle: Data("hello".utf8), kind: .windowsHello, uid: 1000)
     var pipe: VaultWindows.Pipe? = try raw()
     try pipe!.send(
       Wire.encode(ClientMessage.request(.read(names: ["app/key"], purpose: .show))), seconds: 1)
