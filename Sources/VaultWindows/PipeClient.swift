@@ -45,7 +45,8 @@ extension ServiceClient {
       clock: Service.clock,
       // The service does both itself, because this program could be controlled by another one.
       openVault: { _ in throw Failure(ChipKeys.failed) },
-      askPassphrase: { _ in throw Denied(ServiceClient.noDesktop) }, exchange: connection.exchange)
+      askPassphrase: { _ in throw Denied(ServiceClient.noDesktop) },
+      exchange: { try connection.exchange($0, seconds: Platform.patience($1)) })
     client.seconds = seconds
     client.asks = false
     return client

@@ -1,8 +1,7 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// macOS uses CryptoKit and downloads nothing. Other systems use the same functions from Swift Crypto,
-// and Windows has no commands yet.
+// macOS uses CryptoKit and downloads nothing. Other systems use the same functions from Swift Crypto.
 #if os(macOS)
   let dependencies: [Package.Dependency] = []
   let crypto: [Target.Dependency] = []
@@ -62,7 +61,11 @@ import PackageDescription
         }),
       // The isolated service, its connection, files and keys.
       .target(name: "VaultWindows", dependencies: ["VaultCore", "WindowsCalls"] + crypto),
-      // Stands in for the commands in Integration/windows.ps1.
+      .executableTarget(
+        name: "secret", dependencies: ["VaultCore", "VaultWindows"],
+        // Only for the login Keychain. NoKeychain.swift takes their place.
+        exclude: ["Move.swift", "Import.swift"]),
+      // The parts for Integration/windows.ps1 that no command has.
       .executableTarget(
         name: "windows-check", dependencies: ["VaultCore", "VaultWindows", "WindowsCalls"],
         path: "Integration/windows"),
