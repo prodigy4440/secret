@@ -47,6 +47,32 @@ package enum SecurityKey {
   }
 
   /// Only the long form, so that a key has one spelling. Fails for a point that is not on the curve.
+  /// What the key signs of the statement. The tools of a system want only this hash.
+  package static func hash(of statement: Data) -> Data {
+    Data(SHA256.hash(data: clientData(for: statement)))
+  }
+
+  /// The public key and the credential's ID from the `authenticatorData` of a new credential. The encoding of
+  /// a key is fixed for authenticators, so anything else is refused. Whether it works shows its first
+  /// signature, which the service checks.
+  package static func created(_ authenticatorData: Data) -> (key: Data, credential: Data)? {
+    let data = [UInt8](authenticatorData)
+    // The relying party, the flags and the counter as always, then the model and the length of the ID.
+    guard data.count > 55, data[..<32].elementsEqual(SHA256.hash(data: Data(relyingParty.utf8))),
+      // Touched, with a credential, and without anything after it.
+      data[32] & 0xc1 == 0x41
+    else { return nil }
+    let end = 55 + Int(data[53]) << 8 + Int(data[54])
+    // A map of five: elliptic curve, ES256, P-256, then the two halves of the point.
+    let start: [UInt8] = [0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]
+    let middle: [UInt8] = [0x22, 0x58, 0x20]
+    guard (1...maximumID).contains(end - 55), data.count == end + 77,
+      data[end..<end + 10].elementsEqual(start), data[(end + 42)..<(end + 45)].elementsEqual(middle)
+    else { return nil }
+    let key = Data([4]) + data[(end + 10)..<(end + 42)] + data[(end + 45)...]
+    return isKey(key) ? (key, Data(data[55..<end])) : nil
+  }
+
   static func isKey(_ key: Data) -> Bool {
     key.count == 65 && key.first == 4 && (try? P256.Signing.PublicKey(x963Representation: key)) != nil
   }

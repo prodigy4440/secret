@@ -35,6 +35,36 @@ final class SecurityKeyTests: XCTestCase {
       statement: statement ?? self.statement, by: record(key, kind: kind ?? key.kind))
   }
 
+  func testTheKeyOfANewCredential() throws {
+    let good = key.create()
+    let found = try XCTUnwrap(SecurityKey.created(good))
+    XCTAssertEqual(found.key, key.publicKey)
+    XCTAssertEqual(found.credential, key.credential)
+    XCTAssertNil(SecurityKey.created(Data()))
+    XCTAssertNil(SecurityKey.created(good.dropLast()))
+    XCTAssertNil(SecurityKey.created(good + [0]))
+    let model = 37..<53, point = (good.count - 67)..<(good.count - 35), end = (good.count - 32)..<good.count
+    for index in good.indices where !model.contains(index) && !(33..<37).contains(index) {
+      var bad = good
+      // Not the flag for a verified user, which may be there.
+      bad[index] ^= index == 32 ? 0x81 : 1
+      let changed = SecurityKey.created(bad)
+      if (55..<55 + key.credential.count).contains(index) {
+        XCTAssertNotEqual(changed?.credential, key.credential)
+      } else {
+        // Almost no changed point is on the curve.
+        XCTAssertNil(changed, "\(index) \(point.contains(index) || end.contains(index))")
+      }
+    }
+    key.relyingParty = "example.com"
+    XCTAssertNil(SecurityKey.created(key.create()))
+  }
+
+  func testTheHashForTheTools() {
+    XCTAssertEqual(
+      SecurityKey.hash(of: statement), Data(SHA256.hash(data: SecurityKey.clientData(for: statement))))
+  }
+
   func testARightAnswerIsAccepted() throws {
     for _ in 0..<50 {
       XCTAssertTrue(try accepts(key))

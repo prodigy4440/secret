@@ -1,6 +1,7 @@
 import Foundation
 
 @testable import VaultCore
+@testable import VaultTesting
 #if canImport(VaultMac)
   @testable import VaultMac
 #endif
