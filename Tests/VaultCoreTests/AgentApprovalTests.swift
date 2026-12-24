@@ -154,7 +154,7 @@ final class AgentApprovalTests: ServiceTestCase {
     for text in ["attempt", "approved", "success"] {
       XCTAssertTrue(String(decoding: history, as: UTF8.self).contains(text), text)
     }
-    for data in try [shown, history] + files().map({ try Data(contentsOf: $0) }) {
+    for data in try [shown, history] + files().map({ try Data(disk: $0) }) {
       XCTAssertNil(data.range(of: Data(token.utf8)))
     }
   }
