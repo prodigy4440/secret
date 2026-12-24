@@ -324,13 +324,13 @@ if ($Part -eq 'press') {
       $element = [Windows.Automation.AutomationElement]::FromHandle($window)
       $inside = @($element.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition))
       "  UI Automation reads $($inside.Count) parts"
-      foreach ($part in $inside) {
-        $kind = $part.Current.ControlType.ProgrammaticName -replace 'ControlType.'
-        "    ${kind}: $($part.Current.Name -replace '\s+', ' ')"
+      foreach ($piece in $inside) {
+        $kind = $piece.Current.ControlType.ProgrammaticName -replace 'ControlType.'
+        "    ${kind}: $($piece.Current.Name -replace '\s+', ' ')"
       }
-      foreach ($part in $inside) {
-        if ($part.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) {
-          try { $part.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('z'); '  writes into a field: YES' } catch { "  writes into a field: no, $($_.Exception.InnerException.GetType().Name)" }
+      foreach ($piece in $inside) {
+        if ($piece.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) {
+          try { $piece.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('z'); '  writes into a field: YES' } catch { "  writes into a field: no, $($_.Exception.InnerException.GetType().Name)" }
         }
       }
       $button = $inside | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.Name -match 'Cancel|Close' } | Select-Object -First 1

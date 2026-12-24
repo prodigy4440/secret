@@ -185,7 +185,7 @@ static int visit(void) {
   ask("the other user on the pipe for one user", ONLY, 0, NULL, NULL);
   ask("the administrators' pipe, started as an administrator", ADMIN, 0, NULL, NULL);
   // What User Account Control gives the programs of an administrator: the same user, without the rights.
-  HANDLE own, weak, copy;
+  HANDLE own = NULL, weak = NULL, copy = NULL;
   BYTE group[SECURITY_MAX_SID_SIZE];
   DWORD size = sizeof group;
   CreateWellKnownSid(WinMediumLabelSid, NULL, group, &size);
