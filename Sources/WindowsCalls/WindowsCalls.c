@@ -34,6 +34,15 @@ uint32_t win_protect_process(void) {
     : failed();
 }
 
+uint32_t win_limit_own_process(win_text sddl) {
+  PSECURITY_DESCRIPTOR access;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(TEXT16(sddl), SDDL_REVISION_1, &access, NULL))
+    return failed();
+  uint32_t error = SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, access) ? 0 : failed();
+  LocalFree(access);
+  return error;
+}
+
 // Identity
 
 static uint32_t token_info(HANDLE token, TOKEN_INFORMATION_CLASS kind, void **info) {

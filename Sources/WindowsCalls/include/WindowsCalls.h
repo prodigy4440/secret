@@ -26,6 +26,8 @@ enum {
 /// Keeps values out of Windows' reports about crashes, and loads libraries only from this program's folder
 /// and from Windows' own.
 uint32_t win_protect_process(void);
+/// Who may open this process from now on.
+uint32_t win_limit_own_process(win_text sddl);
 
 // Identity
 

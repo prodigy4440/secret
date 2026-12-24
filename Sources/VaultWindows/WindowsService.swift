@@ -40,6 +40,12 @@ package enum WindowsService {
     _ make: @escaping () throws -> any ServicePart
   ) throws {
     try protectProcess()
+    // Only the system may open this process. A helper that a website has taken over has the same account, and
+    // its low level alone does not keep it from ending this one: Windows counts that as neither reading nor
+    // writing. Without the last part, the account could always change this.
+    guard win_limit_own_process(wide("D:P(A;;GA;;;SY)(A;;0x100000;;;OW)")) == 0 else {
+      throw Failure("Windows does not protect this program")
+    }
     account = (name, sid)
     self.make = make
     let error = win_service_run(

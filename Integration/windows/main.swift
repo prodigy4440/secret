@@ -89,6 +89,14 @@ do {
       try WebHost(words: arguments[1], maximum: Int(arguments[2])!)
     }
     exit(0)
+  case "open-web-service" where arguments.count == 3:
+    // With the access that Windows gives by itself, to see that the spy notices it.
+    try WindowsService.run(name: WebAccount.name, sid: WebAccount.sid) {
+      let usual = Array("D:(A;;GA;;;SY)(A;;GA;;;\(WebAccount.sid))".utf16) + [0]
+      guard win_limit_own_process(usual) == 0 else { throw Failure("Cannot open this program") }
+      return try WebHost(words: arguments[1], maximum: Int(arguments[2])!)
+    }
+    exit(0)
   case "web-helper" where arguments.count == 2: try WebHelper.serve(arguments[1])
   case "web-spy" where arguments.count == 2: spy(arguments[1])
   case "arguments" where arguments.count > 1:
@@ -264,12 +272,8 @@ func spy(_ number: String) -> Never {
     for number in stride(from: DWORD(4), to: 100_000, by: 4) where number != GetCurrentProcessId() {
       for right in rights {
         if let handle = open(right, number) {
-          // Ending another program (0x1) is noise: it reaches none of its data, and across the same user
-          // Windows often allows it. Only reading, writing, a thread, its handles or its rights are a reach.
-          if !(kind == "process" && right == 0x1) {
-            found.append(
-              "\(kind) \(kind == "process" ? image(number) : "") right \(String(right, radix: 16))")
-          }
+          found.append(
+            "\(kind) \(kind == "process" ? image(number) : "") right \(String(right, radix: 16))")
           CloseHandle(handle)
         } else if GetLastError() == ERROR_ACCESS_DENIED {
           if right == rights[0] { closed += 1 }
@@ -284,9 +288,9 @@ func spy(_ number: String) -> Never {
   let programs = open("process", [0x1, 0x2, 0x8, 0x10, 0x20, 0x40, 0x400, 0x40000]) {
     OpenProcess($0, false, $1)
   }
-  // Stop, change its registers, let it use another token, change the rights. Reading the registers is
+  // End, stop, change its registers, let it use another token, change the rights. Reading the registers is
   // possible, as Commands.c says.
-  let threads = open("thread", [0x2, 0x10, 0x80, 0x40000]) { OpenThread($0, false, $1) }
+  let threads = open("thread", [0x1, 0x2, 0x10, 0x80, 0x40000]) { OpenThread($0, false, $1) }
   func text(_ text: String) -> [UInt16] { Array(text.utf16) + [0] }
   // Would get the next request instead of the service.
   let false1 = CreateNamedPipeW(text("\\\\.\\pipe\\SecretWeb"), 3, 0, 255, 0, 0, 0, nil)

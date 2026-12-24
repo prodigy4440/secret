@@ -419,9 +419,9 @@ New-Service $web -StartupType Manual -BinaryPathName "`"$installed\windows-check
 & sc.exe config $web obj= "NT SERVICE\$web" | Write-Output
 & sc.exe sidtype $web unrestricted | Write-Output
 & sc.exe privs $web SeChangeNotifyPrivilege | Write-Output
-function Web-Starts([string]$words = 'web-helper 64') {
+function Web-Starts([string]$words = 'web-helper 64', [string]$command = 'web-service') {
   if ((Get-Service $web).Status -eq 'Running') { Stop-Service $web }
-  & sc.exe config $web binPath= "\`"$installed\windows-check.exe\`" web-service $words" | Out-Null
+  & sc.exe config $web binPath= "\`"$installed\windows-check.exe\`" $command $words" | Out-Null
   & sc.exe start $web | Out-Null
   Until { (Get-Service $web).Status -in 'Running', 'Stopped' } 60
   (Get-Service $web).Status -eq 'Running'
@@ -610,6 +610,10 @@ $false1.Dispose()
 # A helper that a website has taken over. Two of them, which also try each other.
 $null = Web-Starts 'web-spy 64'
 Expect 'a taken over helper reaches nothing else' '^web: (fetched 200 spied on \d\d+ programs and \d\d+ threads, found nothing( \| )?){2}$' "GET $url/ 2"
+# The same without the protection of the service's own process, which only its number identifies.
+$null = Web-Starts 'web-spy 64' 'open-web-service'
+$itself = (Get-CimInstance Win32_Service -Filter "Name='$web'").ProcessId
+Expect 'without its protection, that helper could end the service' "^web: fetched 200 spied on .*process $itself \S+ right 1(,|\s|$)" "GET $url/ 1"
 Get-CimInstance Win32_Process | Where-Object SessionId -eq 0 | ForEach-Object { "$($_.ProcessId) $($_.Name)" } | Out-String -Width 500 | ForEach-Object { $_ -replace '\s*\n', '; ' }
 Stop-Service $web
 & sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
