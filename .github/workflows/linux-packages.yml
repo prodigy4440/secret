@@ -1,5 +1,5 @@
 name: Linux packages
-# Builds and tests them. Nothing here publishes anything.
+# Builds and tests them. Nothing here publishes anything. release.yml publishes the packages of its own run.
 on:
   pull_request:
     paths: [Linux/**, LinuxPackages/**, Sources/**, Integration/install*, Integration/linux/**, Package.*, .github/workflows/linux-packages.yml]
@@ -7,6 +7,7 @@ on:
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
