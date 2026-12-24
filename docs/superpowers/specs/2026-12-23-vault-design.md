@@ -206,7 +206,7 @@ Every file starts with one readable line, followed by AES-256-GCM data that also
 | `kind` | `password`, `broker`, `code`, `decoy`. Reserved: `ssh-key`, `certificate`, `recovery-codes` |
 | `mode`, `minutes` | How it is opened |
 | `programs` | Allowed programs |
-| `sites` | Reserved for v0.10.0. Not set or shown now |
+| `sites` | Reserved for v0.9.0. Not set or shown now |
 
 - `mode`, `minutes` and `programs` are stored twice: with the value, where a change needs the value to be opened and therefore an approval, and in the note. **The stricter one applies.** Tightening writes only the note. Loosening needs an approval and writes both. The other details are stored only with the value.
   - Stricter means: `ask` before `session` before `open`, the smaller number of minutes, and only the programs in both lists. A missing mode inside means `ask`. A missing list of programs means no limit.
