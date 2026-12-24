@@ -127,4 +127,146 @@ final class ServiceClientTests: ServiceTestCase {
     connections.closeAll()
     XCTAssertEqual(closed.count, Connections.maximum + 1)
   }
+
+  /// A client whose service gives these answers, in this order.
+  private func client(answers: [ServiceMessage]) -> ServiceClient {
+    var rest = answers
+    return ServiceClient(
+      clock: { 0 }, openVault: { _ in Data(count: 32) }, askPassphrase: { _ in Data() },
+      exchange: { _, _ in try Wire.encode(rest.removeFirst()) })
+  }
+  private func perform(_ answers: ServiceMessage..., warn: @escaping (String) -> Void = { _ in }) throws
+    -> ServiceMessage
+  {
+    let client = client(answers: answers)
+    client.warn = warn
+    let unneeded = Failure("Not needed")
+    return try client.perform(.check, prove: { _, _ in throw unneeded }, unlock: { _, _ in throw unneeded })
+  }
+
+  func testAVaultThatStaysLockedIsAnError() {
+    let locked = ServiceMessage.locked([VaultLock(lock: Data([1]), unlockingHandle: Data([2]))])
+    XCTAssertThrowsError(try client(answers: [locked, .done, locked]).send(list)) {
+      XCTAssertEqual(($0 as? Failure)?.description, "The vault could not be opened")
+    }
+    XCTAssertEqual(
+      try client(answers: [locked, .failed("no", denied: true)]).send(list), .failed("no", denied: true))
+  }
+
+  func testARefusalIsNotAFailure() {
+    XCTAssertThrowsError(try perform(.failed("made-up reason", denied: true))) {
+      XCTAssertEqual(($0 as? Denied)?.description, "made-up reason")
+    }
+    XCTAssertThrowsError(try perform(.failed("made-up reason", denied: false))) {
+      XCTAssertEqual(($0 as? Failure)?.description, "made-up reason")
+    }
+  }
+
+  func testAWarningIsShownAndTheAnswerStillCounts() throws {
+    var shown: [String] = []
+    XCTAssertEqual(try perform(.warning("made-up note", .done)) { shown.append($0) }, .done)
+    XCTAssertThrowsError(
+      try perform(.warning("another note", .failed("no", denied: true))) { shown.append($0) }
+    ) { XCTAssertTrue($0 is Denied) }
+    XCTAssertEqual(shown, ["made-up note", "another note"])
+  }
+
+  /// However many somebody asks for, everything else waits for one at most.
+  func testListsOfAUserNeverRunAtTheSameTime() throws {
+    let lock = NSLock()
+    var running = 0
+    var most = 0
+    let another = DispatchSemaphore(value: 0)
+    connections = Connections(service: service) { _, _, reply in
+      let isFirst = lock.withLock { () -> Bool in
+        running += 1
+        most = max(most, running)
+        return running == 1
+      }
+      // Gives another one the time to begin. If one does, this goes on at once.
+      if isFirst { _ = another.wait(timeout: .now() + 0.5) } else { another.signal() }
+      lock.withLock { running -= 1 }
+      reply(Data())
+    }
+    let all = DispatchGroup()
+    for request in [ServiceRequest.list(after: ""), .grants(after: ""), .history(skip: 0)] {
+      let peer = Peer(uid: 501, connection: UUID())
+      XCTAssertTrue(connections.admit(peer, close: {}))
+      let message = try Wire.encode(ClientMessage.request(request))
+      all.enter()
+      // Each from its own thread, like the connections of a real service.
+      Thread.detachNewThread { [connections] in
+        connections!.handle(message, from: peer) { _ in all.leave() }
+      }
+    }
+    XCTAssertEqual(all.wait(timeout: .now() + 60), .success)
+    XCTAssertEqual(most, 1)
+  }
+
+  func testTheServiceLooksWhetherTheUserLeftOnlyWhileThatMatters() throws {
+    let computer = WatchedComputer()
+    service = Service(vault: vault, uptime: { self.now }, computer: computer)
+    connections = Connections(service: service)
+    let peer = Peer(uid: 501, connection: UUID(), process: 101)
+    try add("a")
+    try approve(.limit(name: "a", to: Limits(mode: .session, minutes: 15)))
+    func openSession() throws {
+      let request = read("a")
+      guard case .challenge(let challenge) = try send(.request(request), from: peer) else {
+        return XCTFail("Not asked")
+      }
+      XCTAssertEqual(try send(.proof(proof(challenge, request)), from: peer), .values(["value-one"]))
+    }
+
+    try openSession()
+    // Nothing else asks the service now. Twice, because it must go on while the user is there.
+    for _ in 0..<2 { wait(for: [computer.nextLook()], timeout: 60) }
+    computer.isAway = true
+    wait(for: [computer.noticed], timeout: 60)
+    // Also waits for the end of the look that noticed it.
+    XCTAssertFalse(service.checkPresence())
+    // Only time can show that nothing comes any more. The next look would be after two seconds.
+    let unwanted = computer.nextLook()
+    unwanted.isInverted = true
+    wait(for: [unwanted], timeout: 3)
+
+    computer.isAway = false
+    now += 61
+    try openSession()
+    wait(for: [computer.nextLook()], timeout: 60)
+  }
+}
+
+/// Tells when the service looks at it.
+private final class WatchedComputer: Computer, @unchecked Sendable {
+  let noticed = XCTestExpectation(description: "noticed that the user left")
+  private let lock = NSLock()
+  private var away = false
+  private var look: XCTestExpectation?
+  var isAway: Bool {
+    get { lock.withLock { away } }
+    set { lock.withLock { away = newValue } }
+  }
+  func nextLook() -> XCTestExpectation {
+    let next = XCTestExpectation(description: "looked")
+    lock.withLock { look = next }
+    return next
+  }
+
+  let hasChip = true
+  let usesTouchID = true
+  func terminal(of process: Int32) -> Terminal? { Terminal(leader: 100, started: "1", device: 7) }
+  func secondsAsleep() -> Double {
+    let expected = lock.withLock { () -> XCTestExpectation? in
+      defer { look = nil }
+      return look
+    }
+    expected?.fulfill()
+    return 0
+  }
+  func isPresent(_ uid: UserID) -> Bool? {
+    guard isAway else { return true }
+    noticed.fulfill()
+    return false
+  }
 }
