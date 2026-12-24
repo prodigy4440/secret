@@ -24,6 +24,8 @@ PARTS = {
     "zlib": ("https://github.com/madler/zlib", lambda version: "v" + version),
     "musl": ("https://github.com/kraj/musl", lambda version: "v" + version),
     "mimalloc": ("https://github.com/microsoft/mimalloc", lambda version: "v" + version),
+    # The one before the release, because osv.dev knows nothing about the branches of the releases.
+    "icu": ("https://github.com/unicode-org/icu", lambda version: f"release-{version}-rc"),
 }
 
 
@@ -93,7 +95,7 @@ def later_repairs(history, revision):
 
 lines = [line.split() for line in (here / "weaknesses-reviewed.txt").read_text().splitlines()
          if line.strip() and not line.startswith("#")]
-(_, reviewed_sdk, _, sdk_boringssl), *lines = lines
+(_, reviewed_sdk, _, sdk_boringssl, _, sdk_icu), *lines = lines
 reviewed = {line[0] for line in lines}
 
 found = sdk_parts()
@@ -102,6 +104,7 @@ if found["swift"] != reviewed_sdk:
                      f"{found['swift']}. Check every line again")
 if found["boringssl"]:
     raise SystemExit("FAILED  The SDK now says which BoringSSL it has. Use that")
+found["icu"] = sdk_icu
 crypto, crypto_boringssl = boringssl()
 inside = [(f"{name} {found[name]}", ask({"commit": commit(repository, tag(found[name]))}))
           for name, (repository, tag) in PARTS.items()]

@@ -7,7 +7,8 @@
 # It also names the BoringSSL inside, which the SDK itself does not say. To find it for a new SDK, look for
 # BORINGSSL_VERSION in swift-ci/sdks/static-linux/scripts/fetch-source.sh of github.com/swiftlang/swift-docker,
 # at the date of the SDK, and compare include/openssl with the one in the SDK. They have to be the same.
-SDK 6.4.4-RELEASE BoringSSL 817ab07ebb53da35afea409ab9328f578492832d
+# ICU is the same case. Its version is in unicode/uvernum.h of the SDK.
+SDK 6.4.4-RELEASE BoringSSL 817ab07ebb53da35afea409ab9328f578492832d ICU 76
 #
 # For whoever publishes: BoringSSL has no list of its weaknesses, and osv.dev knows almost none. The script
 # looks for names of weaknesses in its later changes, so one that was repaired without a name stays unnoticed.
@@ -108,3 +109,6 @@ CVE-2024-56406  about Perl, which builds BoringSSL on Windows
 # musl.
 CVE-2025-26519  not in the program: it never calls iconv
 CVE-2026-107891  not in the program: it never calls regcomp
+
+# Not in the program: a tool of ICU that makes its data files.
+CVE-2025-5222  only in genrb
