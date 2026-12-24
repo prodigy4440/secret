@@ -584,12 +584,20 @@ if systemctl is-active --quiet systemd-logind; then
   # What gdm really does: it opens the session without a name. Then only GNOME's own unit tells.
   session unnamed wayland "" seat0
   expect "at a desktop without a name" unknown "$(present)"
-  root systemd-run --quiet --collect --machine="$user@.host" --user --slice=session.slice \
-    --unit=org.gnome.Shell@wayland.service sleep 600
+  # In this folder it also replaces the real one, where GNOME is installed.
+  gnome=/run/user/$(id -u "$user")/systemd/user
+  root mkdir -p "$gnome"
+  printf '[Service]\nSlice=session.slice\nExecStart=sleep 600\n' |
+    root tee "$gnome/org.gnome.Shell@wayland.service" >/dev/null
+  root systemctl --machine="$user@.host" --user daemon-reload
+  root systemctl --machine="$user@.host" --user start org.gnome.Shell@wayland.service
   same "unless GNOME runs" here "$(present)"
   lock true
   same "and is not locked" away "$(present)"
   lock false
+  root systemctl --machine="$user@.host" --user stop org.gnome.Shell@wayland.service
+  root rm "$gnome/org.gnome.Shell@wayland.service"
+  same "and has not ended" unknown "$(present)"
   end unnamed
   session other wayland sway seat0
   expect "at a desktop that may not say so" unknown "$(present)"
