@@ -92,12 +92,11 @@ function Receive($pipe, [int]$seconds = 20) {
 
 if ($As -eq 'squatter') {
   # Takes the name before the service starts, and waits for somebody to send something.
-  $pipe = New-Object IO.Pipes.NamedPipeServerStream($service, 'InOut', 10, 'Byte', 'Asynchronous')
-  $rule = New-Object IO.Pipes.PipeAccessRule(
-    (New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'), 'FullControl', 'Allow')
-  $access = $pipe.GetAccessControl()
-  $access.AddAccessRule($rule)
-  $pipe.SetAccessControl($access)
+  $everybody = New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'
+  $access = New-Object IO.Pipes.PipeSecurity
+  $access.AddAccessRule((New-Object IO.Pipes.PipeAccessRule($everybody, 'FullControl', 'Allow')))
+  $pipe = New-Object IO.Pipes.NamedPipeServerStream(
+    $service, 'InOut', 10, 'Byte', 'Asynchronous', 0, 0, $access)
   $connected = $pipe.WaitForConnectionAsync()
   Signal 'squatting'
   Until { Test-Path "$shared\stop-squatting" } 120
@@ -149,7 +148,7 @@ if ($As -eq 'attacker') {
   Refused 'read who may open the folder' $denied { [IO.Directory]::GetAccessControl($data) }
   Refused 'open the folder for everybody' $denied {
     $access = New-Object Security.AccessControl.DirectorySecurity
-    $access.SetSecurityDescriptorSddlForm('D:(A;OICI;FA;;;WD)')
+    $access.SetSecurityDescriptorSddlForm('D:(A;OICI;FA;;;WD)', 'Access')
     [IO.Directory]::SetAccessControl($data, $access)
   }
   Refused 'make a hard link to a file' $denied { [Calls]::Link("$shared\hard", $file) }
@@ -157,7 +156,7 @@ if ($As -eq 'attacker') {
   Result 'swap a folder for a junction' ($LASTEXITCODE -ne 0)
   & cmd /c "rmdir `"$data\users`" 2>nul & mklink /J `"$data\link`" `"$shared`" >nul 2>nul"
   Result 'put a junction into the folder' ($LASTEXITCODE -ne 0)
-  & takeown.exe /f $data 2>$null | Out-Null
+  & cmd /c "takeown /f `"$data`" >nul 2>nul"
   Result 'take over the folder' ($LASTEXITCODE -ne 0)
   Refused 'change the program' $denied { [IO.File]::OpenWrite("$installed\windows-check.exe") }
 
@@ -287,6 +286,7 @@ Write-Output '--- This computer'
 Write-Output "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
 try { Get-Tpm | Select-Object TpmPresent, TpmReady, TpmEnabled | Format-List | Out-String | Write-Output } catch { "Get-Tpm: $_" }
 Write-Output (& $Program chip)
+Write-Output "Tested by $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -replace '-\d+-\d+-\d+-', '-...-')"
 
 Write-Output '--- Install'
 New-Item -ItemType Directory $installed | Out-Null
@@ -296,10 +296,11 @@ Copy-Item "$(Split-Path (Get-Command swiftCore.dll).Source)\*.dll" $installed
 New-Item -ItemType Directory $shared | Out-Null
 & icacls.exe $shared /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 
-# The folder must not exist yet, because any user can make one there first.
-New-Item -ItemType Directory $data | Out-Null
-& icacls.exe $data /setowner '*S-1-5-32-544' | Out-Null
-& icacls.exe $data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${sid}:(OI)(CI)F" | Out-Null
+# Protected from its first moment. It must not exist yet, because any user can make one there first.
+if (Test-Path $data) { throw "$data exists already" }
+$access = New-Object Security.AccessControl.DirectorySecurity
+$access.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$sid)")
+[IO.Directory]::CreateDirectory($data, $access) | Out-Null
 
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 New-Service $service -StartupType Manual -BinaryPathName "`"$installed\windows-check.exe`" service software $me" | Out-Null
@@ -325,8 +326,10 @@ Signal 'stop-squatting'
 Finish-As $squatter 'squatter'
 
 Write-Output '--- The service'
-Result 'the service starts' (Service-Starts) (Why-Not)
+$started = Service-Starts
+Result 'the service starts' $started (Why-Not)
 if (Test-Path "$data\log.txt") { Get-Content "$data\log.txt" }
+if (-not $started) { throw 'Nothing else can be tested without the service' }
 $reply = Client 'add'
 Result 'the user can add an entry' ($reply -eq 'done') $reply
 $reply = Client 'list'
