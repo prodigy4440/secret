@@ -39,15 +39,86 @@ jobs:
         shell: powershell
         run: Integration/trials/hello-attack.ps1
   windows:
-    # Not while a trial is being worked on.
-    if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
+    name: off (${{ matrix.name }})
     strategy:
       fail-fast: false
+      max-parallel: 14
       matrix:
-        # The shared part takes long, because each file is really put on the disk.
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen"]' || '["service", "screen", "vault"]') }}
+        include:
+          - { name: empty-write, part: service }
+          - { name: unknown-vault, part: service }
+          - { name: two-users-one-vault, part: service }
+          - { name: crash-reports, part: service }
+          - { name: crash-heap, part: service }
+          - { name: library-folders, part: service }
+          - { name: stop-waits, part: service }
+          - { name: logged-reason, part: service }
+          - { name: one-chip-key, part: service }
+          - { name: early-key, part: service }
+          - { name: first-pipe, part: service }
+          - { name: remote, part: service }
+          - { name: more-pipes, part: service }
+          - { name: apps, part: service }
+          - { name: low-integrity, part: service }
+          - { name: pipe-owner, part: service }
+          - { name: only-identified, part: service }
+          - { name: anonymous, part: service }
+          - { name: same-user, part: service }
+          - { name: size, part: service }
+          - { name: size-zero, part: service }
+          - { name: time, part: service }
+          - { name: silent, part: service }
+          - { name: account, part: service }
+          - { name: restricted, part: service }
+          - { name: privileges, part: service }
+          - { name: private-files, part: service }
+          - { name: file-owner, part: service }
+          - { name: hard-links, part: service }
+          - { name: links, part: service }
+          - { name: exact-name, part: service }
+          - { name: special-names, part: service }
+          - { name: folder-access, part: service }
+          - { name: file-access, part: service }
+          - { name: tries-again, part: service }
+          - { name: exportable-key, part: service }
+          - { name: shell-age, part: service }
+          - { name: broken-client, part: service }
+          - { name: first-connection, part: service }
+          - { name: one-program, part: service }
+          - { name: client-messages, part: service }
+          - { name: administrators-pipe, part: service }
+          - { name: administrators-both, part: service }
+          - { name: hello-own-account, part: service }
+          - { name: copied-keys, part: service }
+          - { name: one-setup, part: service }
+          - { name: last-confirmation, part: service }
+          - { name: persons-only, part: service }
+          - { name: one-question, part: service }
+          - { name: closed-client, part: service }
+          - { name: stopped-questions, part: service }
+          - { name: hidden-signs, part: service }
+          - { name: administrator-warning, part: service }
+          - { name: key-window-warning, part: service }
+          - { name: small-pipe, part: screen }
+          - { name: small-rights, part: screen }
+          - { name: small-first, part: screen }
+          - { name: small-digits, part: screen }
+          - { name: small-session, part: screen }
+          - { name: small-locked, part: screen }
+          - { name: helper-privileges, part: screen }
+          - { name: helper-group, part: screen }
+          - { name: helper-token, part: screen }
+          - { name: screen-access, part: screen }
+          - { name: screen-left, part: screen }
+          - { name: screen-time, part: screen }
+          - { name: screen-early, part: screen }
+          - { name: screen-clipboard, part: screen }
+          - { name: screen-twice, part: screen }
+          - { name: screen-cancel-key, part: screen }
+          - { name: exact-key, part: screen }
+          - { name: hello-verifies, part: screen }
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -59,6 +130,8 @@ jobs:
         with:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
+      - name: Switch it off
+        run: python Integration/trials/sabotage.py ${{ matrix.name }}
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
@@ -68,7 +141,6 @@ jobs:
         shell: pwsh
         run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
       - name: Test the Windows part
-        if: matrix.part == 'service'
         shell: pwsh
         run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
         timeout-minutes: 5
@@ -78,7 +150,7 @@ jobs:
         run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
         timeout-minutes: 15
       - name: Build what stands in for the person, the key and the attacker
-        if: matrix.part == 'screen'
+        if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'screen'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
@@ -90,14 +162,14 @@ jobs:
           cl %how% /LD Integration\windows-screen\stand-in.c /Fe:programs\secret-stand-in.dll user32.lib bcrypt.lib /link /DEF:Integration\windows-screen\stand-in.def || exit /b 1
           cl %how% /DSECRET_STAND_IN /ISources\WindowsCalls\include Sources\SecretScreen\*.c Sources\WindowsCalls\*.c /Fe:programs\secret-screen-test.exe %libraries% kernel32.lib ncrypt.lib comctl32.lib imm32.lib || exit /b 1
       - name: Ask on the separate screen, and attack it
-        if: matrix.part == 'screen'
+        if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'screen'
         shell: powershell
         run: |
           $built = swift build -c release --show-bin-path
           Integration/windows-screen.ps1 -Program "$built\windows-check.exe" -Screen "$built\secret-screen.exe" -Programs "$PWD\programs" -Pictures "$PWD\pictures"
         timeout-minutes: 20
       # Made-up questions only.
-      - if: always() && matrix.part == 'screen'
+      - if: false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pictures
