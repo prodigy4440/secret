@@ -8,7 +8,6 @@ extension Service {
     var finished: [String] = []
   }
   private static let maximumGrants = 500
-  private static let maximumRunning = 16
   private static let pageSize = 262_144
   private static let historyPart = 2_097_152
 
@@ -170,7 +169,7 @@ extension Service {
     let uid = peer.uid
     let token = try entry.open(with: key)
     try validateBearer(token)
-    guard running[uid, default: 0] < Self.maximumRunning else {
+    guard running[uid, default: 0] < web.maximum else {
       throw Failure("Too many requests are under way")
     }
     let work: () async -> ServiceMessage
