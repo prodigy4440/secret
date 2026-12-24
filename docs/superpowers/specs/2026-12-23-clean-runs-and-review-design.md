@@ -1,6 +1,6 @@
 # Clean runs and credential review (v0.8.1)
 
-Status: rewritten on 2026-12-24 for the vault, waiting for the user's approval. Baseline: v0.8.0 (`ff4fbfe`). It replaces a draft from before the vault, which kept expiry dates in a file of their own.
+Status: approved by the user on 2026-12-24, after a rewrite for the vault. Baseline: v0.8.0 (`ff4fbfe`). It replaces a draft from before the vault, which kept expiry dates in a file of their own.
 
 ## Intent
 
