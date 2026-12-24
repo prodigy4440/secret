@@ -1,6 +1,7 @@
 // Which way of starting a helper works for a service with few rights. Uses the real function, and changes
 // only how it calls Windows.
 #include <windows.h>
+#include <sddl.h>
 #include <stdio.h>
 static int level, detached, desktop, way;
 static DWORD last_code;
