@@ -40,17 +40,7 @@ extension Places {
       // The service writes this prompt. One approval covers both places.
       _ = try request(.export(login: names.count, production: risky, path: target.path))
     }
-    let released = try isolated.map { entry in
-      let (value, isDecoy) = try export(entry.name)
-      var saved = BackupEntry(
-        name: entry.name, value: value, description: entry.description,
-        rule: entry.rule, isolated: true, username: entry.username)
-      saved.limits = entry.limits
-      if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
-      saved.expires = entry.expires
-      saved.isDecoy = isDecoy
-      return saved
-    }
+    let released = try isolated.map(release)
     let all = try (store.readAll(names) + released).sorted { $0.name < $1.name }
     forget()
     guard try loginOnly || entriesToBackUp(besides: names) == isolated else {
@@ -84,10 +74,23 @@ extension Places {
     print("Keep the passphrase safe. The backup cannot be opened without it.")
   }
 
+  /// Only after the user has approved the export.
+  func release(_ entry: IsolatedEntry) throws -> BackupEntry {
+    let (value, isDecoy) = try export(entry.name)
+    var saved = BackupEntry(
+      name: entry.name, value: value, description: entry.description,
+      rule: entry.rule, isolated: true, username: entry.username)
+    saved.limits = entry.limits
+    if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
+    saved.expires = entry.expires
+    saved.isDecoy = isDecoy
+    return saved
+  }
+
   /// v0.7.0 reads up to version 3. Tests without the encrypted vault write the same.
   private static let newestBackup = Platform.sealing ? 4 : 3
 
-  private func entriesToBackUp(besides login: [String]) throws -> [IsolatedEntry] {
+  func entriesToBackUp(besides login: [String]) throws -> [IsolatedEntry] {
     let found: [IsolatedEntry]
     do { found = try entries() } catch {
       throw Failure(

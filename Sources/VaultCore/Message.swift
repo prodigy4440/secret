@@ -7,6 +7,9 @@ import Foundation
 
 /// What a client may ask the service to do. The user ID is never part of a message.
 package enum ServiceRequest: Codable, Equatable {
+  /// In the place of a path for `export`. The user reads it before approving.
+  package static let desktopKeyring = "the keyring of the desktop, where other programs can usually read them"
+
   package enum Purpose: Codable, Equatable {
     case show, copy
     /// Like `show`, when the output does not go to a terminal.

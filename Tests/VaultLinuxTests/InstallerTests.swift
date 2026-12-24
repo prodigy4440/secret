@@ -1,0 +1,123 @@
+import Foundation
+import VaultCore
+import XCTest
+
+@testable import VaultLinux
+
+/// The parts of the installer that need no root. Integration/install.sh tries the whole.
+final class InstallerTests: XCTestCase {
+  private var folder = URL(fileURLWithPath: "/")
+
+  override func setUpWithError() throws {
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  }
+  override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+  // MARK: The computer
+
+  private func refusal(
+    kernel: String = "6.8.0-40-generic", files: Set<String> = ["/run/systemd/system"], version: Int? = 255
+  ) -> String {
+    let computer = SuitableComputer(kernel: kernel, exists: { files.contains($0) }, version: { version })
+    do { try computer.check() } catch { return "\(error)" }
+    return ""
+  }
+
+  func testRefusesUnsuitableComputers() {
+    XCTAssertEqual(refusal(), "")
+    XCTAssertEqual(refusal(version: 250), "")
+    XCTAssertTrue(refusal(kernel: "5.15.167.4-microsoft-standard-WSL2").contains("WSL"))
+    XCTAssertTrue(refusal(files: ["/proc/sys/fs/binfmt_misc/WSLInterop"]).contains("WSL"))
+    XCTAssertTrue(refusal(files: []).contains("needs systemd, which does not run"))
+    XCTAssertTrue(refusal(version: 249).contains("systemd 250"))
+    XCTAssertTrue(refusal(version: nil).contains("systemd 250"))
+    #if !FIXTURE
+      for mark in ["/run/systemd/container", "/run/.containerenv", "/.dockerenv"] {
+        XCTAssertTrue(refusal(files: ["/run/systemd/system", mark]).contains("in a container"))
+      }
+    #endif
+  }
+
+  // MARK: Newer credentials
+
+  func testRefusesWhatANewerVersionSaved() throws {
+    let file = folder.appendingPathComponent(DataFormat.name)
+    XCTAssertNil(try DataFormat.found(in: folder))
+    try DataFormat.take(folder)
+    XCTAssertEqual(try DataFormat.found(in: folder), DataFormat.current)
+    try DataFormat.take(folder)
+    try DataFormat.check(folder)
+    XCTAssertThrowsError(try DataFormat.check(folder, supported: DataFormat.current - 1))
+    for newer in ["\(DataFormat.current + 1)\n", "", "anything", "99999999999999999999999"] {
+      try Data(newer.utf8).write(to: file)
+      XCTAssertThrowsError(try DataFormat.take(folder), newer) {
+        XCTAssertTrue("\($0)".contains("newer version"), "\($0)")
+      }
+      XCTAssertEqual(try Data(contentsOf: file), Data(newer.utf8), "not changed")
+    }
+  }
+
+  func testDoesNotFollowALink() throws {
+    let file = folder.appendingPathComponent(DataFormat.name)
+    try FileManager.default.createSymbolicLink(
+      at: file, withDestinationURL: URL(fileURLWithPath: "/etc/hostname"))
+    XCTAssertThrowsError(try DataFormat.take(folder))
+  }
+
+  // MARK: Credentials that stay
+
+  func testKnowsEverybodyWhoWasSetUp() throws {
+    XCTAssertTrue(try Installer.vaults(in: folder.path).isEmpty)
+    let user = folder.appendingPathComponent("users/1234")
+    try FileManager.default.createDirectory(
+      at: user.appendingPathComponent(Vault.arrivingName), withIntermediateDirectories: true)
+    let found = try Installer.vaults(in: folder.path)
+    XCTAssertEqual(found.map(\.user), [1234], "a new key would lock this user out")
+    XCTAssertEqual(found.map(\.entries), [0])
+    try FileManager.default.createDirectory(
+      at: folder.appendingPathComponent("users/somebody"), withIntermediateDirectories: true)
+    XCTAssertThrowsError(try Installer.vaults(in: folder.path), "never taken for nothing")
+  }
+
+  // MARK: The files of a release
+
+  private var release: URL {
+    URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Linux")
+  }
+
+  func testTouchesOnlyItsOwnUnits() {
+    for name in [
+      "secret.service", "secret.socket", "secret-web@.service", "secret-web.socket", Installer.rule,
+    ] {
+      XCTAssertTrue(Installer.isUnit(name), name)
+    }
+    for name in [
+      "secretary.service", "secret.service.d", "secret.timer", "my-secret.service", "../secret.service",
+    ] {
+      XCTAssertFalse(Installer.isUnit(name), name)
+    }
+  }
+
+  /// The units and the rule name what the installer makes. If they differed, the service would not start or
+  /// nobody could approve with a finger.
+  func testReleaseNamesTheSameAccount() throws {
+    func text(_ name: String) throws -> String {
+      try String(contentsOf: release.appendingPathComponent(name), encoding: .utf8)
+    }
+    let account = Installer.account
+    XCTAssertTrue(try text(Installer.rule).contains("subject.user == \"\(account)\""))
+    XCTAssertTrue(try text("secret.service").contains("\nUser=\(account)\nGroup=\(account)\n"))
+    XCTAssertTrue(try text("secret.socket").contains("\nSocketUser=\(account)\n"))
+    XCTAssertTrue(try text("secret.socket").contains("\nSocketGroup=\(Installer.group)\n"))
+    XCTAssertTrue(try text("secret-web.socket").contains("\nSocketUser=\(account)\n"))
+    for name in ["secret.service", "secret-web@.service"] {
+      XCTAssertTrue(try text(name).contains("\nExecStart=\(Installer.program) service "))
+    }
+    for name in try FileManager.default.contentsOfDirectory(atPath: release.path)
+    where ["service", "socket", "rules"].contains(URL(fileURLWithPath: name).pathExtension) {
+      XCTAssertTrue(Installer.isUnit(name), "\(name) would not be installed")
+    }
+  }
+}

@@ -12,13 +12,14 @@ enum Command {
     }
   }
 
-  static func run(_ program: String, _ arguments: [String], input: Data = Data()) throws
-    -> (status: Int32, output: Data, errors: String)
-  {
+  static func run(
+    _ program: String, _ arguments: [String], input: Data = Data(), environment: [String: String] = [:]
+  ) throws -> (status: Int32, output: Data, errors: String) {
     let process = Process(), given = Pipe(), output = Pipe(), errors = Pipe()
     process.executableURL = URL(fileURLWithPath: program)
     process.arguments = arguments
-    process.environment = ["PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"]
+    process.environment = environment.merging(["PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"])
+    { $1 }
     // The current one may be closed to this user, and then nothing would start.
     process.currentDirectoryURL = URL(fileURLWithPath: "/")
     process.standardInput = given

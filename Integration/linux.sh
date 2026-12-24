@@ -18,7 +18,7 @@ root() {
   if [[ $(id -u) = 0 ]]; then "$@"; else sudo --preserve-env=SYSTEMD_TPM2_DEVICE,TPM2TOOLS_TCTI "$@"; fi
 }
 work=$(mktemp -d)
-installed=/usr/lib/secret
+installed=/usr/libexec/secret
 user="secret-check-user"
 other="secret-check-other"
 service="secret-service"

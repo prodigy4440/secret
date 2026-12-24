@@ -104,7 +104,9 @@ package struct ServiceKey {
       return .passphrase("This computer has no security chip")
     }
     // Before it is saved, because a vault may depend on it from then on.
-    guard try Command.check("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked) == secret
+    guard
+      try Command.check("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked)
+        == secret
     else { throw Failure("The new key cannot be opened again") }
     let folder = file.deletingLastPathComponent(), files = DiskFiles()
     // An interrupted setup leaves one behind.

@@ -52,6 +52,9 @@ package final class ServiceLink: @unchecked Sendable {
     }
   }
 
+  /// Whether it can never be used again, for example because the service was started again.
+  var isLost: Bool { lock.withLock { isBroken || connection.isClosed } }
+
   private func end() {
     isBroken = true
     connection.shut()

@@ -2,7 +2,7 @@ import Foundation
 import VaultCore
 
 /// Which computers can keep credentials safely.
-struct Computer {
+struct SuitableComputer {
   /// What `uname -r` prints.
   var kernel = (try? String(contentsOfFile: "/proc/sys/kernel/osrelease", encoding: .utf8)) ?? ""
   var exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }

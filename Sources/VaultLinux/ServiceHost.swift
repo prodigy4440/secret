@@ -16,6 +16,9 @@ package final class ServiceHost: @unchecked Sendable {
   private let lock = NSLock()
   private var total = 0
   private var isStopped = false
+  /// Messages that the service is working on, and whether it takes no more of them.
+  private var working = 0
+  private var isEnding = false
 
   /// Only tests, which connect within one process, leave out the group.
   package init(
@@ -38,6 +41,14 @@ package final class ServiceHost: @unchecked Sendable {
     connections.closeAll()
   }
 
+  /// Finishes what the service is doing, and begins nothing new. Then the process can end without leaving a
+  /// change of which nobody knows whether it was made.
+  func finish(seconds: TimeInterval) {
+    lock.withLock { isEnding = true }
+    let end = Service.clock() + seconds
+    while lock.withLock({ working > 0 }), Service.clock() < end { usleep(20_000) }
+  }
+
   // MARK: Connections
 
   private func accept() {
@@ -54,7 +65,7 @@ package final class ServiceHost: @unchecked Sendable {
         let caller = try? VerifiedCaller(socket, group: group)
       else { continue }
       let peer = Peer(uid: caller.uid, connection: UUID(), process: caller.process)
-      guard lock.withLock({ !isStopped && total < Self.maximumTotal }),
+      guard lock.withLock({ !isStopped && !isEnding && total < Self.maximumTotal }),
         connections.admit(peer, close: { connection.shut() })
       else { continue }
       lock.withLock { total += 1 }
@@ -75,6 +86,8 @@ package final class ServiceHost: @unchecked Sendable {
         guard connections.admit(peer, close: { connection.shut() }) else { break }
         continue
       }
+      guard begins() else { break }
+      defer { lock.withLock { working -= 1 } }
       guard let reply = answer(message, connection, peer),
         (try? connection.send(reply, seconds: messageSeconds)) != nil
       else { break }
@@ -82,6 +95,13 @@ package final class ServiceHost: @unchecked Sendable {
     connection.shut()
     connections.closed(peer)
     lock.withLock { total -= 1 }
+  }
+
+  private func begins() -> Bool {
+    lock.withLock {
+      if !isEnding { working += 1 }
+      return !isEnding
+    }
   }
 
   /// Nil if nobody waits for it any more. Requests to websites take long. If the client goes away meanwhile,

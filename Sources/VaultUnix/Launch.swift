@@ -56,6 +56,19 @@ package enum Launch {
     throw Failure("Cannot execute command")
   }
 
+  /// Another start of the same program takes the place of this one, with everything the caller gave. Comes
+  /// back only if that is not possible, and then nothing has changed.
+  package static func startAgain(_ path: String, _ arguments: [String]) {
+    guard let given else { return }
+    let words = arguments.map { strdup($0) } + [nil], variables = given.map { strdup(Array($0)) } + [nil]
+    defer { (words + variables).forEach { free($0) } }
+    var none = sigset_t(), old = sigset_t()
+    sigemptyset(&none)
+    pthread_sigmask(SIG_SETMASK, &none, &old)
+    execve(path, words, variables)
+    pthread_sigmask(SIG_SETMASK, &old, nil)
+  }
+
   /// Built from nothing, so that no unusual entry of the old environment can stay.
   private static func replaceEnvironment(_ variables: [[CChar]]) throws {
     let entries = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: variables.count + 1)

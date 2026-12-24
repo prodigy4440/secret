@@ -32,7 +32,12 @@ package enum ThisProgram {
     guard let socket else { return .failure(Connection.NotRunning()) }
     return Result {
       let account = try account ?? LinuxService.account(socket)
-      guard getegid() != getgid() else { throw Denied(sandboxed) }
+      guard getegid() != getgid() else {
+        // The old program loses its permission first, so this can also be the middle of an update.
+        throw Installer.isUnfinished
+          ? Failure("secret is being updated, or an update did not finish. \(ServiceCommand.howToFinish)")
+          : Denied(sandboxed)
+      }
       let connection = try Connection.open(socket, account: account)
       reached(.connected)
       return connection

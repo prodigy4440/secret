@@ -4,7 +4,9 @@ import VaultCore
 /// Which version of `secret` can read what the service keeps. Every file of a vault has a version too, but
 /// an older `secret` has to refuse before it writes the first one.
 enum DataFormat {
-  /// Raise it when an older version could no longer read a vault, or would lose something in it.
+  /// Raise it when an older version could no longer read a vault, or would lose something in it. An update
+  /// that fails goes back to the older version, so the one that raises it must also wait with the first
+  /// change until `Installer.isUnfinished` is false.
   static let current = 1
   static let name = "format"
 
@@ -19,8 +21,9 @@ enum DataFormat {
     let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
     var info = stat()
     guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      let text = try handle.read(upToCount: 20).map({ String(decoding: $0, as: UTF8.self) })
+      let content = try? handle.read(upToCount: 20) ?? Data()
     else { throw Failure("\(path) is damaged") }
+    let text = String(decoding: content, as: UTF8.self)
     return Int(text.trimmingCharacters(in: .newlines)) ?? .max
   }
 
@@ -38,6 +41,7 @@ enum DataFormat {
     try check(folder)
     guard try found(in: folder) != current else { return }
     try DiskFiles().write(
-      Data("\(current)\n".utf8), to: folder.appendingPathComponent(name), replacing: true) { _ in }
+      Data("\(current)\n".utf8), to: folder.appendingPathComponent(name), replacing: true
+    ) { _ in }
   }
 }
