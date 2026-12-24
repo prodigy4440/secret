@@ -673,7 +673,9 @@ expect "which cannot open the vault" "Permission denied" \
 expect "nor connect to the service" "Permission denied" \
   "$(root setpriv --reuid "$account" --regid "$account" --clear-groups python3 -Ic \
     'import socket; socket.socket(socket.AF_UNIX).connect("/run/secret.socket")' 2>&1)"
-expect "it starts with no variables of others" "" "$(root cat "/proc/$helper/environ" | tr '\0' '\n' | grep -i proxy)"
+variables=$(root cat "/proc/$helper/environ" | tr '\0' '\n')
+expect "its variables can be read here" "PATH=" "$variables"
+same "none of them names a proxy" "" "$(grep -i proxy <<<"$variables" || true)"
 began=$(date +%s%N)
 expect "the service still answers during an endless redirect" "enrolled: false" "$(ask status)"
 if (($(date +%s%N) - began < 2000000000)); then ok "and quickly"; else bad "and quickly"; fi
