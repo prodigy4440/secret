@@ -1,6 +1,5 @@
 import Foundation
 import VaultCore
-import VaultMac
 
 /// Suggests the next word of a command. It reads names only and never prompts or logs.
 struct Completion {
@@ -20,7 +19,8 @@ struct Completion {
     if let command = prior.first {
       found = (try? arguments(command, Array(prior.dropFirst()), current)) ?? []
     } else {
-      found = commands.split(separator: " ").map(String.init) + (native ? [] : ["--native"])
+      found =
+        commands.split(separator: " ").map(String.init) + (native || !hasLoginKeychain ? [] : ["--native"])
     }
     return Set(found).filter { $0.hasPrefix(current) }.sorted()
   }
@@ -43,11 +43,11 @@ struct Completion {
     case ("history", 0): return ["--agent"]
     case ("history", 1): return agents
     case ("import", 2): return ["--apply"]
-    case ("backup", 1): return ["--keychain"]
+    case ("backup", 1): return hasLoginKeychain ? ["--keychain"] : []
     case ("restore", 1...2):
       // `--login` is the old name of `--keychain`.
       return ["--apply", "--keychain"].filter {
-        !args.contains($0) && !($0 == "--keychain" && args.contains("--login"))
+        !args.contains($0) && !($0 == "--keychain" && (args.contains("--login") || !hasLoginKeychain))
       }
     case ("otp", 0): return ["add"] + ((try? Self.safe(codes())) ?? [])
     case ("otp", 1): return args == ["add"] ? [] : ["--copy"]
@@ -68,12 +68,12 @@ struct Completion {
     case ("service", 1) where args == ["update"]: return ["--no-import"]
     case ("service", 1) where args == ["enroll"]:
       return ["--passphrase", "--remove-passphrase", "--remove-touch-id", "--touch-id"]
-    case ("move", _):
+    case ("move", _) where hasLoginKeychain:
       if args.last == "--to" { return ["keychain", "service"] }
       if args.contains("--to") { return [] }
       return try safeNames().filter { !args.contains($0) } + (args.isEmpty ? [] : ["--to"])
-    case ("vault", 0): return ["default", "forget-old", "import"]
-    case ("vault", 1) where args == ["import"]: return ["--apply"]
+    case ("vault", 0): return ["default"] + (hasLoginKeychain ? ["forget-old", "import"] : [])
+    case ("vault", 1) where args == ["import"] && hasLoginKeychain: return ["--apply"]
     case ("vault", 1...2) where args[0] == "default": return modes(Array(args.dropFirst()))
     case ("notices", 0): return ["--clear"]
     case ("decoy", 0): return ["add", "clear", "list"]
@@ -152,8 +152,7 @@ struct Completion {
 
 /// Reads only a small regular file, so a device or pipe in a project cannot make Tab wait.
 func readProfiles(_ path: String) throws -> [String] {
-  var info = stat()
-  guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 65536 else {
+  guard UserFiles.isRegular(path, upTo: 65536) else {
     throw Failure("Expected a small regular file")
   }
   return parseProfiles(try String(contentsOfFile: path, encoding: .utf8))

@@ -8,9 +8,12 @@ import PackageDescription
   let crypto: [Target.Dependency] = []
   let system: [Target] = [
     .target(name: "Prompt"),
+    // What macOS and Linux do the same way.
+    .target(name: "VaultUnix", dependencies: ["Prompt", "VaultCore"]),
+    .testTarget(name: "VaultUnixTests", dependencies: ["VaultCore", "VaultUnix"]),
     // Keychain, Touch ID, the security chip and the isolated service.
-    .target(name: "VaultMac", dependencies: ["Prompt", "VaultCore"]),
-    .executableTarget(name: "secret", dependencies: ["Prompt", "VaultCore", "VaultMac"]),
+    .target(name: "VaultMac", dependencies: ["Prompt", "VaultCore", "VaultUnix"]),
+    .executableTarget(name: "secret", dependencies: ["VaultCore", "VaultMac"]),
     .testTarget(
       name: "secretTests", dependencies: ["secret", "VaultCore", "VaultMac", "VaultTesting"]),
   ]

@@ -1,7 +1,5 @@
 import Foundation
-import Security
 import VaultCore
-import VaultMac
 
 struct Approvals {
   private struct Lease {
@@ -46,7 +44,7 @@ private struct Listing: Encodable {
 final class MCPServer {
   let store: Store
   let files = AccessFile()
-  let parent = getppid()
+  let parent = Caller.parent
   let workspace: Workspace
   private var approvals = Approvals()
   private var initialized = false
@@ -187,7 +185,7 @@ final class MCPServer {
     }
     try store.audit.begin("\(label)/\(fetching ? "fetch" : "check")", name, native: false)
     let target = try endpoint(url)
-    let modified = try store.attributes(name)[kSecAttrModificationDate as String] as? Date
+    let modified = try store.details(name).modified
     guard try store.policy(name) == url else { throw Denied("Policy changed") }
     guard !call.isCancelled else { throw Denied("Cancelled") }
     let reused = try approvals.confirm(rule, modified: modified) {
@@ -198,7 +196,7 @@ final class MCPServer {
     // The human prompt may have remained open while the caller or grant changed or expired.
     guard try caller() == agent, try files.matching(agent, workspace).contains(rule),
       try store.policy(name) == url,
-      try store.attributes(name)[kSecAttrModificationDate as String] as? Date == modified
+      try store.details(name).modified == modified
     else { throw Denied("Access changed") }
     try store.audit.begin("\(label)/\(reused ? "reused" : "approved")", name, native: false)
     guard fetching, let fields = rule.fields else {
@@ -226,7 +224,7 @@ final class MCPServer {
     let request = try action.choose(args["choices"] as? JSON ?? [:])
     let target = try endpoint(action.url)
     try checkHost(of: action.url, matches: store.policy(name))
-    guard let modified = try store.attributes(name)[kSecAttrModificationDate as String] as? Date
+    guard let modified = try store.details(name).modified
     else { throw Denied("Unknown credential date") }
 
     guard !call.isCancelled else { throw Denied("Cancelled") }
@@ -239,7 +237,7 @@ final class MCPServer {
 
     // The prompt may have stayed open while the caller, grant or credential changed.
     guard try caller() == agent, try files.matching(agent, workspace).contains(rule),
-      try store.attributes(name)[kSecAttrModificationDate as String] as? Date == modified
+      try store.details(name).modified == modified
     else { throw Denied("Access changed") }
     try checkHost(of: action.url, matches: store.policy(name))
     try store.audit.begin("\(label)/approved", name, native: false)

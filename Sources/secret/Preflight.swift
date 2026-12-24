@@ -1,7 +1,5 @@
 import Foundation
-import LocalAuthentication
 import VaultCore
-import VaultMac
 
 func emitJSON<T: Encodable>(_ value: T) throws {
   let encoder = JSONEncoder()
@@ -17,13 +15,14 @@ func password(length: Int) throws -> String {
 }
 
 struct Diagnostics: Encodable {
-  let keychain: Bool
+  /// Nil where there is no login Keychain.
+  let keychain: Bool?
   let biometrics: Bool
   let skills: [String: Bool]
 
   init(store: Store) {
-    keychain = (try? store.names()) != nil
-    biometrics = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+    keychain = hasLoginKeychain ? (try? store.names()) != nil : nil
+    biometrics = Platform.hasBiometrics
     skills = Dictionary(
       uniqueKeysWithValues: Agents().status().filter { $0.name != "orca" }.map {
         ($0.name, $0.skill == "present")
@@ -79,16 +78,18 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
     if json {
       try emitJSON(report)
     } else {
-      print(
-        "Keychain metadata:",
-        report.keychain ? "available" : "unavailable — check your login Keychain and sandbox")
+      if let keychain = report.keychain {
+        print(
+          "Keychain metadata:",
+          keychain ? "available" : "unavailable — check your login Keychain and sandbox")
+      }
       print("Biometrics:", report.biometrics ? "available" : "unavailable")
       for key in report.skills.keys.sorted() {
         print("\(key) global skill:", report.skills[key] == true ? "found" : "missing")
       }
       if Platform.sealing { places.recommendVault() }
     }
-    return report.keychain ? 0 : 1
+    return report.keychain == false ? 1 : 0
   case ("list", 0...1), ("search", 1):
     let term = args.first ?? ""
     let entries = try places.allNames().filter {

@@ -1,7 +1,8 @@
 import Foundation
-import Security
 import VaultCore
-import VaultMac
+
+/// For the parts of the help about the login Keychain and v0.7.0, which only a Mac has.
+private func mac(_ line: String) -> String { hasLoginKeychain ? line + "\n" : "" }
 
 let usage = """
   secret mcp                            Run the local stdio server
@@ -9,8 +10,8 @@ let usage = """
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
                       [--minutes 0..15] [--expires 1h..90d]
-  secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)
-  secret unprotect NAME --yes            Remove explicit Touch ID after approval
+  \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
+  \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
   secret add [NAME]                     Create a new credential interactively
   secret setup                          Choose detected agent skills interactively
@@ -25,11 +26,11 @@ let usage = """
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials in an encrypted vault, away from other programs
-  secret service downgrade [--cancel]    Go back to v0.7.0 with your credentials
-  secret vault import [--apply]          Move the login Keychain into the vault. Preview by default
+  \(mac("secret service downgrade [--cancel]    Go back to v0.7.0 with your credentials"))\
+  \(mac("secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"))\
   secret vault default [ask | session [--minutes N] | open]
                                          How often new credentials ask for approval
-  secret vault forget-old                Delete the older files that an update left behind
+  \(mac("secret vault forget-old                Delete the older files that an update left behind"))\
   secret edit NAME --mode ask | session [--minutes N] | open
   secret edit NAME --program PATH [--program PATH ...] [--only] | --program any
                                          Let only secret run with these programs use it
@@ -39,9 +40,9 @@ let usage = """
   secret review [--json]                 Expired access, expiry dates and credentials without use
   secret decoy add [NAME] | list | clear
                                          Made-up credentials that tell you when something asks for them
-  secret move NAME... --to service|keychain Move entries in or out of the service
-                                         New entries go to the service if it is installed. Add
-                                         --keychain to add, set, generate or import to avoid that
+  \(mac("secret move NAME... --to service|keychain Move entries in or out of the service"))\
+  \(mac("                                       New entries go to the service if it is installed. Add"))\
+  \(mac("                                       --keychain to add, set, generate or import to avoid that"))\
   secret otp add NAME [--description TEXT]
                                          Save an authenticator setup key using hidden input
   secret otp NAME [--copy]               Show or copy the current code. Needs the service
@@ -52,9 +53,9 @@ let usage = """
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
-  secret backup FILE [--keychain]        Encrypt every credential to a new file
-  secret restore FILE [--apply] [--keychain]   Preview by default, never overwrite.
-                                         --keychain leaves out the service
+  secret backup FILE \(hasLoginKeychain ? "[--keychain]" : "            ")        Encrypt every credential to a new file
+  secret restore FILE [--apply]\(hasLoginKeychain ? " [--keychain]" : "")   Preview by default, never overwrite.
+  \(mac("                                       --keychain leaves out the service"))\
   secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
@@ -111,10 +112,6 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
     try String(contentsOfFile: ".secret.toml", encoding: .utf8)
   }
   var variables = try clean?.variables(credentials: Set(refs.keys))
-  let command = args[(split + 1)...].map { strdup($0) } + [nil]
-  guard command.dropLast().allSatisfy({ $0 != nil }) else {
-    throw Failure("Cannot allocate arguments")
-  }
   let names = Set(refs.values).sorted()
   let isolated = try names.filter { try places.isIsolated($0) }
   let login = names.filter { !isolated.contains($0) }
@@ -133,22 +130,18 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
     guard let value = values[name] else { throw Failure("Cannot set environment") }
     if variables != nil {
       variables?.append(Array("\(key)=\(value)".utf8CString))
-    } else if setenv(key, value, 1) != 0 {
-      throw Failure("Cannot set environment")
+    } else {
+      try Launch.set(key, to: value)
     }
   }
   places.mentionNotices()
-  // Commands run on a thread that blocks most signals, and the new program would inherit that.
-  var none = sigset_t()
-  sigemptyset(&none)
-  pthread_sigmask(SIG_SETMASK, &none, nil)
-  // As late as possible, because the file can still be replaced until it starts.
-  try checked?.repeatCheck()
-  store.audit.finish("injected")
-  // Until here, secret itself needs the old one.
-  if let variables { try CleanRun.replaceEnvironment(variables) }
-  if let checked { execv(checked.program.path, command) } else { execvp(command[0]!, command) }
-  throw Failure("Cannot execute command")
+  try Launch.replaceProgram(
+    with: Array(args[(split + 1)...]), path: checked?.program.path, environment: variables
+  ) {
+    // As late as possible, because the file can still be replaced until it starts.
+    try checked?.repeatCheck()
+    store.audit.finish("injected")
+  }
 }
 
 @main
@@ -161,29 +154,21 @@ struct CLI {
       }
       exit(0)
     }
-    // Closing the review window stops the main run loop. With an async main, Swift would then
-    // exit with success before Touch ID, so keep it running until the command finishes.
-    while true { CFRunLoopRun() }
+    // With an async main, Swift would exit with success when the review window closes, before Touch ID.
+    Platform.waitForCommand()
   }
 
   static func run(_ args: [String]) async throws {
     // Runs without a store, because parts of it run as root or as the service account.
     if args.first == "service" {
       defer { Places(Store()).mentionAlerts() }
-      return try ServiceCommand.run(Array(args.dropFirst()))
+      return try ServiceCommand.run(
+        Array(args.dropFirst()), setUpVault: { try Places(Store()).setUpVault() },
+        offerImport: { try Move(places: Places(Store())).offerImport() })
     }
     if args == ["vault", "forget-old"] {
       defer { Places(Store()).mentionAlerts() }
-      let client = try ServiceClient.installed()
-      if case .names(let names) = try client.send(.request(.leftBehind)), !names.isEmpty {
-        print("Only the older files have a version of these. It will be gone for good:")
-        for name in names { print("  " + name) }
-      }
-      let reply = try client.perform(.forgetOld) {
-        try EnclaveKeys.prove($0, request: $1, uid: getuid())
-      }
-      if case .failed(let text, _) = reply { throw Failure(text) }
-      return print("The files from v0.7.0 were deleted.")
+      return try Move.forgetOld()
     }
     let native = args.first == "--native"
     let store = Store(native: native)
@@ -237,7 +222,7 @@ struct CLI {
       print("Saved \(name)")
     case ("edit", 4) where args[2] == "--description":
       _ = try store.authorize(name, "edit")
-      try store.update(name, [kSecAttrComment as String: args[3]])
+      try store.change(name, .description(args[3]))
     case ("completions", 2): print(try completions(name))
     case ("__complete", _):
       let words = Array(args.dropFirst())
@@ -274,10 +259,10 @@ struct CLI {
       try FileHandle.standardOutput.write(contentsOf: places.history())
     case ("info", 2):
       try validate(name)
-      let attrs = try store.attributes(name)
+      let details = try store.details(name)
       print("Name", name)
-      print("Description", attrs[kSecAttrComment as String] as? String ?? "")
-      if let date = attrs[kSecAttrModificationDate as String] as? Date { print("Updated", date) }
+      print("Description", details.description)
+      if let date = details.modified { print("Updated", date) }
       let rule = try store.policy(name)
       if store.native { print("Backend: native biometric Keychain") }
       print("CLI policy", rule.isEmpty ? (production(name) ? "touch" : "default") : rule)
@@ -287,12 +272,12 @@ struct CLI {
     case ("protect", 2...3):
       let rule = args.count == 3 ? try endpoint(args[2]).absoluteString : "touch"
       _ = try store.authorize(name, "protect", force: true, detail: rule)
-      try store.update(name, [kSecAttrGeneric as String: Data(rule.utf8)])
+      try store.change(name, .rule(rule))
     case ("broker", 2):
       let url = try endpoint(store.authorize(name, "broker"))
       let token = try store.read(name)
       do {
-        let reply = try await Broker().fetch(url, token: token)
+        let reply = try await store.fetch(url, token: token)
         let output = try JSONSerialization.data(
           withJSONObject: reply.json ?? [:], options: [.sortedKeys])
         try FileHandle.standardOutput.write(contentsOf: output + Data([10]))
@@ -304,7 +289,7 @@ struct CLI {
       _ = try store.authorize(name, "rename", force: production(args[2]), detail: args[2])
       try store.audit.begin("rename-to", args[2], native: store.native)
       try places.freeName(args[2], renaming: name)
-      try store.update(name, [kSecAttrAccount as String: args[2]])
+      try store.change(name, .name(args[2]))
     case ("copy", 2), ("pick", 1...2):
       let entry = args[0] == "copy" ? name : try pick(store.names(), query: name)
       _ = try store.authorize(entry, "copy")
