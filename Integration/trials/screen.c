@@ -6,6 +6,7 @@
 //   screen attack PHASE      a program in the same session, of the session's own user or of another one
 //   screen limited WORDS     starts itself with WORDS as this user, but without an administrator's rights, as
 //                            every program that a user starts from the desktop
+//   screen covering          returns the process of a window that would cover the control
 //   screen facts             sessions, and who may open the window station and the normal desktop
 #define COBJMACROS
 #include <windows.h>
@@ -222,9 +223,13 @@ static DWORD WINAPI window_thread(void *phase) {
       // Stands in for the user's keyboard.
       INPUT keys[2] = {{.type = INPUT_KEYBOARD, .ki.wVk = 'Q'}, {.type = INPUT_KEYBOARD, .ki.wVk = 'Q', .ki.dwFlags = KEYEVENTF_KEYUP}};
       LONG before = typed;
-      SetForegroundWindow(window);
-      SetActiveWindow(window);
-      SetFocus(window);
+      // Windows itself hides what is typed into a window with more rights. For the control, the keys go to
+      // a window of the attacker's own level, such as a browser would have.
+      HWND target = wcscmp((wchar_t *)phase, L"own") ? FindWindowW(L"spy", NULL) : NULL;
+      SetForegroundWindow(target ? target : window);
+      if (!target) SetActiveWindow(window);
+      if (!target) SetFocus(window);
+      Sleep(200);
       LONG sent = 0, down = 0;
       for (int i = 0; i < 20; i++) {
         sent += (LONG)SendInput(1, &keys[0], sizeof(INPUT));
@@ -346,7 +351,7 @@ static void CALLBACK event_seen(HWINEVENTHOOK h, DWORD e, HWND w, LONG o, LONG c
 static DWORD WINAPI spy(void *thread) {
   WNDCLASSW class = {.lpfnWndProc = spy_does, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"spy"};
   RegisterClassW(&class);
-  HWND window = CreateWindowW(L"spy", L"", 0, 0, 0, 0, 0, NULL, NULL, class.hInstance, NULL);
+  HWND window = CreateWindowW(L"spy", L"", WS_POPUP | WS_VISIBLE, 500, 400, 50, 50, NULL, NULL, class.hInstance, NULL);
   RAWINPUTDEVICE keyboard = {1, 6, RIDEV_INPUTSINK, window};
   if (!RegisterRawInputDevices(&keyboard, 1, sizeof keyboard)) printf("raw input: error %lu\n", GetLastError());
   if (!SetWindowsHookExW(WH_KEYBOARD_LL, low_hook, class.hInstance, 0)) printf("hook: error %lu\n", GetLastError());
@@ -691,6 +696,15 @@ static int attack(const wchar_t *phase) {
 
 int wmain(int count, wchar_t **words) {
   if (count > 1 && !wcscmp(words[1], L"facts")) return facts();
+  if (count > 1 && !wcscmp(words[1], L"covering")) {
+    // The process of a window of Windows itself that covers even the topmost ones, such as its start menu.
+    wchar_t kind[60] = L"";
+    unsigned long process = 0;
+    HWND top = WindowFromPoint((POINT){100, 100});
+    GetClassNameW(top, kind, 60);
+    GetWindowThreadProcessId(top, &process);
+    return wcscmp(kind, L"Windows.UI.Core.CoreWindow") ? 0 : (int)process;
+  }
   if (count > 1 && !wcscmp(words[1], L"helper")) return helper();
   if (count > 2 && !wcscmp(words[1], L"attack")) return attack(words[2]);
   if (count > 2 && !wcscmp(words[1], L"limited")) return limited(count, words);

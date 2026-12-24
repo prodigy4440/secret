@@ -81,6 +81,15 @@ function Attack([string]$phase) {
 $unreliable = 'copy the screen', 'copy the display', 'hook the keyboard', 'raw input', 'ask which keys are down'
 $script:unproven = @()
 Signal 'switch-back'
+# Otherwise there is nothing of the helper's window to copy, and the control fails.
+foreach ($i in 1..5) {
+  $covering = Start-Process "$root\screen.exe" covering -PassThru -Wait
+  if ($covering.ExitCode -eq 0) { break }
+  $its = Get-Process -Id $covering.ExitCode
+  Write-Output "Closing what covers the screen: $($its.ProcessName)"
+  $its | Stop-Process -Force
+  Start-Sleep 2
+}
 Attack 'control'
 Attack 'own'
 $null = Until { Test-Path "$root\done.txt" }
