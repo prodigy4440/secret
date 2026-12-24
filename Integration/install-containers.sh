@@ -30,6 +30,7 @@ END
   docker cp -q "$new" "$name:/check/new"
   docker cp -q Integration/install.sh "$name:/check/Integration/"
   docker cp -q Integration/mcp-restart.py "$name:/check/Integration/"
+  docker cp -q Linux "$name:/check/Linux"
   docker exec "$name" chown -R root:root /check
   docker exec "$name" systemctl is-system-running --wait >/dev/null || true
   docker exec "$name" /check/Integration/install.sh --disposable /check/old /check/new || failed=1

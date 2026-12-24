@@ -54,7 +54,7 @@ sound() { # what happened, version
   [[ $names = "$entries" ]] || wrong+=" $names entries;"
   [[ $(vault) = "$saved" ]] || wrong+=" the vault changed: $(diff <(echo "$saved") <(vault) | cut -c1-12,68- || true);"
   for name in changing next old; do [[ ! -e $folder/$name ]] || wrong+=" $name is left;"; done
-  for unit in "$work"/old/units/*; do
+  for unit in "$here"/../Linux/*; do
     place=/etc/systemd/system/$(basename "$unit")
     [[ $unit != *.rules ]] || place=$rule
     [[ $(stat -c '%a %U:%G' "$place" 2>&1) = "644 root:root" ]] && cmp -s "$unit" "$place" || wrong+=" $place;"
@@ -126,6 +126,15 @@ expect "an administrator can ask how it is" "$v_old " "$(service health 2>&1)"
 echo "Update"
 expect "to the same version" "Version $v_old is installed." "$("$work/old/secret" service update 2>&1)"
 sound "changes nothing" "$v_old"
+# Whoever can write into the folder of the download must not make root copy another file.
+echo "only for root" >"$work/closed"
+chmod 600 "$work/closed"
+mkdir -p "$work/old/units"
+ln -s "$work/closed" "$work/old/units/secret-more.service"
+"$work/old/secret" service update >/dev/null
+[[ ! -e /etc/systemd/system/secret-more.service ]] && ok "root reads only the program" || bad "root followed a link"
+rm "$work/old/units/secret-more.service"
+"$work/old/secret" service update >/dev/null
 [[ ! -e $folder/previous ]] && ok "and is no earlier version" || bad "it became an earlier version"
 expect "only an administrator can update" "Only an administrator" "$(as "$work/new/secret" service update 2>&1 || true)"
 expect "the installed program is no update" "newer release" "$(service update 2>&1 || true)"

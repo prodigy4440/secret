@@ -35,7 +35,7 @@ package enum Installer {
     case staged, prepared, kept, marked, stopped, stripped, replaced, started, healthy, finished
   }
   package enum Source {
-    /// The program that is running, with its units beside it.
+    /// The program that is running. Its units are in it.
     case running
     /// The version before this one.
     case previous
@@ -214,23 +214,16 @@ package enum Installer {
     try removeTree(next)
     try makeFolder(next)
     try makeFolder(next + "/units")
-    var file = previous + "/secret"
-    var unitFolder = previous + "/units"
-    if source == .running {
-      // This very file, even if another one has taken its name since.
-      file = "/proc/self/exe"
-      guard let real = realpath(file, nil) else { throw Failure("Cannot find this program") }
-      defer { free(real) }
-      unitFolder = (String(cString: real) as NSString).deletingLastPathComponent + "/units"
-    }
-    let names = ((try? FileManager.default.contentsOfDirectory(atPath: unitFolder)) ?? []).filter(isUnit)
-    guard (["secret.service", rule] + sockets).allSatisfy(names.contains) else {
-      throw Failure("The files that belong to this program are missing. Use the complete folder of a release")
-    }
-    for name in names.sorted() {
-      guard let unit = FileManager.default.contents(atPath: unitFolder + "/" + name), unit.count < 65536
-      else { throw Failure("Cannot read \(name)") }
-      try write(unit, to: next + "/units/" + name)
+    // This very file, even if another one has taken its name since. Root reads nothing else from the folder
+    // of a download, because others may be able to change that.
+    var file = "/proc/self/exe"
+    if source == .previous {
+      file = previous + "/secret"
+      for name in try FileManager.default.contentsOfDirectory(atPath: previous + "/units") {
+        try copy(previous + "/units/" + name, to: next + "/units/" + name)
+      }
+    } else {
+      for (name, text) in ownUnits { try write(Data(text), to: next + "/units/" + name) }
     }
     let input = open(file, O_RDONLY | O_CLOEXEC)
     guard input >= 0 else { throw Failure("Cannot read \(file)") }
@@ -238,6 +231,14 @@ package enum Installer {
     try write(mode: 0o755, to: next + "/secret") { try program.read(upToCount: 1 << 20) ?? Data() }
     try write(JSONEncoder().encode(facts), to: next + "/record.json")
   }
+
+  /// The files in the folder Linux, which are part of this program.
+  static let ownUnits = [
+    "secret.service": PackageResources.secret_service, "secret.socket": PackageResources.secret_socket,
+    "secret-web@.service": PackageResources.secret_web__service,
+    "secret-web.socket": PackageResources.secret_web_socket,
+    rule: PackageResources.secret_fingerprint_rules,
+  ]
 
   static func isUnit(_ name: String) -> Bool {
     name == rule || name.wholeMatch(of: #/secret(-[a-z]+)?@?\.(service|socket)/#) != nil

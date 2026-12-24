@@ -101,6 +101,16 @@ final class InstallerTests: XCTestCase {
       .deletingLastPathComponent().appendingPathComponent("Linux")
   }
 
+  func testHasEveryUnitInItself() throws {
+    let files = try FileManager.default.contentsOfDirectory(atPath: release.path).filter {
+      !$0.hasPrefix(".")
+    }
+    XCTAssertEqual(Set(Installer.ownUnits.keys), Set(files))
+    for (name, text) in Installer.ownUnits {
+      XCTAssertEqual(try Data(contentsOf: release.appendingPathComponent(name)), Data(text), name)
+    }
+  }
+
   func testTouchesOnlyItsOwnUnits() {
     for name in [
       "secret.service", "secret.socket", "secret-web@.service", "secret-web.socket", Installer.rule,
