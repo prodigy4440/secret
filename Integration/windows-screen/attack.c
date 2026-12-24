@@ -296,7 +296,16 @@ static int attack(const wchar_t *phase) {
 
   // The desktop
   if (own) {
+    // Control: even after the window station's own access is opened to everyone above, the secure desktop
+    // keeps its own protected DACL (SYSTEM only), so this user still cannot open it.
     open_station();
+    SetLastError(0);
+    HDESK after = OpenDesktopW(desktop, 0, FALSE, DESKTOP_READOBJECTS);
+    error = GetLastError();
+    result(
+      "the window station's own access does not open the secure desktop",
+      !after && error == ERROR_ACCESS_DENIED, "error %lu", after ? 0 : error);
+    if (after) CloseDesktop(after);
     struct { const char *what; DWORD access; } rights[] = {
       {"read", DESKTOP_READOBJECTS}, {"write", DESKTOP_WRITEOBJECTS}, {"add a window", DESKTOP_CREATEWINDOW},
       {"add a menu", DESKTOP_CREATEMENU}, {"hook", DESKTOP_HOOKCONTROL}, {"record", DESKTOP_JOURNALRECORD},
