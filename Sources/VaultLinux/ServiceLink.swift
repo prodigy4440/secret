@@ -24,7 +24,12 @@ package final class ServiceLink: @unchecked Sendable {
       // The service opens a vault itself if the computer has a key for it.
       openVault: { _ in throw Failure("Only the service has the key of the vault") },
       askPassphrase: { _ in throw Platform.cannotAsk },
-      exchange: { try use.link.exchange($0, seconds: $1) })
+      exchange: { message, seconds in
+        // Every new vault with a passphrase comes from this message of an administrator.
+        guard getuid() == 0, case .confirm(let user, _)? = try? Wire.decode(ClientMessage.self, from: message)
+        else { return try use.link.exchange(message, seconds: seconds) }
+        return try Installer.remembering(user) { try use.link.exchange(message, seconds: seconds) }
+      })
   }
 
   func exchange(_ message: Data, seconds: TimeInterval) throws -> Data {

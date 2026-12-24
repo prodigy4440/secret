@@ -17,6 +17,10 @@ package struct ServiceKey {
   static let unopened =
     "The security chip of this computer is missing, or was cleared, so the service cannot start. "
     + "Nothing was deleted. Restore your credentials from a backup if the chip does not come back"
+  static let leftOver =
+    "A key from an earlier installation is still there, and this computer cannot open it any more. Perhaps "
+    + "its security chip was cleared or replaced. No credentials here need this key. If none are to come "
+    + "back, for example from another disk, remove it with\n  sudo rm \(file.path)\nand install secret again"
   /// Marks a vault that this kind of key opens.
   private static let handle = Data("systemd".utf8)
 

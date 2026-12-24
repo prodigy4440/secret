@@ -57,6 +57,8 @@ final class ServiceKeyTests: XCTestCase {
     XCTAssertEqual(ServiceKey.problem(in: "Result=exit-code\nExecMainStatus=243\n"), ServiceKey.unopened)
     XCTAssertEqual(
       ServiceKey.problem(in: "ExecMainStatus=243\nResult=start-limit-hit\n"), ServiceKey.unopened)
+    XCTAssertTrue(ServiceKey.leftOver.contains("A key from an earlier installation is still there"))
+    XCTAssertTrue(ServiceKey.leftOver.contains("\n  sudo rm /etc/credstore.encrypted/secret.index-key\n"))
     XCTAssertNil(ServiceKey.problem(in: "Result=success\nExecMainStatus=0\n"))
     XCTAssertNil(ServiceKey.problem(in: "Result=exit-code\nExecMainStatus=1\n"))
     XCTAssertNil(ServiceKey.problem(in: ""))

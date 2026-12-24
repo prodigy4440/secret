@@ -427,12 +427,20 @@ package enum Installer {
         }
         return
       } catch {
-        guard Service.clock() < end, ServiceKey.problem() == nil else {
-          throw Failure("The service does not work. \(ServiceKey.problem() ?? "\(error)")")
+        let problem = keyProblem()
+        guard Service.clock() < end, problem == nil else {
+          throw Failure("The service does not work. \(problem ?? "\(error)")")
         }
         usleep(300_000)
       }
     }
+  }
+
+  /// Why the key of this computer cannot be used. Without any vault it is one that an earlier installation
+  /// left, and it only stands in the way.
+  private static func keyProblem() -> String? {
+    guard let problem = ServiceKey.problem() else { return nil }
+    return (try? vaults())?.isEmpty == true ? ServiceKey.leftOver : problem
   }
 
   // MARK: Vaults
@@ -460,7 +468,7 @@ package enum Installer {
     guard ([""] + users.map { "/\($0)" }).allSatisfy({ exists(data + "/users" + $0) }) else {
       throw Failure(
         "\(data) does not have all credentials that were kept there. Perhaps its disk is not connected. "
-          + "Nothing was deleted. Only if they are gone for ever, run sudo rm \(known) and try again")
+          + "Nothing was deleted. Only if they are gone for ever, run\n  sudo rm \(known)\nand try again")
     }
   }
 
@@ -479,11 +487,34 @@ package enum Installer {
   /// Remembers who has a vault now. The folder of the service is there as soon as it has answered.
   private static func noteVaults() throws {
     try checkVaults()
-    let users = try FileManager.default.contentsOfDirectory(atPath: data + "/users").compactMap(UserID.init)
+    try remember(FileManager.default.contentsOfDirectory(atPath: data + "/users").compactMap(UserID.init))
+  }
+
+  /// `work` makes a vault for this user, who is remembered before it, so that no vault is ever without its
+  /// line. Only root can do that, for every kind of vault. If it fails without an answer, the line stays,
+  /// because the vault may be there.
+  static func remembering<T>(_ user: UserID, _ work: () throws -> T) throws -> T {
+    try begin()
+    // A new vault must not hide that others are missing.
+    try checkVaults()
+    let before = try knownUsers(known) ?? []
+    try remember(before + [user])
+    func forget() throws { if !exists("\(data)/users/\(user)") { try remember(before) } }
+    do {
+      let result = try work()
+      try forget()
+      return result
+    } catch let error as Command.Failed {
+      try forget()
+      throw error
+    }
+  }
+
+  private static func remember(_ users: [UserID]) throws {
     let folder = (known as NSString).deletingLastPathComponent
     if !exists(folder) { try makeFolder(folder, mode: 0o700) }
     try remove(known + ".tmp")
-    try write(Data(users.sorted().map { "\($0)\n" }.joined().utf8), to: known + ".tmp")
+    try write(Data(Set(users).sorted().map { "\($0)\n" }.joined().utf8), to: known + ".tmp")
     guard rename(known + ".tmp", known) == 0 else { throw Failure("Cannot save \(known)") }
     try sync(folder)
   }
@@ -494,15 +525,16 @@ package enum Installer {
   package static func makeVault(for user: UserID) throws -> Bool {
     try begin()
     guard exists(ServiceKey.file.path) else { return false }
-    try Command.check(
-      "/usr/bin/systemd-run",
-      [
-        "--quiet", "--wait", "--pipe", "--collect", "--property=User=" + account,
-        "--property=StateDirectory=secret", "--property=StateDirectoryMode=0700", "--property=UMask=0077",
-        "--property=LoadCredentialEncrypted=" + ServiceKey.name, "--property=PrivateNetwork=yes",
-        "--property=NoNewPrivileges=yes", program, "service", "make-vault", "\(user)",
-      ])
-    try noteVaults()
+    _ = try remembering(user) {
+      try Command.check(
+        "/usr/bin/systemd-run",
+        [
+          "--quiet", "--wait", "--pipe", "--collect", "--property=User=" + account,
+          "--property=StateDirectory=secret", "--property=StateDirectoryMode=0700", "--property=UMask=0077",
+          "--property=LoadCredentialEncrypted=" + ServiceKey.name, "--property=PrivateNetwork=yes",
+          "--property=NoNewPrivileges=yes", program, "service", "make-vault", "\(user)",
+        ])
+    }
     return true
   }
 

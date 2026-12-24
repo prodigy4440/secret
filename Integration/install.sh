@@ -33,7 +33,8 @@ v_new=$("$work/new/secret" --version) v_new=${v_new#secret }
 failed=0
 ok() { echo "ok      $1"; }
 bad() { echo "FAILED  $1"; failed=1; }
-expect() { if [[ $3 = *"$2"* ]]; then ok "$1"; else bad "$1: $3"; fi; }
+# Lines may be broken anywhere.
+expect() { if [[ $(tr -s '[:space:]' ' ' <<<"$3") = *"$2"* ]]; then ok "$1"; else bad "$1: $3"; fi; }
 as() { setpriv --reuid "$user" --regid "$user" --init-groups --reset-env "$@"; }
 try() { status=0; output=$("$@" 2>&1) || status=$?; }
 service() { "$secret" service "$@"; }
@@ -163,6 +164,53 @@ answer yes "$secret" service uninstall >/dev/null
 gone "is removed again"
 [[ ! -e $data && ! -e $known ]] && ok "with its empty folder" || bad "the empty folder is left"
 [[ $(id -u secret-service 2>&1) = "$number" ]] && ok "but not the account, whose number is on every file" || bad "the account is gone"
+
+echo "A key that nobody can open"
+echo "not a key" >$key
+chmod 600 $key
+try "$work/old/secret" service install
+expect "an installation names the key that is left" "A key from an earlier installation is still there" "$output"
+expect "and how to remove it" "sudo rm $key" "$output"
+[[ -e $key ]] && ok "but does not delete it" || bad "the key is gone"
+rm -f $key
+"$work/old/secret" service install >/dev/null
+
+echo "A vault with a passphrase"
+missing="does not have all credentials that were kept there"
+away() { systemctl stop secret.socket secret.service 2>/dev/null || true; mv "$data" "$data.away"; }
+back() { systemctl stop secret.socket secret.service 2>/dev/null || true; rm -rf "$data"; mv "$data.away" "$data"; }
+# The tool that talks to the service needs the permission of the real program for this.
+tool=/usr/local/bin/secret-check-tool
+install -o root -g secret-client -m 2755 "$work/linux-check" $tool
+try as $tool ask create
+code=$(sed -n 's/^proposed("\(.*\)")$/\1/p' <<<"$output")
+[[ $code ]] || bad "nothing was proposed: $output"
+try $tool confirm "$(id -u "$user")" wrong
+[[ ! -s $known ]] && ok "a refused one is not remembered" || bad "remembered: $(cat $known)"
+try $tool confirm "$(id -u "$user")" "$code"
+expect "a new one" "confirmed done" "$output"
+rm $tool
+[[ $(cat $known) = "$(id -u "$user")" ]] && ok "is remembered at once" || bad "it is not remembered: $(cat $known)"
+"$work/linux-check" key host >/dev/null
+cp $key "$work/key"
+away
+for step in "no folder" "an empty one"; do
+  for change in "service uninstall" "service uninstall --delete-credentials"; do
+    # shellcheck disable=SC2086
+    try answer yes "$secret" $change
+    expect "$change with $step names what is missing" "$data $missing" "$output"
+    cmp -s $key "$work/key" && ok "and keeps the key" || bad "the key is gone"
+    # Only if that went wrong.
+    [[ -e $secret ]] || "$work/old/secret" service install >/dev/null
+  done
+  # The service makes a new folder.
+  systemctl start secret.socket
+  service health >/dev/null
+done
+back
+answer yes "$secret" service uninstall --delete-credentials >/dev/null
+gone "is deleted when it is back"
+[[ ! -e $data && ! -e $key && ! -e $known ]] && ok "with everything" || bad "something is left"
 "$work/old/secret" service install >/dev/null
 
 echo "Vault"
@@ -349,12 +397,9 @@ echo "A disk that is not there"
 number=$(id -u secret-service)
 touch "$work/key"
 [[ ! -e $key ]] || cp "$key" "$work/key"
-away() { systemctl stop secret.socket secret.service 2>/dev/null || true; mv "$data" "$data.away"; }
-back() { systemctl stop secret.socket secret.service 2>/dev/null || true; rm -rf "$data"; mv "$data.away" "$data"; }
 kept() { # when
   cmp -s "$key" "$work/key" && [[ $(id -u secret-service 2>&1) = "$number" ]] && ok "the key and the account stay $1" || bad "the key or the account is gone $1"
 }
-missing="does not have all credentials that were kept there"
 away
 for change in "service uninstall" "service uninstall --delete-credentials" "service update"; do
   program=$secret
