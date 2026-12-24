@@ -214,6 +214,33 @@ secret edit app/dev/key --expires 2027-03-01     # Or none
 
 This is a note for yourself. `secret info` shows the date and whether it has passed. The credential keeps working, because only its provider can end it.
 
+### Review
+
+```
+$ secret review
+Agent access
+  Expired         claude  app/dev/key  ~/Projects/app   since 2026-12-01
+                  secret access revoke 1544995E-EC78-4EE5-8E7C-05DDF49CB1AC
+  No folder       claude  app/dev/key  ~/Projects/gone
+                  secret access revoke 0F0E7C0A-5D1B-4F57-A3A0-6E2B7C1D9A44
+
+Expiry dates
+  Expired         github/password  2026-12-20
+  Soon            app/dev/key      2027-01-04, in 11 days
+
+Not used for 90 days
+  old/api-token  last used 2026-08-14
+  old/other      no use recorded since 2026-09-01
+```
+
+`secret review` shows what may need your attention. It asks for no approval, shows no value and changes nothing. You decide what to do, and can copy the command that removes each access.
+
+- **Agent access** that has expired, has no end, or is for a folder or credential that is gone. A folder also counts as gone if another one took its place, or if its disk is not connected.
+- **Expiry dates** that have passed or come within 30 days. The date is the last day a credential works.
+- **Credentials that were not used, changed or added for more than 90 days.** Recording starts when a credential enters the vault or is restored from a backup, so nothing appears here in the first 90 days.
+
+Credentials in the login Keychain have no dates and no last use. If something cannot be read, the review names it and ends with status 1. Otherwise the status is 0, whether or not it found something. `--json` gives complete dates and IDs.
+
 ### Limit a credential to certain programs
 
 ```sh

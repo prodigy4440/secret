@@ -62,7 +62,7 @@ struct ProfileCheck: Encodable {
 // Only preflight commands consume --json. Forward child arguments unchanged to run.
 func preflight(_ input: [String], store: Store, places: Places) throws -> Int32? {
   guard let command = input.first,
-    ["doctor", "list", "search", "exists", "validate", "version", "--version"].contains(command)
+    ["doctor", "list", "search", "exists", "validate", "review", "version", "--version"].contains(command)
   else { return nil }
   var args = Array(input.dropFirst())
   let json = args.last == "--json"
@@ -70,6 +70,10 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
   switch (command, args.count) {
   case ("version", 0), ("--version", 0):
     if json { try emitJSON(["version": version]) } else { print("secret \(version)") }
+  case ("review", 0) where !store.native:
+    let review = places.review()
+    if json { try emitJSON(review) } else { print(review.lines().joined(separator: "\n")) }
+    return review.unreadable.isEmpty ? 0 : 1
   case ("doctor", 0):
     let report = Diagnostics(store: store)
     if json {

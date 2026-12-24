@@ -67,6 +67,7 @@ Some files to start with:
 | `VaultMac/Install.swift`, `secret/ServiceCommand.swift` | Install, update and remove the service |
 | `secret/Isolated.swift`, `Move.swift`, `BackupCommand.swift` | Commands that work with both places |
 | `VaultCore/Limits.swift`, `secret/Modes.swift` | How often a credential asks, its dates and the notices |
+| `secret/ReviewCommand.swift` | `secret review` |
 | `secret/MCP.swift` | Agent access through MCP |
 
 Read the [service design](docs/superpowers/specs/2026-12-22-isolated-service-design.md) and the [vault design](docs/superpowers/specs/2026-12-23-vault-design.md) before you change the service.

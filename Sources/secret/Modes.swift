@@ -143,8 +143,8 @@ extension Places {
     }
   }
 
-  private static func day(_ date: Date) -> String {
-    let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+  static func day(_ date: Date, in calendar: Calendar = Calendar(identifier: .gregorian)) -> String {
+    let parts = calendar.dateComponents([.year, .month, .day], from: date)
     return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
   }
 

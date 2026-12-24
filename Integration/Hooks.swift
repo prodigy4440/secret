@@ -7,6 +7,11 @@ import VaultMac
 extension Platform {
   private static let setting = ProcessInfo.processInfo.environment
 
+  /// FIXTURE_DAYS moves the clock of `secret review` this many days ahead.
+  static var now: Date {
+    Date().addingTimeInterval((setting["FIXTURE_DAYS"].flatMap(Double.init) ?? 0) * 86400)
+  }
+
   private static var times: [Move.Step: Int] = [:]
 
   /// FIXTURE_STOP_MOVE names a step, and can say which time to stop there, such as "saved 3".

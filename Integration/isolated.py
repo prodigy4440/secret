@@ -1952,7 +1952,7 @@ def help_names_the_vault():
         out = run(*args, ok=args[0] != "service")
         assert ("vault" in out or "passphrase" in out) == SEALED, out
     help = run("help")
-    for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices", "decoy add"):
+    for command in ("service downgrade", "vault import", "vault default", "vault forget-old", "lock", "notices", "review", "decoy add"):
         assert f"\nsecret {command} " in help, command
 
 
@@ -2354,8 +2354,236 @@ def existing_names_get_no_advice_from_decoys():
     assert compared not in run("restore", str(file), steps=first)
 
 
+def reviewing():
+    """What needs attention, and nothing that tells which credentials are decoys."""
+    denied = {"FIXTURE_SERVICE_DENY": "1", "FIXTURE_DENY": "1"}
+    reset()
+    shutil.rmtree(work / "audit", ignore_errors=True)
+    folder = work / "review folder"
+    folder.mkdir()
+
+    def files():
+        return {str(file): (file.stat().st_mtime_ns, file.is_file() and file.read_bytes())
+                for file in [store, *vault.rglob("*"), *(work / "audit").rglob("*")]}
+
+    def review(*, status=0, days=0, **env):
+        """Text and JSON, as a script gets them. Asks nothing and changes nothing."""
+        before = files()
+        settings = {**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault), "FIXTURE_DAYS": str(days),
+                    "TZ": "GMT", **denied, **env}
+        done = [subprocess.run([program, "review", *more], env=settings, capture_output=True, text=True, timeout=20,
+                               stdin=subprocess.DEVNULL) for more in ([], ["--json"])]
+        text = done[0].stdout
+        assert [one.returncode for one in done] == [status] * 2 and files() == before, (done, files() == before)
+        for one in done:
+            assert "rompt" not in one.stderr and "made-up" not in one.stdout + one.stderr, one
+        found = json.loads(done[1].stdout)
+        assert bool(found["unreadable"]) == bool(status) == ("Not complete" in text), text
+        if status:
+            assert "Nothing needs attention" not in text, text
+        return text, found
+
+    def allow(name, *more, agent="claude", **env):
+        return re.search("Allowed (\\S+)", run("access", "allow", agent, name, *more, **env))[1]
+
+    # Without the service, only access is covered.
+    put(l1=("made-up-1", "", ""), gone=("made-up-2", "", ""))
+    out, found = review(FIXTURE_SERVICE="none")
+    assert out == ("Nothing needs attention\n\n2 credentials are in the login Keychain, which records no dates or use.\n"
+                   "Expiry dates and last use need the vault. To set it up, run secret service install\n"), out
+    assert found == {"access": [], "dates": [], "loginCredentials": 2, "unreadable": [], "unused": [],
+                     "vault": "missing"}, found
+    here = allow("l1", service=None)
+    lost = allow("gone", service=None)
+    os.chdir(folder)
+    try:
+        elsewhere = allow("l1", "--expires", "1h", service=None, FIXTURE_STORE=str(store))
+    finally:
+        os.chdir(work)
+    # The test build keeps the files of an account in the current folder.
+    for file in (folder / "audit" / "access").glob("*.json"):
+        file.rename(grants / file.name)
+    shutil.rmtree(folder)
+    put(l1=("made-up-1", "", ""))
+    old = "0F0E7C0A-5D1B-4F57-A3A0-6E2B7C1D9A44"
+    info = work.stat()
+    (grants / f"{old}.json").write_text(json.dumps({
+        "id": old, "agent": "omp", "name": "l1", "minutes": 0,
+        "workspace": {"path": str(work), "device": info.st_dev, "inode": info.st_ino}}))
+    run("list")  # Sets up the pretend vault.
+    for service in ("none", str(vault)):
+        out, found = review(FIXTURE_SERVICE=service)
+        assert {item["id"]: item["reasons"] for item in found["access"]} == {
+            lost: ["noCredential"], elsewhere: ["noFolder"], old: ["noEnd"]}, found
+        assert here not in out and not any("isolated" in item for item in found["access"]), out
+        for item in (lost, elsewhere, old):
+            assert out.count(f"\n{' ' * 18}secret access revoke {item}\n") == 1, out
+        out, found = review(FIXTURE_SERVICE=service, days=31)
+        reasons = {item["id"]: item["reasons"] for item in found["access"]}
+        assert reasons[here] == ["expired"] and reasons[elsewhere] == ["expired", "noFolder"], reasons
+        assert "Expired, no credential" in out and re.search("since 20..-..-..\n", out), out
+    # The printed command works as it is.
+    assert f"Revoked {old}" in run("access", "revoke", old, service=None)
+
+    # Another folder has taken its place, and what is unknown is not missing.
+    twin = work / "twin"
+    twin.mkdir()
+    file = grants / f"{here}.json"
+    grant = json.loads(file.read_text())
+    grant["grant"]["workspace"]["path"] = str(twin)
+    file.write_text(json.dumps(grant))
+    assert "something else is there now" in review()[0]
+    twin.rmdir()
+
+    # Planted text reaches neither the terminal nor a command.
+    odd = "/tmp/\x1b]0;x\x07\u202e\n$(touch planted) `x`; 'a' \"b\""
+    grant["grant"]["workspace"]["path"] = odd
+    file.write_text(json.dumps(grant))
+    out, found = review()
+    assert odd in [item["folder"] for item in found["access"]]
+    assert all(" " <= letter <= "~" or letter == "\n" for letter in out), repr(out)
+    for line in out.splitlines():
+        if line.strip().startswith("secret access"):
+            assert re.fullmatch(" +secret access revoke [0-9A-F-]{36}", line), line
+
+    # A file that cannot be read is named, with what still works.
+    bad = grants / "bad $(x)\x1b.json"
+    bad.write_text("junk")
+    named = grants / f"{old}.json"
+    named.write_text("junk")
+    out, found = review(status=1)
+    assert lost in out and "/bad $(x)\\u{1B}.json\"" in out, out
+    assert f"secret access revoke {old}" in out and len(found["unreadable"]) == 2, out
+    bad.unlink()
+    named.unlink()
+    grants.chmod(0)
+    try:
+        out, found = review(status=1)
+        assert "Agent access for the login Keychain" in out and found["access"] == [], out
+    finally:
+        grants.chmod(0o700)
+    (work / "audit").chmod(0)
+    try:
+        settings = {**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": "none"}
+        done = subprocess.run([program, "review"], env=settings, capture_output=True, text=True, timeout=20)
+        assert done.returncode == 1 and "Agent access for the login" in done.stdout, done
+    finally:
+        (work / "audit").chmod(0o700)
+
+    # The vault does not answer, or the login Keychain cannot be read. Then nothing is called missing.
+    out, found = review(status=1, FIXTURE_SERVICE="broken")
+    assert "Simulated service problem" in out and found["vault"] == "unreadable" and lost not in out, out
+    assert "noCredential" not in str(found) and elsewhere in out and "1 credential is" in out, out
+    shut = work / "shut.json"
+    out, found = review(status=1, FIXTURE_STORE=str(shut))
+    assert "The login Keychain. " in out and "loginCredentials" not in found and "noCredential" not in str(found), out
+    assert elsewhere in out
+    for bad_args in (["x"], ["--json", "x"]):
+        run("review", *bad_args, ok=False)
+    run("--native", "review", ok=False)
+    run("access", "revoke", "--all")
+
+    # In the vault.
+    run("generate", "app/key")
+    run("generate", "app/other")
+    mine = allow("app/key")
+    other = allow("app/other", agent="codex")
+    out, found = review(days=31)
+    if PLAIN:
+        assert found["vault"] == "older" and "secret service update" in out, out
+    assert {(item["id"], item["isolated"], item["reasons"][0]) for item in found["access"]} == {
+        (mine, True, "expired"), (other, True, "expired")}, found
+    assert review()[1]["access"] == []
+    if PLAIN:
+        return
+
+    # A decoy with the same details has the same lines.
+    run("access", "revoke", "--all")
+    reset()
+    run("generate", "app/one")
+    run("decoy", "add", "app/two")
+    today = time.time()
+    date = lambda days: time.strftime("%Y-%m-%d", time.gmtime(today + days * 86400))
+    for name in ("app/one", "app/two"):
+        run("edit", name, "--expires", date(30))
+        allow(name)
+
+    def same(text, found):
+        lines = {name: [line.replace(name, "NAME") for line in text.splitlines() if name in line]
+                 for name in ("app/one", "app/two")}
+        assert lines["app/one"] == lines["app/two"] and "decoy" not in text + str(found), text
+        for part in ("access", "dates", "unused"):
+            # One was made a moment after the other, so only the days are the same.
+            one, two = ([{key: re.sub("T.*Z$", "", text) if isinstance(text, str) else text
+                          for key, text in item.items() if key not in ("name", "id")}
+                         for item in found[part] if item["name"] == name] for name in ("app/one", "app/two"))
+            assert one == two, (one, two)
+        return lines["app/one"]
+    out, found = review()
+    [line] = same(out, found)
+    assert line == f"  Soon            NAME  {date(30)}, in 30 days" and "Last use is known only since" in out, out
+    out, found = review(days=-1)
+    assert found["dates"] == [] and out.startswith("Nothing needs attention"), out
+    assert "Soon" in review(days=30)[0] and "today" in review(days=30)[0]
+    lines = same(*review(days=31))
+    assert len(lines) == 2 and "Expired" in lines[0] and "since" in lines[0] and "Expired" in lines[1], lines
+    assert "Not used" not in review(days=90)[0]
+    out, found = review(days=91)
+    assert f"no use recorded since {date(0)}" in out and "known only" not in out and len(same(out, found)) == 3, out
+    for name in ("app/one", "app/two"):
+        run("get", name)
+    out, found = review(days=91)
+    assert f"last used {date(0)}" in same(out, found)[2], out
+    # The zone of this Mac decides which day it is. In these two, it is never the same one.
+    run("edit", "app/one", "--expires", time.strftime("%Y-%m-%d", time.gmtime(time.time() + (30 * 24 + 14) * 3600)))
+    assert "in 30 days" in review(TZ="Pacific/Kiritimati")[0]
+    assert "app/one" not in review(TZ="Pacific/Pago_Pago")[0]
+    run("edit", "app/one", "--expires", "none")
+    run("edit", "app/two", "--expires", "none")
+    # In a terminal too. Alerts about decoys come after it, as after every other command.
+    out = run("review")
+    assert "Nothing needs attention" in out and "Service prompt" not in out, out
+    assert "review" not in run("history")
+
+    # Damaged credentials and settings, and access that cannot be read.
+    for name in ("app/one", "app/two"):
+        run("edit", name, "--expires", date(3))
+    run("generate", "app/bad")
+    held = allow("app/bad")
+    planted = grants / f"{old}.json"
+    grants.mkdir(parents=True, exist_ok=True)
+    planted.write_text(json.dumps({
+        "id": old, "agent": "omp", "name": "app/bad", "minutes": 0,
+        "workspace": {"path": str(work), "device": info.st_dev, "inode": info.st_ino}}))
+    bad = damage("app/bad")
+    out, found = review(status=1)
+    assert f"secret delete damaged:{bad.stem} --yes" in out and "app/one" in out and held not in out, out
+    assert [item["reasons"] for item in found["access"]] == [["noEnd"]], found
+    # Without its note, nobody knows its name, so nothing is called missing.
+    note = bad.parent.parent / "notes" / bad.name
+    kept = note.read_bytes()
+    note.write_text("junk")
+    out, found = review(status=1)
+    assert "unreadable name" in out and "noCredential" not in str(found), out
+    note.write_bytes(kept)
+    run("delete", f"damaged:{bad.stem}", "--yes")
+    assert ["noEnd", "noCredential"] in [item["reasons"] for item in review()[1]["access"]]
+    planted.unlink()
+    broken = bad.parent / ("0" * 32)
+    broken.write_text("{")
+    broken.chmod(0o600)
+    assert "access revoke --all" in review(status=1)[0]
+    run("access", "revoke", "--all")
+    notes = list(vault.glob("users/*/vault/notes/*"))
+    for file in notes:
+        file.write_text("junk")
+    out, found = review(status=1)
+    assert "secret edit app/one --program PATH, or --mode ask" in out and "secret edit app/two --program" in out, out
+    assert len(same(out, found)) == 1
+
+
 failed = 0
-for check in (one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
+for check in (reviewing, one_change_at_a_time, exact_bytes, rule_changed_before_approval, slow_service, unfinished_moves,
               importing, imports_keep_programs, import_offers_a_backup, only_a_passphrase, interrupted_imports, import_in_groups, interrupted_moves,
               later_groups, stays_before_a_failure, approved_modes, imports_keep_what_differs, setting_up, after_an_update, ending_access,
               old_access_and_new_entries, unreadable_access, closed_terminal, help_names_the_vault,

@@ -18,7 +18,7 @@ package enum Client: String, Codable, CaseIterable {
 package struct Workspace: Codable, Hashable {
   package let path: String
   let device: Int64
-  let inode: UInt64
+  package let inode: UInt64
 
   package init(path: String, device: Int64, inode: UInt64) {
     self.path = path

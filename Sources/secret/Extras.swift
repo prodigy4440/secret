@@ -70,4 +70,4 @@ func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
 }
 
 let commands =
-  "mcp access init add setup agents doctor exists validate version generate edit rotate set get copy pick info rename delete list search run import backup restore move service vault lock notices decoy otp login protect unprotect history broker completions help"
+  "mcp access init add setup agents doctor exists validate version generate edit rotate set get copy pick info rename delete list search run import backup restore move service vault lock notices review decoy otp login protect unprotect history broker completions help"

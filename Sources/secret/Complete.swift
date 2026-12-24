@@ -78,7 +78,7 @@ struct Completion {
     case ("notices", 0): return ["--clear"]
     case ("decoy", 0): return ["add", "clear", "list"]
     case ("validate", 0): return try profiles()
-    case ("doctor", 0), ("version", 0): return ["--json"]
+    case ("doctor", 0), ("review", 0), ("version", 0): return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):
       return args == ["--json"] ? [] : ["--json"]
     case ("delete", 1), ("unprotect", 1): return ["--yes"]
@@ -132,7 +132,7 @@ struct Completion {
   /// Names go into a shell command line, so skip any that could carry shell syntax.
   private func safeNames() throws -> [String] { try Self.safe(names()) }
 
-  private static func safe(_ names: [String]) -> [String] {
+  static func safe(_ names: [String]) -> [String] {
     names.filter { name in
       name.utf8.allSatisfy { $0 < 128 } && (try? validate(name)) != nil
     }
