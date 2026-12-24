@@ -75,11 +75,17 @@ as() { # account, command
     --init-groups --reset-env "$@"' "$@"
 }
 
-# Where only a parent may debug a program, most of these attacks would fail for that reason alone.
+# With more than 1, not even a parent may debug a program, and the attacks would fail for that reason alone.
 setting /proc/sys/kernel/yama/ptrace_scope 0 || true
 # Ubuntu allows no user namespaces to ordinary programs, and collects core dumps itself.
 setting /proc/sys/kernel/apparmor_restrict_unprivileged_userns 0 || true
 setting /proc/sys/kernel/core_pattern core || true
+
+echo "Settings"
+for name in kernel/yama/ptrace_scope kernel/apparmor_restrict_unprivileged_userns kernel/core_pattern \
+  fs/suid_dumpable kernel/osrelease; do
+  echo "        $name: $(cat /proc/sys/$name 2>/dev/null || echo "not there")"
+done
 
 programs=${PROGRAMS:-}
 if [[ ! $programs ]]; then
@@ -192,24 +198,38 @@ chmod 666 "$work/go"
 steps() { # program, steps or bare-steps, the stage at which it crashes or none
   : >"$work/steps"
   chmod 666 "$work/steps"
-  # The attacker starts it, as in real life. That also satisfies systems where only a parent may debug.
+  # The attacker is its parent, as it can be in real life.
   as "$user" env SWIFT_BACKTRACE="${handler:-enable=yes,interactive=no,swift-backtrace=$work/user/evil}" \
     bash -c '
     cd "$1"
     ulimit -c unlimited
     exec 3<>"$2"
-    "$3" "$9" "$4" "$5" <&3 >"$6" 2>&1 &
-    pid=$!
+    coproc attacker { "$7" parent "$6" "$3" "$9" "$4" "$5" 2>&1; }
+    # Copies, because bash closes its own in a subshell.
+    exec 4<&"${attacker[0]}" 5>&"${attacker[1]}" {attacker[1]}>&-
+    read -r pid <&4
+    runs() { grep -q "^State:.[^ZX]" "/proc/$pid/status" 2>/dev/null; }
+    attack() { # prints what worked
+      echo >&5
+      while read -r line <&4; do
+        [ "$line" != end ] || return 0
+        echo "$line"
+      done
+      # Without this, no attack at all would look like one that failed.
+      echo "the attacker stopped"
+    }
     for stage in started connected dropped; do
-      until grep -q "^$stage" "$6" || ! kill -0 $pid; do sleep 0.02; done
+      until grep -q "^$stage" "$6" || ! runs; do sleep 0.02; done
       grep -q "^$stage" "$6" || { echo "$stage: ended: $(cat "$6")"; exit; }
-      echo "$stage: $("$7" running $pid 2>&1 | sort -u | tr "\n" ";")"
+      echo "$stage: $(attack | sort -u | tr "\n" ";")"
       echo "$stage groups: $(cat /proc/$pid/task/*/status | grep -E "^(Gid|Groups):" | tr -s "\t " " " | sort | uniq -c)"
       # The crash handler can wait forever, so the program is ended afterwards.
       [ $stage = "$8" ] && { kill -SEGV $pid; sleep 1; kill -KILL $pid; break; }
       echo >&3
     done
-    wait $pid 2>/dev/null
+    # Ends the attacker, which waits for the program first.
+    exec 5>&-
+    wait
     ls core* 2>/dev/null | sed "s/^/core dump: /"
     [ ! -e evil-ran ] || echo "crash handler ran"
     rm -f core* evil-ran
@@ -372,7 +392,10 @@ else
   bad "loader variables do nothing to secret"
 fi
 as "$user" touch "$work/user/backup"
-sleep 60 | as "$user" script -qc "$secret restore $work/user/backup" /dev/null >/dev/null 2>&1 &
+: >"$work/waiting"
+chmod 666 "$work/waiting"
+sleep 60 | as "$user" script -qc "$work/attack after 3 $work/waiting $secret restore $work/user/backup" /dev/null \
+  >/dev/null 2>&1 &
 started+=($!)
 sleep 1
 waiting=$(pgrep -u "$user" -x secret | head -1)
@@ -380,9 +403,10 @@ group_ids=$(grep ^Gid: "/proc/${waiting:-0}/status" | tr '\t' ' ')
 own_group=$(id -g "$user")
 expect "secret gives the group up before it asks for anything" \
   "Gid: $own_group $own_group $own_group $own_group" "$group_ids"
-result=$(run "$work/attack" running "${waiting:-0}")
-if [[ ! $result ]]; then ok "and stays closed to other programs"; else
-  bad "and stays closed to other programs: $result"
+for _ in $(seq 100); do if grep -q ^end "$work/waiting"; then break; fi; sleep 0.1; done
+result=$(cat "$work/waiting")
+if [[ $result = end ]]; then ok "and stays closed to its parent"; else
+  bad "and stays closed to its parent: $result"
 fi
 root pkill -KILL -u "$user" -x secret || true
 expect "without a chip, it says so" "the passphrase locks each vault" "$(lines)"
@@ -418,38 +442,60 @@ present() {
     "$installed/plain" present "$(id -u "$user")" 2>&1
 }
 if systemctl is-active --quiet systemd-logind; then
+  # logind refuses a session at the screen without the number of its terminal, if there are such terminals.
+  # A container has none, and must not name one. Only the terminal in front has an active session.
+  terminal=""
+  if [[ -e /dev/tty0 ]]; then terminal=$(sed 's/^tty//' /sys/class/tty/tty0/active); fi
+  sessions() { loginctl list-sessions --no-legend | awk -v user="$user" '$3 == user {print $1}'; }
   session() { # name, type, desktop, seat
+    local number=""
+    if [[ $4 ]]; then number=$terminal; fi
     root systemd-run --quiet --collect --unit="secret-check-$1" --uid="$user" -p PAMName=login \
-      -E XDG_SESSION_TYPE="$2" -E XDG_SESSION_DESKTOP="$3" -E XDG_SEAT="$4" -E XDG_SESSION_CLASS=user sleep 600
-    sleep 1
+      -E XDG_SESSION_TYPE="$2" -E XDG_SESSION_DESKTOP="$3" -E XDG_SEAT="$4" -E XDG_VTNR="$number" \
+      -E XDG_SESSION_CLASS=user sleep 600
+    current=""
+    for _ in $(seq 50); do
+      current=$(sessions | head -1)
+      if [[ $current ]]; then return; fi
+      sleep 0.1
+    done
+    bad "logind did not make the session \"$1\" (terminal \"$number\"), so nothing after it can be checked:"
+    root journalctl --no-pager -o cat -n 20 -u systemd-logind -u "secret-check-$1" -t systemd-run -t "(sleep)"
+    exit 1
+  }
+  end() { # name of the session
+    root systemctl stop "secret-check-$1"
+    for _ in $(seq 50); do
+      if [[ ! $(sessions) ]]; then return; fi
+      sleep 0.1
+    done
+    bad "the session \"$1\" does not end"
+    exit 1
   }
   lock() { # true or false, as a screen lock does it
-    root busctl call org.freedesktop.login1 \
-      "$(root busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
-        ListSessions | grep -oE "$(id -u "$user") \"$user\" \"[^\"]*\" \"[^\"]*\"" | tail -1 | cut -d'"' -f6)" \
-      org.freedesktop.login1.Session SetLockedHint b "$1"
+    local path
+    path=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
+      GetSession s "$current" | cut -d'"' -f2)
+    root busctl call org.freedesktop.login1 "$path" org.freedesktop.login1.Session SetLockedHint b "$1"
   }
   expect "nobody is logged in" away "$(present)"
   session text tty "" ""
   expect "without a desktop" unknown "$(present)"
-  root systemctl stop secret-check-text
-  sleep 1
+  end text
   session desktop wayland gnome seat0
-  echo "        $(loginctl show-session "$(loginctl list-sessions --no-legend | awk -v u="$user" '$3 == u {print $1; exit}')" \
-    -p State -p Type -p Class -p Desktop -p Remote -p Seat -p LockedHint | tr '\n' ' ')"
+  echo "        $(loginctl show-session "$current" \
+    -p VTNr -p State -p Type -p Class -p Desktop -p Remote -p Seat -p LockedHint | tr '\n' ' ')"
   expect "at an unlocked GNOME" here "$(present)"
   lock true
   expect "at a locked one" away "$(present)"
   lock false
   expect "and unlocked again" here "$(present)"
-  root systemctl stop secret-check-desktop
-  sleep 1
+  end desktop
   session other wayland sway seat0
   expect "at a desktop that may not say so" unknown "$(present)"
   lock true
   expect "unless it does" away "$(present)"
-  root systemctl stop secret-check-other
-  sleep 1
+  end other
   expect "and nobody is there afterwards" away "$(present)"
 else
   skip logind "it does not run here"

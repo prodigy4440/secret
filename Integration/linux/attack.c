@@ -110,6 +110,46 @@ static void running(int pid) {
     }
 }
 
+static int start_program(char **program, const char *output) {
+    int pid = fork();
+    if (pid < 0) fail("fork");
+    if (pid > 0) return pid;
+    if (output) {
+        // The script holds the other end of its input open as 3.
+        int out = open(output, O_WRONLY | O_APPEND);
+        if (out < 0 || dup2(3, 0) < 0 || dup2(out, 1) < 0 || dup2(out, 2) < 0) fail("dup2");
+    }
+    execv(program[0], program);
+    fail("exec");
+    return -1;
+}
+
+// Starts the program itself, and attacks it for every line that it gets. Where kernel.yama.ptrace_scope is
+// 1, as on Ubuntu, only a parent may use most of these attacks, and every program can start `secret`.
+static void parent(const char *output, char **program) {
+    int pid = start_program(program, output);
+    printf("%d\n", pid);
+    fflush(stdout);
+    char line[16];
+    while (fgets(line, sizeof(line), stdin)) {
+        running(pid);
+        puts("end");
+        fflush(stdout);
+    }
+    waitpid(pid, NULL, 0);
+}
+
+// The same once, for a program that keeps the terminal. Ends it afterwards.
+static void after(int seconds, const char *result, char **program) {
+    int pid = start_program(program, NULL);
+    sleep(seconds);
+    if (!freopen(result, "w", stdout)) fail(result);
+    running(pid);
+    puts("end");
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+}
+
 // Starts the program with a debugger attached already, and lets it go on.
 static void traced(char **program) {
     int pid = fork();
@@ -220,6 +260,10 @@ int main(int count, char **arguments) {
     char **rest = arguments + 2;
     if (!strcmp(what, "running")) {
         running(atoi(rest[0]));
+    } else if (!strcmp(what, "parent")) {
+        parent(rest[0], rest + 1);
+    } else if (!strcmp(what, "after")) {
+        after(atoi(rest[0]), rest[1], rest + 2);
     } else if (!strcmp(what, "traced")) {
         traced(rest);
     } else if (!strcmp(what, "race")) {
