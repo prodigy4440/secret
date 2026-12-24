@@ -6,6 +6,9 @@ import VaultCore
 package final class PipeHost: @unchecked Sendable {
   /// Together, for all users.
   static let maximumUnknown = 64
+  /// How many clients can connect at the same moment. With one, a program that connects without a pause
+  /// takes most turns.
+  private static let entrances = 8
   /// How long a client may take to send a message that it has begun, or to read an answer.
   var seconds: TimeInterval = 10
 
@@ -16,7 +19,8 @@ package final class PipeHost: @unchecked Sendable {
   private let lock = NSLock()
   /// Windows says who a client is only after its first message. The oldest comes first.
   private var unknown: [Pipe] = []
-  private var next: Pipe?
+  /// Those that wait for a client.
+  private var free: [Pipe] = []
   private var isStopped = false
   private let work = Work()
 
@@ -47,17 +51,27 @@ package final class PipeHost: @unchecked Sendable {
 
   /// Fails if another program already has a pipe with this name.
   package func start() throws {
-    do { next = try Pipe.listen(name, owner: owner, first: true) } catch {
+    do {
+      for i in 0..<Self.entrances { free.append(try Pipe.listen(name, owner: owner, first: i == 0)) }
+    } catch {
+      free = []
       throw Failure("Another program uses the name of the service's connection")
     }
-    thread { [self] in while acceptOne() {} }
+    for pipe in free {
+      thread { [self] in
+        var next: Pipe? = pipe
+        while let pipe = next { next = accept(pipe) }
+      }
+    }
   }
 
   /// Returns when no message is being handled any more, because the program ends right afterwards.
   package func stop() {
     let all = lock.withLock { () -> [Pipe] in
       isStopped = true
-      return unknown + [next].compactMap { $0 }
+      // Otherwise the name would stay taken.
+      defer { free = [] }
+      return unknown + free
     }
     all.forEach { $0.cancel() }
     connections.closeAll()
@@ -97,19 +111,24 @@ package final class PipeHost: @unchecked Sendable {
 
   private func thread(_ work: @escaping @Sendable () -> Void) { Thread(block: work).start() }
 
-  private func acceptOne() -> Bool {
-    guard let pipe = lock.withLock({ isStopped ? nil : next }) else { return false }
+  /// Returns the pipe for the next client, or nil once everything stops.
+  private func accept(_ pipe: Pipe) -> Pipe? {
     let isConnected = (try? pipe.accept()) != nil
     // There is always one that belongs to the service, so that no other program can take the name.
-    while true {
+    var next: Pipe?
+    while next == nil {
       let isDone = lock.withLock { () -> Bool in
-        next = isStopped ? nil : try? Pipe.listen(name, owner: owner, first: false)
-        return next != nil || isStopped
+        guard !isStopped else { return true }
+        next = try? Pipe.listen(name, owner: owner, first: false)
+        guard let next else { return false }
+        free.removeAll { $0 === pipe }
+        free.append(next)
+        return true
       }
       if isDone { break }
       Thread.sleep(forTimeInterval: 0.1)
     }
-    guard isConnected, !lock.withLock({ isStopped }) else { return true }
+    guard isConnected, next != nil else { return next }
     // Whoever sends nothing must not keep others out.
     let closing = lock.withLock { () -> Pipe? in
       unknown.append(pipe)
@@ -117,7 +136,7 @@ package final class PipeHost: @unchecked Sendable {
     }
     closing?.cancel()
     thread { [self] in serve(pipe) }
-    return true
+    return next
   }
 
   // MARK: One connection

@@ -114,6 +114,33 @@ public static class Calls {
     CloseHandle(pipe);
   }
 
+  // Opens a connection that follows whoever writes to it, and writes the second message as another user.
+  // Only somebody who has that user's password can. Returns whether each message got an answer.
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool LogonUserW(string user, string domain, string password, int kind, int provider, out IntPtr token);
+  [DllImport("kernel32", SetLastError = true)]
+  static extern bool WriteFile(IntPtr file, byte[] data, int count, out int done, IntPtr none);
+  [DllImport("kernel32", SetLastError = true)]
+  static extern bool ReadFile(IntPtr file, byte[] data, int count, out int done, IntPtr none);
+  static bool Ask(IntPtr pipe, byte[] message, IntPtr other) {
+    int count;
+    if (other != IntPtr.Zero) Check(ImpersonateLoggedOnUser(other));
+    bool good = WriteFile(pipe, message, message.Length, out count, IntPtr.Zero);
+    int error = Marshal.GetLastWin32Error();
+    if (other != IntPtr.Zero && !RevertToSelf()) Environment.FailFast("Cannot go back");
+    if (!good) throw new Win32Exception(error);
+    var answer = new byte[65536];
+    return ReadFile(pipe, answer, answer.Length, out count, IntPtr.Zero) && count > 0;
+  }
+  public static string PassOn(string name, byte[] message, string user, string password, bool really) {
+    IntPtr other;
+    Check(LogonUserW(user, ".", password, 3, 0, out other));
+    IntPtr pipe = CreateFileW(@"\\.\pipe\" + name, 0x120083, 0, IntPtr.Zero, 3, 0x150000, IntPtr.Zero);
+    if (pipe == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    try { return Ask(pipe, message, IntPtr.Zero) + ", " + Ask(pipe, message, really ? other : IntPtr.Zero); }
+    finally { CloseHandle(pipe); }
+  }
+
   // Connects from eight threads as fast as Windows allows, and keeps the newest connections open.
   public static int Opened, Refused;
   public static volatile bool Stop;
@@ -310,7 +337,7 @@ if ($As -eq 'attacker') {
 
   Refused 'open the connection with full rights' $denied { Connect -rights 0x1F019F }
   Refused 'open it with the right to let others in' $denied { Connect -rights 0x160083 }
-  Refused 'open it with only the right to make another one' $denied { Connect -rights 0x120087 }
+  # Windows ignores the right to make another one when a client connects, so only making one shows it.
   $one = [Calls]::Listen('SecretVaultTwo', 'D:(A;;GA;;;WD)')
   $two = [Calls]::Listen('SecretVaultTwo', $null)
   Result 'a pipe that allows it can be shared' (-not $one.IsInvalid -and -not $two.IsInvalid)
@@ -395,6 +422,7 @@ function Set-Service-Words([string]$words) {
   if ($LASTEXITCODE -ne 0) { throw "sc.exe config: $LASTEXITCODE" }
 }
 function Why-Not {
+  if ((Get-Service $service).Status -eq 'Running') { return 'running' }
   $last = Get-WinEvent -MaxEvents 1 -ErrorAction SilentlyContinue -FilterHashtable @{
     LogName = 'Application'; ProviderName = $service; StartTime = $script:begun
   }
@@ -493,6 +521,14 @@ foreach ($one in @($found | Select-Object -First 1)) { (Get-Acl $one.FullName).S
 $number = (Get-CimInstance Win32_Service -Filter "Name='$service'").ProcessId
 Finish-As (Start-As 'attacker' "-ServiceProcess $number -Key $key") 'attacker'
 
+Add-Calls
+$list = Message '{"body":{"request":{"_0":{"list":{"after":""}}}},"version":1}'
+$word = $credential.GetNetworkCredential().Password
+$reply = [Calls]::PassOn($service, $list, $user, $word, $false)
+Result 'one user can send two messages' ($reply -eq 'True, True') $reply
+$reply = [Calls]::PassOn($service, $list, $user, $word, $true)
+Result 'a connection does not pass to another user' ($reply -eq 'True, False') $reply
+
 $flooder = Start-As 'flooder'
 Until { (Test-Path "$shared\flooded") -or $flooder.HasExited } 120
 $good = 0
@@ -505,7 +541,6 @@ Finish-As $flooder 'flooder'
 Result 'the service still runs' ((Get-CimInstance Win32_Service -Filter "Name='$service'").ProcessId -eq $number)
 
 Write-Output '--- Swapped files, if somebody with more rights did it'
-Add-Calls
 Stop-It
 $file = "$data\users\1000.account"
 $damaged = '1000.account is damaged'
@@ -587,7 +622,17 @@ function Crash([scriptblock]$start) {
       -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $before)
   $found = @()
   foreach ($file in $files) {
-    $stream = New-Object IO.FileStream($file.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+    # Windows itself may still have it open.
+    $stream = $null
+    $end = (Get-Date).AddSeconds(30)
+    while (-not $stream) {
+      try { $stream = New-Object IO.FileStream($file.FullName, 'Open', 'Read', 'ReadWrite, Delete') } catch {
+        if (-not (Test-Path -LiteralPath $file.FullName)) { break }
+        if ((Get-Date) -gt $end) { throw }
+        Start-Sleep -Milliseconds 500
+      }
+    }
+    if (-not $stream) { continue }
     $bytes = New-Object byte[] $stream.Length
     $null = $stream.Read($bytes, 0, $bytes.Length)
     $stream.Dispose()

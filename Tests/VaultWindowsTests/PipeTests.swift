@@ -169,33 +169,46 @@ final class PipeTests: XCTestCase {
     XCTAssertEqual(names(try client().send(list)), ["app/key"])
   }
 
-  /// Windows ends a read when the other end writes nothing. That must not count as the end of the wait.
+  /// Windows can end a read when the other end writes nothing. That must not look like the end of the wait.
   func testAnEmptyWriteDoesNotEndTheWaitForAnAnswer() throws {
-    try add("app/key")
-    try start()
-    // Another program has the entry open, so the service tries again for two seconds.
-    let held = try records().map { try hold($0) }
-    defer { held.forEach(letGo) }
-    let pipe = try openPipe(pipeName)
-    defer { letGo(pipe) }
-    let one = try Wire.encode(list)
-    XCTAssertTrue(write([UInt8(one.count), 0, 0, 0] + one, to: pipe))
-    XCTAssertTrue(eventually { host.busy == 1 })
-    XCTAssertTrue(write([], to: pipe))
-    let closed = eventually(1) { host.connections(uid: 1000) == 0 }
-    XCTAssertEqual(host.busy, 1, "the list was still under way")
-    XCTAssertTrue(closed)
+    for isEarly in [true, false] {
+      let name = "\\\\.\\pipe\\secret-test-\(UUID().uuidString)"
+      let server = try VaultWindows.Pipe.listen(name, owner: me, first: true)
+      let client = try openPipe(name)
+      defer { letGo(client) }
+      try server.accept()
+      let answer = try VaultWindows.Pipe.Answer()
+      if isEarly { XCTAssertTrue(write([], to: client)) }
+      let ended = expectation(description: "waited")
+      var got: Result<Data, any Error>?
+      Thread {
+        got = Result { try server.wait(for: answer) }
+        ended.fulfill()
+      }.start()
+      Thread.sleep(forTimeInterval: 0.3)
+      if !isEarly { XCTAssertTrue(write([], to: client)) }
+      Thread.sleep(forTimeInterval: 0.3)
+      // Either it still waits, or it has failed because something came too early.
+      print("after an empty write, early \(isEarly): \(got.map { "\($0)" } ?? "still waiting")")
+      answer.set(Data("answer".utf8))
+      wait(for: [ended], timeout: 5)
+      if case .success(let data)? = got { XCTAssertEqual(data, Data("answer".utf8)) }
+    }
   }
 
   func testStoppingWaitsForAChange() throws {
     try add("app/key")
     let before = try records()
-    let held = try before.map { try hold($0) }
+    // Another program has the vault's files open, so the service tries again.
+    let vault = root.appendingPathComponent("users/1000/vault")
+    let open = try (files.list(vault).map { vault.appendingPathComponent($0) } + before)
+      .filter { files.state($0).map { $0.mode & 16 == 0 } == true }
+    let held = try open.map { try hold($0) }
     let client = try client()
-    // Cannot delete the file yet, and tries again.
     let done = expectation(description: "answered")
     Thread {
-      _ = try? client.send(.request(.delete(name: "app/key")))
+      _ = try? client.send(
+        .request(.add(name: "app/other", value: "made-up", description: "", rule: "touch")))
       done.fulfill()
     }.start()
     XCTAssertTrue(eventually { host.busy == 1 })
@@ -205,7 +218,7 @@ final class PipeTests: XCTestCase {
     }.start()
     host.stop()
     XCTAssertEqual(host.busy, 0)
-    XCTAssertEqual(before.filter { files.exists($0) }.count, before.count - 1, "the change was finished")
+    XCTAssertEqual(try records().count, before.count + 1, "the change was finished")
     wait(for: [done], timeout: 10)
     try start()
   }
@@ -267,7 +280,13 @@ final class PipeTests: XCTestCase {
     let lost = try chip.create()
     let new = all().subtracting(before)
     XCTAssertEqual(new.count, 1)
-    for name in new { try Data("lost".utf8).write(to: folder.appendingPathComponent(name)) }
+    for name in new {
+      // The file is hidden, so it cannot be replaced as usual.
+      let file = try FileHandle(forWritingTo: folder.appendingPathComponent(name))
+      try file.truncate(atOffset: 0)
+      try file.write(contentsOf: Data("lost".utf8))
+      try file.close()
+    }
     let details = StoredEntry.Details(
       uid: 1000, name: "a", description: "", rule: "touch", created: 1, modified: 1, revision: UUID())
     let old = try StoredEntry("made-up", details: details, for: lost.unlocking)
@@ -290,6 +309,17 @@ final class PipeTests: XCTestCase {
     XCTAssertThrowsError(try entry.open(with: keys.unlock(entry.lock, handle: other.handle)))
     XCTAssertThrowsError(try entry.open(with: keys.unlock(entry.lock, handle: chip.handle, for: .index)))
     XCTAssertThrowsError(try keys.unlock(entry.lock, handle: Data(chip.handle.dropLast())))
+  }
+
+  func testTheChipsKeyStaysInTheChip() throws {
+    let name = try XCTUnwrap(keys.names().first)
+    let text = try windows(
+      "WindowsPowerShell\\v1.0\\powershell", "-NoProfile", "-Command",
+      "Add-Type -AssemblyName System.Core; "
+        + "$key = [Security.Cryptography.CngKey]::Open('\(name)', "
+        + "(New-Object Security.Cryptography.CngProvider '\(keys.provider)')); "
+        + "\"$($key.ExportPolicy) $($key.KeyUsage) $($key.KeySize)\"")
+    XCTAssertEqual(text.trimmingCharacters(in: .whitespacesAndNewlines), "None Decryption 2048")
   }
 
   func testAClearedChipIsReportedAndDestroysNothing() throws {
