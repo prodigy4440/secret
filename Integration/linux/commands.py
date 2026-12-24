@@ -735,8 +735,9 @@ def leaving():
     check("nothing is left", not any(os.path.lexists(p) for p in (SECRET, "/var/lib/secret", KNOWN, CREDENTIAL)))
     install()
     a.run(ENROLL, NAME, ("New passphrase: ", PASS + "\r"), ("Repeat it: ", PASS + "\r"), YES, status=0)
-    expect("the backup brings them back", "Restored ", a.run(
-        "secret restore last.backup --apply", TYPE, words, status=0))
+    # The backup has a mode that asks less often than a new credential, which needs an approval of its own.
+    expect("the backup brings them back", ["from ask to session", "Restored "], a.run(
+        "secret restore last.backup --apply", TYPE, words, TYPE, status=0))
     expect("with their values", VALUES[0], a.run("secret get new/TOKEN", TYPE, status=0))
     a.close()
 
