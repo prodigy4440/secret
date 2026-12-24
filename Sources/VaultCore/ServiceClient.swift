@@ -125,7 +125,7 @@ package final class ServiceClient {
           _ = try? send(.cancel)
           throw Denied("Cancelled")
         }
-        usleep(200_000)
+        Thread.sleep(forTimeInterval: 0.2)
         reply = try send(.waiting)
       } while reply == .notYet
       guard reply == .done else { throw Denied(Self.notApproved) }
