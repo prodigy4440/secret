@@ -3,7 +3,7 @@
 # A vault with made-up entries has to survive all of it.
 # Usage: install.sh --disposable OLD NEW. Needs root and python3.
 # Each folder has what LinuxPackages/package.sh made, of two versions built with -DFIXTURE. OLD also has linux-check.
-# shellcheck disable=SC2015,SC2016,SC2034
+# shellcheck disable=SC2001,SC2015,SC2016,SC2034
 set -euo pipefail
 umask 022
 [[ ${1:-} = --disposable && $# = 3 && $(uname) = Linux && $(id -u) = 0 ]] || {
@@ -33,8 +33,8 @@ v_new=$("$work/new/secret" --version) v_new=${v_new#secret }
 failed=0
 ok() { echo "ok      $1"; }
 bad() { echo "FAILED  $1"; failed=1; }
-# Lines may be broken anywhere.
-expect() { if [[ $(tr -s '[:space:]' ' ' <<<"$3") = *"$2"* ]]; then ok "$1"; else bad "$1: $3"; fi; }
+# Lines may be broken anywhere, and dnf puts a sign before each.
+expect() { if [[ $(sed 's/^>>> //' <<<"$3" | tr -s '[:space:]' ' ') = *"$2"* ]]; then ok "$1"; else bad "$1: $3"; fi; }
 as() { setpriv --reuid "$user" --regid "$user" --init-groups --reset-env "$@"; }
 try() { status=0; output=$("$@" 2>&1) || status=$?; }
 service() { "$secret" service "$@"; }
@@ -183,7 +183,7 @@ back() { systemctl stop secret.socket secret.service 2>/dev/null || true; rm -rf
 tool=/usr/local/bin/secret-check-tool
 install -o root -g secret-client -m 2755 "$work/linux-check" $tool
 try as $tool ask create
-code=$(sed -n 's/^proposed("\(.*\)")$/\1/p' <<<"$output")
+code=$(sed -n 's/^proposed(.*"\(.*\)".*/\1/p' <<<"$output")
 [[ $code ]] || bad "nothing was proposed: $output"
 try $tool confirm "$(id -u "$user")" wrong
 [[ ! -s $known ]] && ok "a refused one is not remembered" || bad "remembered: $(cat $known)"
