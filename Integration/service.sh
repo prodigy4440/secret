@@ -45,7 +45,8 @@ content() { sudo find "$data/users" -type f -not -name history.log -exec shasum 
 
 echo "Building test versions"
 # Together, because two fetches at the same time block each other.
-git fetch -q --depth 1 origin refs/tags/v0.6.0:refs/tags/v0.6.0 refs/tags/v0.7.0:refs/tags/v0.7.0
+git fetch -q --depth 1 origin refs/tags/v0.6.0:refs/tags/v0.6.0 refs/tags/v0.7.0:refs/tags/v0.7.0 \
+  refs/tags/v0.8.0:refs/tags/v0.8.0
 variant() { # name, file to change, sed expression
   mkdir -p "$work/$1.src"
   cp -R Sources Integration "$work/$1.src/"
@@ -80,6 +81,7 @@ released() { # name, tag, sed expression for its commands
 }
 released released v0.6.0 & jobs+=($!)
 released previous v0.7.0 & jobs+=($!)
+released earlier v0.8.0 & jobs+=($!)
 # Works, but finds one credential too few.
 released forgetful v0.7.0 's/^      print(version, entries)$/      print(version, entries - 1)/' & jobs+=($!)
 # Claims to be approved, so only the service itself can refuse it.
@@ -452,6 +454,28 @@ for run in passphrase keep; do
 done
 check "the new version stays" sudo cmp "$folder/bin/secret" "$secret"
 check "the older entry is unchanged" test "$(value)" = "$kept_value"
+
+echo "Checking the update from v0.8.0, and back"
+lists() { isolated list && isolated info moving/earlier && isolated access list; }
+if service "$work/earlier" yes update; then ok "back to v0.8.0"; else bad "back to v0.8.0"; fi
+check "it is v0.8.0" sudo cmp "$folder/bin/secret" "$work/earlier"
+check "the older entry is unchanged" test "$(value)" = "$kept_value"
+check "an entry saved by v0.8.0" isolated generate moving/earlier
+check "with a date that has passed" isolated edit moving/earlier --expires 2020-02-29
+check "and agent access" isolated access allow codex moving/earlier
+before=$(lists)
+if service "$secret" yes update; then ok "update from v0.8.0"; else bad "update from v0.8.0"; fi
+check "it is this version" sudo cmp "$folder/bin/secret" "$secret"
+check "nothing it lists has changed" test "$(lists)" = "$before"
+if isolated review > "$work/output" 2>&1 && says "moving/earlier" && says "2020-02-29"; then ok "the review shows the date"; else bad "the review shows the date"; fi
+clean=$(TOKEN=made-up isolated run --clean-env --env V=moving/earlier -- /usr/bin/env)
+if grep -q '^V=.\{32\}$' <<< "$clean" && ! grep -qE '^(TOKEN|FIXTURE_STORE)=' <<< "$clean"; then ok "a clean run"; else bad "a clean run"; fi
+if service "$work/earlier" yes update; then ok "back again"; else bad "back again"; fi
+check "v0.8.0 opens it" isolated run --env V=moving/earlier -- /bin/sh -c 'test ${#V} = 32'
+check "its date is still there" grep -q "2020-02-29" <<< "$(isolated info moving/earlier)"
+if service "$secret" yes update; then ok "and forward"; else bad "and forward"; fi
+check "delete" isolated delete moving/earlier --yes
+check "v0.7.0 is still kept" cmp "$kept" "$work/previous"
 
 echo "Checking a passphrase"
 pass() { printf '%s' "$1" > "$plan-passphrase"; }

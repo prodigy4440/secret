@@ -3,7 +3,7 @@ import Foundation
 /// A user's number. The same type as `uid_t` on macOS, so stored files are the same everywhere.
 package typealias UserID = UInt32
 
-package let version = "0.8.0"
+package let version = "0.8.1"
 
 package struct Failure: Error, CustomStringConvertible {
   package let description: String

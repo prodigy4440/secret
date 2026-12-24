@@ -18,7 +18,7 @@ It needs macOS 13 or later. It is free, open source and works without an Apple D
 Download a release, check it and install it:
 
 ```sh
-version=0.8.0
+version=0.8.1
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
@@ -123,6 +123,10 @@ If the new version does not start or cannot read your credentials, the old one i
 
 **From v0.7.0**, the update puts your isolated credentials into the encrypted vault. They keep asking every time until you [choose otherwise](#how-often-to-approve), and agent access stays. The older files, with readable names, stay for at least 14 days in case you go back. `secret vault forget-old` deletes them now. It needs your approval, and names credentials that only they still have.
 
+### Go back to v0.8.0
+
+Run `./install.sh` from the v0.8.0 release. Nothing is lost, because both versions store everything in the same way.
+
 ### Go back to v0.7.0
 
 ```sh
@@ -133,7 +137,7 @@ The update keeps a copy of v0.7.0 that only an administrator can change, and thi
 
 New and changed credentials come along. **All agent access ends**, every credential asks each time, and limits to certain programs no longer apply. Expiry dates and decoys are left out. It needs Touch ID, because v0.7.0 knows no passphrase. If it was only prepared, `secret service downgrade --cancel` ends that. v0.7.0 refuses to start on the vault without this preparation.
 
-After you return to v0.8.0, the vault from before is kept too, still encrypted. It stays if it could have the only copy of a credential, for example one that you deleted with v0.7.0. If you went back more than once, a credential that you delete can also remain in the oldest of these. The same goes for an older credential with the same name as a new one. Run `secret vault forget-old` to remove every copy.
+After you return to v0.8.0 or later, the vault from before is kept too, still encrypted. It stays if it could have the only copy of a credential, for example one that you deleted with v0.7.0. If you went back more than once, a credential that you delete can also remain in the oldest of these. The same goes for an older credential with the same name as a new one. Run `secret vault forget-old` to remove every copy.
 
 Versions before v0.7.0 do not know logins and codes. Do not go back that far while you have any.
 

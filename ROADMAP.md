@@ -98,10 +98,10 @@ Design: `docs/superpowers/specs/2026-12-23-vault-design.md`.
 
 ## v0.8.1 — Safer execution and credential review
 
-- [ ] Add opt-in `secret run --clean-env` with a documented minimal base environment and only explicitly mapped credential variables
-- [ ] Test that clean execution omits unrequested inherited variables and passes requested mappings
-- [ ] Add a read-only review of expired grants, explicit credential expiry dates and last-used information, using what the vault records
-- [ ] Use provider-set or user-set expiry information; do not impose arbitrary password age expiration
+- [x] Add opt-in `secret run --clean-env` with a documented minimal base environment and only explicitly mapped credential variables
+- [x] Test that clean execution omits unrequested inherited variables and passes requested mappings
+- [x] Add a read-only review of expired grants, explicit credential expiry dates and last-used information, using what the vault records
+- [x] Use provider-set or user-set expiry information; do not impose arbitrary password age expiration
 
 ## v0.8.2 — Linux
 
