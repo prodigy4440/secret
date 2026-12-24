@@ -543,6 +543,7 @@ uint32_t win_pipe_caller(
   *process = number;
   if (!ImpersonateNamedPipeClient(pipe->pipe)) return failed();
   HANDLE token = NULL;
+  // Windows does not open this for a client that wants to stay unknown.
   uint32_t error = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) ? 0 : failed();
   *is_administrator = !error && is_elevated(token) && is_member(token);
   // Going on as somebody else would be worse than stopping.
@@ -553,7 +554,7 @@ uint32_t win_pipe_caller(
   if (!GetTokenInformation(token, TokenImpersonationLevel, &found, sizeof found, &size)) error = failed();
   else {
     *level = found;
-    error = found < SecurityIdentification ? ERROR_BAD_IMPERSONATION_LEVEL : token_sid(token, sid, length);
+    error = token_sid(token, sid, length);
   }
   CloseHandle(token);
   return error;

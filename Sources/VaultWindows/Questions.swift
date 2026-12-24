@@ -19,7 +19,6 @@ final class Questions: @unchecked Sendable {
   private var isBusy = false
   /// The connections that are open, with the screen that answers them.
   private var connected: [UUID: (any OpenScreen)?] = [:]
-  private var isStopped = false
   /// How long a request waits for the end of another one.
   var patience: TimeInterval = 20
 
@@ -38,15 +37,6 @@ final class Questions: @unchecked Sendable {
       return connected.removeValue(forKey: peer.connection) ?? nil
     }
     its?.cancel()
-  }
-
-  func stop() {
-    let all = state.withLock { () -> [any OpenScreen] in
-      isStopped = true
-      state.broadcast()
-      return connected.values.compactMap { $0 }
-    }
-    all.forEach { $0.cancel() }
   }
 
   /// Whether the service's reply is a question.
@@ -106,7 +96,7 @@ final class Questions: @unchecked Sendable {
   fileprivate func open(_ peer: Peer, _ sid: String) throws -> any OpenScreen {
     let end = Date().addingTimeInterval(patience)
     func check() throws {
-      guard !isStopped, connected[peer.connection] != nil else { throw Denied("Cancelled") }
+      guard connected[peer.connection] != nil else { throw Denied("Cancelled") }
     }
     try state.withLock {
       try check()

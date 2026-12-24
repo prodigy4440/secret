@@ -107,8 +107,8 @@ package final class PipeHost: @unchecked Sendable {
       return unknown + free
     }
     all.forEach { $0.cancel() }
+    // Also ends their questions.
     connections.closeAll()
-    questions.stop()
     // Windows was told to expect at most 30 seconds.
     work.stop(seconds: 25)
   }

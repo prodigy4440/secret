@@ -1,5 +1,6 @@
 import Foundation
 import VaultCore
+import WindowsCalls
 import XCTest
 
 @testable import VaultWindows
@@ -42,6 +43,22 @@ final class ComputerTests: XCTestCase {
     XCTAssertTrue(eventually { computer.terminal(of: found.leader) == nil })
     XCTAssertNotNil(WindowsComputer.processes()[first.child])
     XCTAssertNil(computer.terminal(of: first.child), "its shell is gone")
+  }
+
+  /// Windows gives the number of a program that has ended to a new one, which could so join a session.
+  func testANewerProgramWithTheShellsNumberIsNotTheShell() {
+    func process(_ number: UInt32, _ parent: UInt32, session: UInt32 = 1, started: Int64) -> win_process {
+      var one = win_process()
+      (one.number, one.parent, one.session, one.started) = (number, parent, session, started)
+      return one
+    }
+    let own = process(20, 10, started: 500)
+    func shell(_ other: win_process) -> Int32? {
+      WindowsComputer.shell(of: 20, among: [10: other, 20: own])?.leader
+    }
+    XCTAssertEqual(shell(process(10, 1, started: 400)), 10)
+    XCTAssertNil(shell(process(10, 1, started: 501)), "newer")
+    XCTAssertNil(shell(process(10, 1, session: 2, started: 400)), "somebody else's session")
   }
 
   func testNoShell() {

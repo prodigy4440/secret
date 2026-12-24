@@ -102,6 +102,24 @@ final class PipeTests: HostTestCase {
     XCTAssertEqual(names(try client().send(list)), ["app/key"])
   }
 
+  /// Otherwise the late answer to one message would look like the answer to the next.
+  func testALateAnswerIsNeverTakenForAnother() throws {
+    let name = "\\\\.\\pipe\\secret-test-\(UUID().uuidString)"
+    let slow = try VaultWindows.Pipe.listen(name, owner: me, first: true)
+    let done = expectation(description: "answered late")
+    Thread {
+      try? slow.accept()
+      _ = try? slow.receive(limit: 10_000, seconds: 5)
+      Thread.sleep(forTimeInterval: 1.5)
+      try? slow.send(Wire.encode(ServiceMessage.done), seconds: 1)
+      done.fulfill()
+    }.start()
+    let client = try ServiceClient.installed(name: name, owner: me, seconds: 1)
+    XCTAssertThrowsError(try client.send(list))
+    wait(for: [done], timeout: 10)
+    XCTAssertThrowsError(try client.send(list))
+  }
+
   /// Windows can end a read when the other end writes nothing. That must not look like the end of the wait.
   func testAnEmptyWriteDoesNotEndTheWaitForAnAnswer() throws {
     for isEarly in [true, false] {

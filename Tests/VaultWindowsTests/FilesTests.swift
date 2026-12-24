@@ -251,9 +251,6 @@ final class FilesTests: XCTestCase {
       if sharing == 1 {
         XCTAssertEqual(try read(one), old)
       } else {
-        print(
-          "LOOK", (try? hold(one, sharing: 7)).map { _ in "also open" } ?? "exclusive",
-          (try? read(one)) as Any)
         assertFailure(try read(one))
       }
       letGo(open)

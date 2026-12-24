@@ -30,15 +30,18 @@ package final class WindowsComputer: Computer, @unchecked Sendable {
     return lock.withLock {
       shells = shells.filter { all[$0.key].map(Self.started) == $0.value.started }
       if let shell = shells[process] { return shell }
-      guard process > 0, let own = all[process], let parent = Int32(exactly: own.parent),
-        // Windows keeps the number of a parent that is gone, and may have given it to a newer process.
-        parent > 0, let shell = all[parent], shell.started <= own.started, shell.session == own.session
-      else { return nil }
-      let found = Terminal(
-        leader: parent, started: Self.started(shell), device: Int32(bitPattern: shell.session))
-      shells[parent] = found
+      guard let found = Self.shell(of: process, among: all) else { return nil }
+      shells[found.leader] = found
       return found
     }
+  }
+
+  static func shell(of process: Int32, among all: [Int32: win_process]) -> Terminal? {
+    guard process > 0, let own = all[process], let parent = Int32(exactly: own.parent),
+      // Windows keeps the number of a parent that is gone, and may have given it to a newer process.
+      parent > 0, let shell = all[parent], shell.started <= own.started, shell.session == own.session
+    else { return nil }
+    return Terminal(leader: parent, started: started(shell), device: Int32(bitPattern: shell.session))
   }
 
   private static func started(_ process: win_process) -> String { String(process.started) }
