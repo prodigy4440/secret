@@ -1,0 +1,264 @@
+# Linux and Windows
+
+Status: approved by the user on 2026-12-24. Facts come from documentation and source code. Nothing has been tried on a Linux or Windows computer yet. Each uncertain point has a test that comes first in its step, and a decided alternative.
+
+## Goal
+
+`secret` works on Linux (v0.8.2) and Windows (v0.8.3) with the same commands, the same encrypted vault and the same rule as on a Mac: a coding agent can use a credential without seeing it. Each system gets the strongest protection it really offers, and the README says what it does not stop.
+
+The user decided:
+
+- Both systems are designed together and built in parallel.
+- The first release of each has the full set of features. There are no throwaway prototypes.
+- Credentials are kept only in the vault. There is no second place, unlike the login Keychain on a Mac.
+- Before an uninstall, `secret` offers an encrypted backup or an export to the system's own store.
+
+### Not included
+
+- Syncing between computers. An encrypted backup moves credentials from one to another.
+- A graphical program, a browser extension, SSH keys and certificates.
+- Changes to how a Mac protects credentials.
+
+## Approaches
+
+| Approach | For | Against |
+|---|---|---|
+| Use the system's store: Secret Service, Credential Manager | Little code | Once unlocked, other programs of the same user can usually read it. This is what `secret` exists to prevent |
+| Encrypt a file in the user's folder | Works everywhere, no administrator needed | A program of the same user can copy it, change `secret`, or read its memory |
+| **A service with its own account (chosen)** | The vault is out of reach of the user's programs, as on a Mac. Shares the most code | Needs an administrator once, and a good way to recognise the real `secret` |
+
+## Every feature on every system
+
+| Feature | Linux and Windows |
+|---|---|
+| Add, show, copy, search, edit, rename and delete credentials | Same |
+| Logins, password generator, sign-in codes | Same |
+| `run`, `--clean-env`, project profiles | Same. The basic variables of a clean run differ: Windows programs need, for example, `SystemRoot` |
+| Modes `ask`, `session` and `open`, expiry dates, notices, `review`, history | Same. What a session means is described for each system |
+| Allowed programs, decoys | Same, with each system's own way to recognise a program |
+| Broker-only entries, chosen response fields, change actions | Same |
+| MCP server with its six tools, `access`, `agents install` for Codex and Claude Code | Same, but the agent cannot be verified |
+| Backup, restore, import | Same. Backups move between all three systems |
+| `lock`, `service install`, `check`, `enroll`, `update`, `downgrade`, `uninstall` | Same |
+| Completion | bash, zsh, fish, and PowerShell as a new one |
+| Export to the system's own store before an uninstall | New |
+| `move`, `vault import`, `backup --keychain`, moving from v0.7.0 | Mac only. There is nothing to move from |
+
+## Shared preparation
+
+`VaultCore`, about half of the code, already builds and passes its tests on all three systems. Almost every file with commands still uses macOS code. This is separated once, for both:
+
+| Part | Holds |
+|---|---|
+| `VaultCore` | As today |
+| `VaultMac`, `VaultLinux`, `VaultWindows` | Service, connection, installer, caller check, keys, asking the user, files, terminal, screen lock |
+| `secret` | Commands and MCP server, without any system's own code |
+
+- The commands reach the system through one set of interfaces. Behaviour on a Mac does not change, and all existing Mac tests must pass unchanged.
+- Messages, vault format and backup format stay the same. A backup made on one system can be restored on another.
+- What cannot carry over is listed in the restore preview: allowed programs, because each system identifies programs differently, and agent access, which backups never contain.
+- `secret move` and everything about the login Keychain exist only on a Mac.
+- Requests to websites use the same rules on each system: fixed address, no redirects, limited size. Each rule is tested again there, because Swift's network code differs between systems.
+
+## Linux
+
+### Recognising the real `secret`
+
+The installed program belongs to `root` and has the *setgid* permission for a group that has no members, `secret-client`. The kernel gives this group to the program when it starts. The service reads it from the connection, where the kernel records it, and refuses every other caller. 1Password's command-line tool relies on the same kind of check.
+
+- Another program of the same user cannot replace the file, load its own code into it, or read its memory. The kernel protects programs that gained a permission this way.
+- The program gives up the group right after connecting, and always before it starts another program.
+- It is one static file, so no library can be swapped. It clears its environment of everything it does not need before doing anything else.
+- The installer and the service refuse a system whose settings remove this protection, such as `fs.suid_dumpable=1`.
+- A helper that only opens the connection and passes it on is not possible, because any program could start that helper.
+
+**Inside an agent's sandbox it will probably not work.** The sandboxes of Codex and Claude Code use a kernel setting that also switches off setgid, or block local connections. `secret` detects this and says to run the command outside the sandbox. There is no weaker way in.
+
+### Asking the user
+
+| Way | Protection | Use |
+|---|---|---|
+| **Security key** (FIDO2, such as a YubiKey) | The key signs the exact request after a touch, and the service checks the signature. Nothing can be learned and used again | Recommended |
+| **Passphrase** in the terminal | Another program of the same user can show a false prompt or read along in some terminals. **With the passphrase it can start the real `secret` and approve everything** | Works everywhere, also over SSH |
+| **Fingerprint reader** (fprintd) | The service asks the reader itself, so no program can answer for the user. Somebody with the login password can add a finger, and setup says so | Where the computer has one, at the computer itself |
+
+- The user can set up more than one way. Any of them is enough, so the vault is only as strong as the weakest, and setup says that.
+- A security key plays the part of Touch ID. `fido2-assert` from the distribution's packages talks to it. That tool needs no trust, because the service checks the signature, the touch and the request itself.
+- A key has no screen. The user sees the request only in the terminal, so a false text there can still trick them into a touch.
+- On a Mac, the passphrase is typed only into a protected window. Linux has no window that is safe on every desktop, so this rule cannot be kept. Setup and the README say so.
+- Wrong tries, waiting times and Argon2id settings are the same as on a Mac.
+- The system's own password prompt (polkit) is not used. Another program can replace what it shows, and it accepts the login password.
+
+### Keys
+
+- **With a security chip (TPM 2.0) and systemd 250 or newer:** the system encrypts the index key with the chip and gives it only to the service at start. The service itself needs no access to the chip. The key is not tied to a certain system version, because updates would then lock the user out.
+- **Without a chip:** the passphrase locks the vault, exactly as on a Mac without one. A security key can approve requests there, but does not open the vault.
+- A chip can be cleared, and a virtual machine can lose its own when it is moved. Setup asks for an encrypted backup.
+- The chip does not help if somebody steals the whole computer and its disk is not encrypted.
+
+### Service
+
+- A systemd service with its own account, started when something connects. Its folder can be read only by that account. It has no network access and as few rights as possible.
+- **Sessions** use the first process of the terminal and its start time, as on a Mac.
+- **Sleep** is noticed from the difference between two system clocks.
+- **Screen lock** is known on GNOME and KDE. Any program of the user can report the screen as unlocked, so "locked" ends sessions, but "unlocked" is only a hint. Where the state is not known, including over SSH, `session` entries ask every time.
+- Systems without systemd are refused in v0.8.2.
+
+### Agent access and allowed programs
+
+A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no such signature**, and these programs are usually in the user's own folder, where any program can change them.
+
+- An agent rule therefore names the folder and the credential, but cannot prove which agent is asking. The command and every prompt say "agent not verified".
+- Everything else stays: fixed addresses, chosen fields, expiry, approval, and no tool that returns a password.
+- An allowed program is recorded by its full path and the hash of its content. An update to it needs a new approval, unless it belongs to `root` in a folder only `root` can change.
+
+### Installing
+
+- `.deb` and `.rpm` packages, and an archive with an install script, for Intel and ARM.
+- First systems: Ubuntu 24.04 and newer, Debian 13, and current Fedora. Others follow when they have been tested.
+- WSL2 is refused. A Windows program of the same person can probably become its administrator without a password.
+- The previous version is kept, and going back works as on a Mac. An older version refuses a vault it does not know.
+- Uninstalling first offers an encrypted backup or an export to the Secret Service (GNOME Keyring, KWallet), and says that other programs can usually read it there.
+
+### What Linux does not stop
+
+| Attack | Result |
+|---|---|
+| Another program reads the vault's files or uses a changed `secret` | Blocked |
+| It starts the real `secret` for an `ask` entry | The user sees an unexpected prompt |
+| It learns the passphrase | **Possible, and then it can approve everything.** A security key prevents this |
+| It shows false text while the user touches the key | **Possible** |
+| It pretends to be Codex or Claude Code | **Possible.** It gets only what the rule allows |
+| It uses `open` entries, or a `session` entry in the same terminal | **Possible**, as on a Mac |
+| It reads a value from a program started by `run` | **Possible**, as on a Mac |
+| `root`, or somebody with that password | **Possible** |
+
+## Windows
+
+### The main difference: Windows cannot recognise the real `secret`
+
+On Windows, whoever starts a program gets full control over it. Another program of the same user can start the real, signed `secret` and change it while it runs. Checking its file, signature or process number therefore proves nothing. The ways around this are only for antivirus makers, or need a paid signing account.
+
+So on Windows the service **trusts no caller**. It only knows which user is asking:
+
+- The vault stays out of reach, in the service's own account.
+- **The approval is the wall.** The service itself shows the request, checks the approval and binds it to exactly that request.
+- **Broker-only entries are the strongest kind.** The service sends the request to the website itself and never gives the password to a program. On a Mac, the approved `secret` does this. A separate part of the service with few rights does it here.
+- A value released for `run` or `get` goes to a program that another program of the same user may be able to read. Setup, the README and `secret add` recommend broker-only on Windows.
+- `secret` still limits who can open its own process. That stops simple attempts, and is not counted as protection.
+
+### Asking the user
+
+1. A small helper, started by the service, shows the request on a separate screen that the user's programs cannot draw on, read or type into, similar to the administrator prompt.
+2. The user confirms with **Windows Hello** (face, fingerprint or PIN) or a security key. It signs the exact request, and the service checks the signature.
+3. Without Hello or a key, the user types the passphrase, only on that separate screen.
+
+- Hello through the system's WebAuthn functions and Linux security keys give the same kind of signature. The check is written once in `VaultCore`. This needs Windows 11 22H2 or newer.
+- Hello may only work on the normal screen. Then the separate screen shows the request first, and Hello follows.
+- A program can still imitate the whole screen and learn a passphrase. It cannot use it without the real screen appearing, but it can try to trick the user there again.
+- Over Remote Desktop, Hello or a security key of the computer in front of the user approves, which Windows passes on. Over SSH, nothing can be approved, but `open` entries work.
+
+### Keys
+
+- **With a security chip (TPM):** the index key is encrypted with a key in the chip that belongs to the service's account.
+- **Without one:** the passphrase locks the vault, as on the other systems.
+- Clearing the chip, which some updates of its own software need, makes the vault unreadable. Setup asks for an encrypted backup and says why.
+
+### Service
+
+- A Windows service with its own account, only the rights it needs, and a folder only it and administrators can open. The part that shows the request needs more rights, so it is separate and very small.
+- Programs reach it through a local connection that refuses other computers. `secret` checks that it is talking to the real service before it sends anything.
+- Locking the screen, signing out and sleep lock the vault or end approvals.
+- **Sessions** belong to the shell that started `secret`: its process, start time and sign-in. They end when it closes. Another program of the user can pretend to belong to it, so on Windows an open session protects against mistakes, not attacks. Choosing `session` says so. Production entries still ask every time.
+- Saving uses its own way of replacing files, with a check after a crash. Windows treats upper and lower case as the same and reserves some names, which is tested.
+
+### Agent access and allowed programs
+
+- An agent rule names the folder and the credential. As on Linux, prompts say "agent not verified", even if the program is signed.
+- Allowed programs prevent mistakes, not attacks. They are recorded by path and by signature or the hash of their content.
+
+### Installing
+
+- MSI installers for Intel and ARM, also offered through `winget`.
+- The previous version is kept, and going back works as on a Mac.
+- Without a paid certificate, Windows warns about an unknown publisher. The free signing service for open-source projects is applied for. The README explains the warning and how to check the download.
+- Uninstalling first offers an encrypted backup or an export to Windows Credential Manager, and says that other programs of the user can read it there.
+
+### What Windows does not stop
+
+| Attack | Result |
+|---|---|
+| Another program reads the vault's files | Blocked |
+| It asks for an `ask` entry | The user sees an unexpected request on the separate screen |
+| It takes over the real `secret` after an approval | **Possible.** It gets that one value, but not the vault |
+| It wants the password of a broker-only entry | Blocked. It can still ask for the approved website request |
+| It uses `open` entries | **Possible**, as on a Mac |
+| It uses a `session` entry while the session is open | **Possible** from any program of the user |
+| It imitates the approval screen | **Possible.** It can learn a passphrase, but nothing from Hello |
+| It pretends to be Codex or Claude Code | **Possible.** It gets only what the rule allows |
+| An administrator | **Possible** |
+
+## The three systems compared
+
+| | Mac | Linux | Windows |
+|---|---|---|---|
+| Vault out of reach of the user's programs | Yes | Yes | Yes |
+| Recognises the real `secret` | Yes | Yes, outside agent sandboxes | No |
+| Best approval | Touch ID | Security key or fingerprint | Windows Hello or security key |
+| Where the passphrase is typed | Protected window | Terminal | Separate screen |
+| Knows which agent asks | Yes | No | No |
+| `session` entries | Only that terminal | Only that terminal. Asks every time where the screen lock is unknown | Any program of the user can join |
+| Strongest kind of entry | Broker-only | Broker-only | Broker-only, sent by the service |
+
+## Tests
+
+- The shared tests run on all three systems, and the Mac tests stay unchanged.
+- Each system has its own attack checks, run on GitHub's computers with made-up entries: read the vault, change or copy `secret`, load code into it, read its memory, imitate the caller, replay an approval, and use a session from another terminal.
+- Installing, updating, going back and uninstalling run on a fresh system for every pull request.
+- A crash after every step of a save or an update loses no credential.
+- Made-up names, values and passphrases are searched for in every file, log and error.
+- **Live check** by the user in virtual machines on their Mac: Ubuntu, which is free, and Windows for ARM, which needs a licence. Hello can be tried there only with a PIN, if at all. Real chips, security keys and fingerprint readers that nobody has tried are listed as untested.
+- An independent review of the security parts before each release.
+
+## Delivery
+
+One pull request per step, tests first, each leaving `main` working. Linux and Windows are released separately, so one does not hold up the other. Until its release, a system's program is built and tested but not offered for download.
+
+**1. Shared preparation**, without a change on a Mac: the interfaces, commands without system code, network rules, checking security-key signatures, and PowerShell completion.
+
+**2. Both systems in parallel:**
+
+| Step | Linux | Windows |
+|---|---|---|
+| a | Service, connection and recognising `secret` | Service, connection and recognising the user |
+| b | Files and keys, with and without a chip | Files and keys, with and without a chip |
+| c | Security key, passphrase, fingerprint | Separate screen, Hello, security key, passphrase |
+| d | Modes, sessions, screen lock and sleep | Modes, sessions, screen lock and sleep |
+| e | `run`, broker, MCP, agents, allowed programs | The same, with website requests sent by the service |
+| f | Packages, update, going back, export, uninstall | MSI, update, going back, export, uninstall |
+| g | Attack checks, documentation, independent review | Attack checks, documentation, independent review |
+
+**3. Release** of each after its live check and the user's yes.
+
+### Uncertain points
+
+Each is the first test of its step, written against the real code.
+
+| Step | Must be shown | If not |
+|---|---|---|
+| Linux a | No program can gain the group by loading code, with a debugger or through `/proc`, also after it was given up | **Stop and ask the user.** The design rests on this |
+| Linux a | What happens inside Codex, Claude Code, Docker and Flatpak | Clear message, nothing weaker |
+| Linux b | The encrypted key survives a system update | The passphrase locks the vault |
+| Linux c | A changed or repeated request and a missing touch are refused | **Stop and ask the user** |
+| Linux c | The service may use the fingerprint reader for the user | No fingerprint. Key and passphrase stay |
+| Linux d | Screen lock on GNOME and KDE | `session` asks every time there |
+| Windows b | Only the service's account can use the key in the chip | The passphrase locks the vault |
+| Windows c | Other programs cannot see, close or type into the separate screen, also with several monitors, a screen reader and a locked computer | No passphrase. Without a screen that can be trusted to show the request, **stop and ask the user** |
+| Windows c | Another program cannot press Hello's buttons or reuse its answer | **Stop and ask the user** |
+| Windows c | Approving over Remote Desktop | Refused there |
+| Windows b | Replacing a file while an antivirus program has it open | Try again, then report it. The old file stays |
+| Windows f | Swift programs can be packaged for ARM | Intel first. Windows on ARM can run Intel programs, which is then tested |
+
+If a chip cannot be used and the passphrase is not possible either, setup refuses the computer.
+
+All attack checks run as a normal user without administrator rights, because GitHub's Windows computers run everything as an administrator. GitHub's computers have no security keys or fingerprint readers, so these use a software stand-in in tests.
