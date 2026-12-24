@@ -652,23 +652,26 @@ package struct Vault: Sendable {
   }
 
   /// Nothing could be approved any more without one of them.
-  func checkCanRemove(_ way: Proposal, uid: UserID) throws {
+  func checkCanRemove(_ way: Proposal, uid: UserID, on computer: any Computer) throws {
     guard try hasChip(uid: uid) else {
-      // A security key only approves there, so it can go.
-      if way == .removeSigning, try open(uid)?.settings().signing != nil { return }
+      // A security key only approves there, so it can go. A Mac without a chip never has a key.
+      if way == .removeSigning, !computer.usesTouchID, try open(uid)?.settings().signing != nil { return }
       throw Failure("Without a security chip, the vault needs its passphrase")
     }
     let settings = try open(uid)?.settings()
     guard let settings, settings.passphrase != nil else { throw Failure("There is no passphrase") }
-    guard settings.signing != nil else {
+    // A key that cannot be used here can go, but does not count as a way that stays.
+    guard settings.signing != nil, way == .removeSigning || computer.signs(with: settings.signingKind) else {
+      let name = computer.usesTouchID ? "Touch ID" : "another way"
       throw Failure(
         way == .removeSigning
-          ? "Touch ID is not set up" : "The passphrase is the only way to approve. Set up Touch ID first")
+          ? computer.usesTouchID ? "Touch ID is not set up" : "No key is set up"
+          : "The passphrase is the only way to approve. Set up \(name) first")
     }
   }
 
-  func remove(_ way: Proposal, uid: UserID) throws {
-    try checkCanRemove(way, uid: uid)
+  func remove(_ way: Proposal, uid: UserID, on computer: any Computer) throws {
+    try checkCanRemove(way, uid: uid, on: computer)
     guard let vault = try open(uid) else { return }
     try change(vault) {
       if way == .removeSigning {

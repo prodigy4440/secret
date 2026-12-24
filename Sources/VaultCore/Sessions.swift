@@ -25,16 +25,20 @@ package protocol Computer: Sendable {
   func secondsAsleep() -> Double
   /// Whether a security chip can keep the keys.
   var hasChip: Bool { get }
+  /// Whether this system has Touch ID. Only a Mac does.
+  var usesTouchID: Bool { get }
   /// What can approve here in place of Touch ID. Empty on a Mac.
   var securityKeys: Set<SecurityKey.Kind> { get }
 }
 
 extension Computer {
+  // A system has to say so itself, because a key that only claims to be one would otherwise count.
+  package var usesTouchID: Bool { false }
   package var securityKeys: Set<SecurityKey.Kind> { [] }
 
   /// Whether a key of this kind can approve here. Nil is Touch ID.
   func signs(with kind: SecurityKey.Kind?) -> Bool {
-    kind.map(securityKeys.contains) ?? securityKeys.isEmpty
+    kind.map(securityKeys.contains) ?? usesTouchID
   }
 }
 

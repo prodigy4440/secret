@@ -181,7 +181,10 @@ package enum ClientMessage: Codable, Equatable {
   case askingForPassphrase, notTyped
   /// The answer to `locked` without a chip: the passphrase, as UTF-8.
   case unlock(Data)
-  /// Only from an administrator, for what this user has proposed.
+  /// What this user has proposed and this code would confirm. Only for an administrator.
+  case proposal(uid: UserID, code: String)
+  /// Only from an administrator, for what this user has proposed. Except on a Mac, the same connection
+  /// must have asked for `proposal` before.
   case confirm(uid: UserID, code: String)
 }
 
@@ -191,6 +194,8 @@ package indirect enum ServiceMessage: Codable, Equatable {
   /// The answer to `unlock`.
   case wrongPassphrase
   case proposed(code: String)
+  /// The answer to `proposal`. Show its `text`, and confirm its `code`.
+  case change(ProposedChange)
   case downgrade(DowngradePlan)
   case names([String])
   case challenge(Challenge)

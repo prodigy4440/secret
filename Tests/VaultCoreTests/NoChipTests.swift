@@ -42,6 +42,10 @@ final class NoChipTests: XCTestCase {
   private func change(_ proposal: Proposal) throws -> ServiceMessage {
     let reply = try send(.request(.propose(proposal)))
     guard case .proposed(let code) = reply else { return reply }
+    return try confirm(code)
+  }
+  private func confirm(_ code: String) throws -> ServiceMessage {
+    if !computer.usesTouchID { _ = try send(.proposal(uid: user.uid, code: code), from: admin) }
     return try send(.confirm(uid: user.uid, code: code), from: admin)
   }
   private func isLocked() throws -> Bool {
@@ -420,10 +424,14 @@ final class NoChipTests: XCTestCase {
     XCTAssertTrue(isFailure(try change(.removeSigning)))
     XCTAssertTrue(isFailure(try change(.signing(key: Data(count: 65), handle: Data([1])))))
     XCTAssertTrue(isFailure(try change(.downgrade), "Touch ID"))
+    // Whatever is damaged, a Mac says the same.
+    try put(Data("damaged".utf8), "settings")
+    XCTAssertTrue(isFailure(try change(.removeSigning), "needs its passphrase"))
   }
 
   /// It approves requests, but only the passphrase opens the vault.
   func testASecurityKeyApprovesButDoesNotOpenTheVault() throws {
+    computer.usesTouchID = false
     computer.securityKeys = [.securityKey]
     try setUpVault()
     let key = SoftwareAuthenticator()
@@ -435,7 +443,7 @@ final class NoChipTests: XCTestCase {
     guard case .proposed(let code) = try sign(.propose(key.proposal)) else {
       return XCTFail("Not proposed")
     }
-    XCTAssertEqual(try send(.confirm(uid: user.uid, code: code), from: admin), .done)
+    XCTAssertEqual(try confirm(code), .done)
     XCTAssertEqual(try sign(read), .values(["value-one"]))
     guard case .challenge(let asked) = try send(.request(read)) else { return XCTFail("Not asked") }
     XCTAssertTrue(asked.takesPassphrase)
