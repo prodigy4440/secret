@@ -170,6 +170,7 @@ uint32_t win_describe(win_handle file, win_file *info) {
   if (!GetFileInformationByHandleEx(file, FileBasicInfo, &times, sizeof times)) return failed();
   *info = (win_file){
     .number = (uint64_t)all.nFileIndexHigh << 32 | all.nFileIndexLow,
+    .volume = all.dwVolumeSerialNumber,
     .attributes = all.dwFileAttributes,
     .links = all.nNumberOfLinks,
     .size = (int64_t)((uint64_t)all.nFileSizeHigh << 32 | all.nFileSizeLow),
@@ -373,6 +374,11 @@ win_pipe *win_pipe_adopt(win_handle handle) {
   win_pipe *pipe = new_pipe();
   if (pipe) pipe->pipe = handle;
   return pipe;
+}
+
+void win_pipe_let_go(win_pipe *pipe) {
+  CloseHandle(pipe->pipe);
+  pipe->pipe = INVALID_HANDLE_VALUE;
 }
 
 void win_pipe_cancel(win_pipe *pipe) { SetEvent(pipe->closing); }

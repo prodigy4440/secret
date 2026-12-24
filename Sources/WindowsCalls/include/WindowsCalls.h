@@ -53,6 +53,8 @@ typedef enum {
 
 typedef struct {
   uint64_t number;
+  /// Of the disk.
+  uint32_t volume;
   uint32_t attributes;
   uint32_t links;
   int64_t size;
@@ -110,6 +112,8 @@ uint32_t win_pipe_caller(
 /// A copy that a program can inherit, and what that program makes of it.
 uint32_t win_pipe_copy(win_pipe *pipe, win_handle *copy);
 win_pipe *win_pipe_adopt(win_handle handle);
+/// Closes only this program's own end. The copy stays open.
+void win_pipe_let_go(win_pipe *pipe);
 /// Ends every wait on this pipe, from any thread.
 void win_pipe_cancel(win_pipe *pipe);
 void win_pipe_free(win_pipe *pipe);
@@ -177,5 +181,7 @@ uint64_t win_time_awake(void);
 uint32_t win_service_run(win_text name, uint32_t (*start)(void), void (*stop)(void));
 /// Writes to Windows' log for applications, which other users may be able to read.
 void win_log_error(win_text name, win_text text);
+
+#include "Commands.h"
 
 #endif

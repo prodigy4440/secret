@@ -50,7 +50,7 @@ import PackageDescription
     let system: [Target] = [
       .target(
         name: "WindowsCalls",
-        linkerSettings: ["advapi32", "kernel32", "ncrypt"].map { .linkedLibrary($0) }),
+        linkerSettings: ["advapi32", "kernel32", "ncrypt", "user32"].map { .linkedLibrary($0) }),
       // Shows questions on a screen of their own. In C, because it has the most rights and should be small.
       .executableTarget(
         name: "secret-screen", dependencies: ["WindowsCalls"], path: "Sources/SecretScreen",
