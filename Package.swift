@@ -36,6 +36,7 @@ import PackageDescription
         name: "secret", dependencies: ["VaultCore", "VaultLinux"],
         // Only for the login Keychain. NoKeychain.swift takes their place.
         exclude: ["Move.swift", "Import.swift"]),
+      .testTarget(name: "VaultLinuxTests", dependencies: ["VaultCore", "VaultLinux", "VaultTesting"]),
     ]
   #else
     let system: [Target] = []
