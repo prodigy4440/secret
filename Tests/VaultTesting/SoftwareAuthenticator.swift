@@ -32,9 +32,9 @@ package final class SoftwareAuthenticator {
   /// byte string, so with `58 25` in front. `WebAuthNAuthenticatorGetAssertion` returns it like this.
   package func sign(clientDataHash: Data) throws -> (authenticatorData: Data, signature: Data) {
     count += 1
-    let data =
-      Data(SHA256.hash(data: Data(relyingParty.utf8))) + [flags]
-      + withUnsafeBytes(of: count.bigEndian) { Data($0) }
+    var data = Data(SHA256.hash(data: Data(relyingParty.utf8)))
+    data.append(flags)
+    withUnsafeBytes(of: count.bigEndian) { data.append(contentsOf: $0) }
     return (data, try signing.signature(for: data + clientDataHash).derRepresentation)
   }
 
