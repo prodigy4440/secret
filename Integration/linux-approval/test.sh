@@ -52,6 +52,12 @@ if setpriv --reuid secret-service --regid secret-service --clear-groups fprintd-
   exit 1
 fi
 
+echo "No tool runs with the group of the service"
+groupadd --system secret-client
+test=VaultLinuxTests.SystemToolTests/testNoToolRunsWithAnotherGroup
+SECRET_TEST_GROUP=other "$tests" "$test"
+SECRET_TEST_GROUP=additional setpriv --reuid alice --regid alice --groups secret-client "$tests" "$test"
+
 echo "Security keys, in a terminal"
 echo /run/keys/devices.so > /etc/ld.so.preload
 # A program of the user with the same name is never started.

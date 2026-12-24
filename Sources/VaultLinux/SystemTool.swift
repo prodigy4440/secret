@@ -1,6 +1,14 @@
 import Foundation
 import VaultCore
 
+// Swift's Glibc and Musl overlays do not expose `getresgid`, so bind it to the C symbol directly. It reads
+// the real, effective and saved group IDs together, which is the only way to prove the group was given up.
+@_silgen_name("getresgid")
+private func getresgid(
+  _ real: UnsafeMutablePointer<gid_t>, _ effective: UnsafeMutablePointer<gid_t>,
+  _ saved: UnsafeMutablePointer<gid_t>
+) -> Int32
+
 /// A program of the distribution that does something for `secret`. Only root can have changed it. It gets no
 /// variables of the user, and nothing about the request beyond its arguments and input.
 struct SystemTool: Sendable {
@@ -107,7 +115,32 @@ struct SystemTool: Sendable {
 
   struct TimedOut: Error {}
 
-  private static let stream = Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue)
+  #if canImport(Glibc)
+    private static let stream = Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue)
+  #else
+    // Musl, in the static release build, spells these as plain numbers.
+    private static let stream = Int32(SOCK_STREAM | SOCK_CLOEXEC)
+  #endif
+
+  /// Refuses to start anything unless the special group is well and truly gone: the real, effective and
+  /// saved group IDs all match, and `secret-client` is not a supplementary group either.
+  static func checkGroupIsGone(_ name: String = "secret-client") throws {
+    var real = gid_t(), effective = gid_t(), saved = gid_t()
+    guard getresgid(&real, &effective, &saved) == 0, real == effective, effective == saved else {
+      throw Failure("secret still has a group that it must give up before it can run a tool")
+    }
+    guard let entry = getgrnam(name) else { return }
+    let client = entry.pointee.gr_gid
+    guard effective != client else {
+      throw Failure("secret still has the secret-client group")
+    }
+    var groups = [gid_t](repeating: 0, count: 256)
+    let count = getgroups(Int32(groups.count), &groups)
+    guard count >= 0 else { throw Failure("Cannot read this program's groups") }
+    guard !groups.prefix(Int(count)).contains(client) else {
+      throw Failure("secret still has the secret-client group")
+    }
+  }
 
   private static func wait(for child: pid_t) -> Int32 {
     var status: Int32 = 0
@@ -116,14 +149,33 @@ struct SystemTool: Sendable {
   }
 
   private func start(_ arguments: [String], files: [Int32]) throws -> pid_t {
+    // With that group, a tool could reach the service in the place of `secret`.
+    try Self.checkGroupIsGone()
     var actions = posix_spawn_file_actions_t()
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
     for (index, file) in files.enumerated() { posix_spawn_file_actions_adddup2(&actions, file, Int32(index)) }
+    // Everything that `secret` opens closes itself, but its caller may have left something open, and
+    // a tool gets nothing but the three from here.
     #if canImport(Glibc)
-      // Everything that `secret` opens closes itself, but its caller may have left something open.
       posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+    #else
+      // Musl's static SDK has no `addclosefrom`, so close each inherited descriptor above 2 by hand. The
+      // dup2s above run first, so the sockets we handed over are closed only after they became 0, 1 and 2.
+      guard let dir = opendir("/proc/self/fd") else { throw Failure("Cannot start \(path)") }
+      do {
+        let own = dirfd(dir)
+        while let entry = readdir(dir) {
+          let name = withUnsafePointer(to: entry.pointee.d_name) {
+            String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+          }
+          if let fd = Int32(name), fd > 2, fd != own { posix_spawn_file_actions_addclose(&actions, fd) }
+        }
+        closedir(dir)
+      }
     #endif
+    // Not a folder that the user chose.
+    posix_spawn_file_actions_addchdir_np(&actions, "/")
     var options = posix_spawnattr_t()
     posix_spawnattr_init(&options)
     defer { posix_spawnattr_destroy(&options) }

@@ -82,4 +82,41 @@ final class SystemToolTests: XCTestCase {
     // The usual three, and the folder that is being read.
     XCTAssertEqual(String(decoding: result.output, as: UTF8.self), "4\n")
   }
+
+  /// The same for what the caller of `secret` left open, which does not close itself.
+  func testItGetsNothingFromTheCaller() throws {
+    let file = open("/dev/null", O_RDONLY)
+    defer { close(file) }
+    XCTAssertEqual(fcntl(file, F_GETFD) & FD_CLOEXEC, 0)
+    let result = try shell.run(["-c", "ls /proc/self/fd | wc -l; pwd"], seconds: 10)
+    XCTAssertEqual(String(decoding: result.output, as: UTF8.self), "4\n/\n")
+  }
+
+  func testNotWithTheGroupOfTheService() throws {
+    XCTAssertNoThrow(try SystemTool.checkGroupIsGone("a-group-that-does-not-exist"))
+    let own = try XCTUnwrap(getgrgid(getegid())).pointee.gr_name!
+    XCTAssertThrowsError(try SystemTool.checkGroupIsGone(String(cString: own)))
+  }
+
+  /// Integration/linux-approval/test.sh runs this as root, once more with the group as an additional one.
+  func testNoToolRunsWithAnotherGroup() throws {
+    guard let kind = ProcessInfo.processInfo.environment["SECRET_TEST_GROUP"] else {
+      throw XCTSkip("Not prepared")
+    }
+    func assertRefused(_ what: String) {
+      XCTAssertThrowsError(try shell.run(["-c", "exit 0"], seconds: 10), what) {
+        XCTAssertTrue("\($0)".contains("group"), "\($0)")
+      }
+    }
+    if kind == "additional" { return assertRefused(kind) }
+    XCTAssertEqual(try shell.run(["-c", "exit 0"], seconds: 10).status, 0)
+    let group = try XCTUnwrap(getgrnam("secret-client")).pointee.gr_gid
+    XCTAssertEqual(setegid(group), 0)
+    assertRefused("effective")
+    // Given up, but it could be taken back.
+    XCTAssertEqual(setegid(0), 0)
+    XCTAssertEqual(setregid(gid_t.max, group), 0)
+    XCTAssertEqual(setegid(0), 0)
+    assertRefused("saved")
+  }
 }

@@ -80,6 +80,13 @@ final class ControllingTerminalTests: XCTestCase {
         kill(group, SIGTSTP)
         usleep(100_000)
         XCTAssertTrue(process.isRunning)
+        // This stop cannot be ignored. What is typed stays hidden afterwards.
+        kill(group, SIGSTOP)
+        usleep(50_000)
+        kill(group, SIGCONT)
+        usleep(50_000)
+        XCTAssertTrue(process.isRunning)
+        XCTAssertFalse(isNormal(terminal))
         kill(group, number)
         process.waitUntilExit()
         XCTAssertTrue(isNormal(terminal), "\(part) \(number)")
