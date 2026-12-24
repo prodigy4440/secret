@@ -231,7 +231,36 @@ uint32_t win_delete(win_handle file) {
   return SetFileInformationByHandle(file, FileDispositionInfoEx, &how, sizeof how) ? 0 : failed();
 }
 
+/// Replaces a file also while another program has it open, if that one lets it be deleted.
+static uint32_t replace(win_text from, win_text to) {
+  size_t length = wcslen(TEXT16(to)) * sizeof(wchar_t);
+  size_t size = sizeof(FILE_RENAME_INFO) + length;
+  FILE_RENAME_INFO *how = calloc(1, size);
+  if (!how) return ERROR_OUTOFMEMORY;
+  how->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+  how->FileNameLength = (DWORD)length;
+  memcpy(how->FileName, to, length);
+  uint32_t error = 0;
+  HANDLE file = CreateFileW(
+    TEXT16(from), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+    OPEN_EXISTING, FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+    NULL);
+  if (file == INVALID_HANDLE_VALUE) {
+    error = failed();
+  } else {
+    if (!SetFileInformationByHandle(file, FileRenameInfoEx, how, (DWORD)size)) error = failed();
+    CloseHandle(file);
+  }
+  free(how);
+  return error;
+}
+
 uint32_t win_move(win_text from, win_text to, int replacing) {
+  if (replacing) {
+    uint32_t error = replace(from, to);
+    // Only NTFS knows this way.
+    if (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED) return error;
+  }
   DWORD flags = MOVEFILE_WRITE_THROUGH | (replacing ? MOVEFILE_REPLACE_EXISTING : 0);
   return MoveFileExW(TEXT16(from), TEXT16(to), flags) ? 0 : failed();
 }
