@@ -161,10 +161,14 @@ So on Windows the service **trusts no caller**. It only knows which user is aski
 3. Without Hello or a key, the user types the passphrase, only on that separate screen.
 
 - Hello through the system's WebAuthn functions and Linux security keys give the same kind of signature. The check is written once in `VaultCore`. This needs Windows 11 22H2 or newer.
-- Hello may only work on the normal screen. Then the separate screen shows the request first, and Hello follows.
-- **Setting up or changing a way to approve** happens completely in the part that runs as administrator: it makes the key with Hello or the security key itself, shows what will change, and confirms it on the same connection. The normal `secret` takes no part, because another program could control it, and would then show a false fingerprint too.
+- **Hello works only on the normal screen** (tried on Windows Server 2022 and 2025 and Windows 11). Decided by the user on 2026-12-24: the separate screen shows the request first, the user clicks there, and only then Windows asks for Hello or the security key on the normal screen. What the key signs is new for each request, works once and only briefly, and leaves the service only after the click, for nobody but the small helper and Windows. If Hello fails on a real or virtual computer, it is left out, and security key and passphrase stay. `WindowsHello.isOffered` in the code is the one place for that.
+- **Setting up or changing a way to approve** needs a program with an administrator's rights. It talks to the service over a connection that only administrators can open, and names only the user and the change. The service does the rest on the separate screen: the new key is made, signs once, and the person confirms what will change. So the normal `secret` takes no part, and no key or passphrase passes through any other program.
+- **Hello only from the user's own account**, decided by the user on 2026-12-24. If another administrator's account does the setup, the service offers a security key or a passphrase. It compares the two accounts as Windows reports them.
+- **Users who are administrators themselves are warned, not refused**, decided by the user on 2026-12-24. Setup, the documentation and `doctor` say that a harmful program in such an account can sometimes become administrator without asking and then get around `secret`, and that a standard account is safer.
+- **A second small service** starts the helper, because only the system's own account can. It has two rights for that, accepts nothing but the user's number from the vault's service, and never sees a text or an answer. The helper itself has no rights left.
 - A program can still imitate the whole screen and learn a passphrase. It cannot use it without the real screen appearing, but it can try to trick the user there again.
-- Over Remote Desktop, Hello or a security key of the computer in front of the user approves, which Windows passes on. Over SSH, nothing can be approved, but `open` entries work.
+- Nothing can be approved over Remote Desktop or SSH, nor while the computer is locked, but `open` entries work. A trial could not show that the separate screen holds in a Remote Desktop session.
+- A screen reader of the user cannot read the separate screen, because it is one of the user's programs.
 
 ### Keys
 
@@ -261,12 +265,26 @@ Each is the first test of its step, written against the real code.
 | Linux c | The service may use the fingerprint reader for the user | No fingerprint. Key and passphrase stay |
 | Linux d | Screen lock on GNOME and KDE | `session` asks every time there |
 | Windows b | Only the service's account can use the key in the chip | The passphrase locks the vault |
-| Windows c | Other programs cannot see, close or type into the separate screen, also with several monitors, a screen reader and a locked computer | No passphrase. Without a screen that can be trusted to show the request, **stop and ask the user** |
-| Windows c | Another program cannot press Hello's buttons or reuse its answer | **Stop and ask the user** |
+| Windows c | Other programs cannot see, close or type into the separate screen, also with several monitors and a locked computer | **Holds** on GitHub's computers, against another user and against programs of the same user. Several monitors are untested |
+| Windows c | Another program cannot press Hello's buttons or reuse its answer | It can press buttons on the normal screen, but not answer for the person. **Decided:** the separate screen comes first, see "Asking the user" |
 | Windows c | A program that controls the normal `secret` cannot get its own key confirmed during setup | **Stop and ask the user** |
-| Windows c | Approving over Remote Desktop | Refused there |
+| Windows c | Approving over Remote Desktop | **Refused** |
+| Windows c | A program of a user who is an administrator can become one without asking | **Decided:** a warning, no refusal |
+| Windows c | Another administrator's account does the setup | **Decided:** no Hello, only security key or passphrase |
 | Windows b | Replacing a file while an antivirus program has it open | Try again, then report it. The old file stays |
 | Windows f | Swift programs can be packaged for ARM | Intel first. Windows on ARM can run Intel programs, which is then tested |
+
+**To try on a real or virtual Windows computer**, because GitHub's have no chip, no Hello and no security key:
+
+- Hello for the helper, which runs in the system's account: whether it answers at all, and where its PIN window appears. If it fails, Hello is left out.
+- Whether Hello offers ES256 without a chip, and what Windows says if it offers only RS256.
+- Whether Windows marks keys that can be copied to other devices.
+- A real chip: keys, a cleared chip, and whether new keys can be made afterwards.
+- A real security key, with and without a PIN.
+- Several monitors, high contrast, large text and a keyboard for another language.
+- Remote Desktop: that it is refused, also when somebody signs in like that during a question.
+
+The installer has to register the service's messages for Windows' log, and to add the programs to those that Windows leaves out of its error reports.
 
 If a chip cannot be used and the passphrase is not possible either, setup refuses the computer.
 
