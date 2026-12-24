@@ -6,77 +6,8 @@ import XCTest
 @testable import VaultCore
 @testable import VaultWindows
 
-/// The connection and the keys, within one program and with a software key instead of the chip.
-final class PipeTests: XCTestCase {
-  private var root: URL!
-  private var files: WindowsFiles!
-  private var me: String!
-  private let pipeName = "\\\\.\\pipe\\secret-test-\(UUID().uuidString)"
-  private let keys = ChipKeys(
-    provider: "Microsoft Software Key Storage Provider", name: "secret-test-\(UUID())")
-  private let user = SoftwareKeys()
-  private var accounts: Accounts!
-  private var vault: Vault!
-  private var service: Service!
-  private var host: PipeHost!
-  private let list = ClientMessage.request(.list(after: ""))
-
-  override func setUpWithError() throws {
-    root = temporaryFolder()
-    files = try WindowsFiles()
-    me = try ServiceAccount.current()
-    accounts = try Accounts(root: root, files: files)
-    try start()
-    let chip = try keys.create()
-    try vault.enroll(
-      UserKeys(
-        signing: user.signing.publicKey.x963Representation, signingHandle: Data("signing".utf8),
-        unlocking: chip.unlocking, unlockingHandle: chip.handle), uid: accounts.number(for: me))
-  }
-  override func tearDown() {
-    host.stop()
-    try? keys.delete()
-    try? FileManager.default.removeItem(at: root)
-  }
-
-  private func start(_ keys: ChipKeys? = nil) throws {
-    host?.stop()
-    vault = try Vault(root: root, files: files, cleaning: true, sealing: true)
-    let web = Web(
-      fetch: { _, _, _ in throw Failure("Tests send no requests") },
-      send: { _, _, _, _ in throw Failure("Tests send no requests") })
-    let computer = PretendComputer()
-    (computer.usesTouchID, computer.securityKeys) = (false, [.windowsHello])
-    service = Service(
-      vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,
-      computer: computer)
-    host = PipeHost(service: service, accounts: accounts, keys: keys ?? self.keys, name: pipeName, owner: me)
-    host.seconds = 1
-    XCTAssertTrue(eventually { (try? host.start()) != nil }, "the old host lets go of the name")
-  }
-
-  private func client() throws -> ServiceClient {
-    try .installed(name: pipeName, owner: me, seconds: 10)
-  }
-  private func raw() throws -> VaultWindows.Pipe { try .connect(pipeName, owner: me, seconds: 5) }
-  private func names(_ reply: ServiceMessage) -> [String]? {
-    if case .entries(let entries, _, _) = reply { return entries.map(\.name) }
-    return nil
-  }
-  private func add(_ name: String) throws {
-    XCTAssertEqual(
-      try client().send(.request(.add(name: name, value: "made-up", description: "", rule: "touch"))),
-      .done)
-  }
-
-  /// The files of the entries.
-  private func records() throws -> [URL] {
-    let folder = root.appendingPathComponent("users/1000/vault/records")
-    let all = try files.list(folder)
-    XCTAssertFalse(all.isEmpty)
-    return all.map { folder.appendingPathComponent($0) }
-  }
-
+/// The connection and the keys.
+final class PipeTests: HostTestCase {
   // MARK: Messages
 
   func testMessagesReachTheServiceAsThisUser() throws {
@@ -116,7 +47,9 @@ final class PipeTests: XCTestCase {
 
   func testTheNameCanBeTakenOnlyOnce() throws {
     XCTAssertThrowsError(try VaultWindows.Pipe.listen(pipeName, owner: me, first: true))
-    let second = PipeHost(service: service, accounts: accounts, keys: keys, name: pipeName, owner: me)
+    let second = PipeHost(
+      service: service, vault: vault, accounts: accounts, keys: keys, screen: screen, name: pipeName,
+      owner: me)
     XCTAssertThrowsError(try second.start())
   }
 
@@ -223,21 +156,6 @@ final class PipeTests: XCTestCase {
     try start()
   }
 
-  func testAClosedConnectionEndsItsQuestion() throws {
-    try add("app/key")
-    try vault.replaceSigning(
-      user.signing.publicKey.x963Representation, handle: Data("hello".utf8), kind: .windowsHello, uid: 1000)
-    var pipe: VaultWindows.Pipe? = try raw()
-    try pipe!.send(
-      Wire.encode(ClientMessage.request(.read(names: ["app/key"], purpose: .show))), seconds: 1)
-    guard
-      case .challenge = try Wire.decode(ServiceMessage.self, from: pipe!.receive(limit: 100_000, seconds: 5))
-    else { return XCTFail("Not asked") }
-    XCTAssertEqual(service.pending.count, 1)
-    pipe = nil
-    XCTAssertTrue(eventually { service.pending.isEmpty && host.connections(uid: 1000) == 0 })
-  }
-
   func testTooManyConnectionsCloseTheOldest() throws {
     var idle: [ServiceClient] = []
     for _ in 0..<Connections.maximum + 6 {
@@ -250,8 +168,23 @@ final class PipeTests: XCTestCase {
     XCTAssertEqual(names(try idle.last!.send(list)), [])
   }
 
+  func testOneProgramCannotHoldManySilentConnections() throws {
+    host.seconds = 60
+    var silent: [VaultWindows.Pipe] = []
+    for _ in 0..<50 { silent.append(try raw()) }
+    XCTAssertEqual(host.silent, 8)
+    XCTAssertThrowsError(try silent.last!.receive(limit: 10, seconds: 5)) {
+      XCTAssertEqual(($0 as? VaultWindows.Pipe.Broken)?.code, 109)
+    }
+    // The earlier ones stay, and once one of them is used there is room again.
+    try silent[0].send(Wire.encode(list), seconds: 1)
+    _ = try silent[0].receive(limit: 10_000, seconds: 5)
+    XCTAssertEqual(names(try client().send(list)), [])
+  }
+
   func testSilentConnectionsKeepNobodyOut() throws {
     host.seconds = 60
+    host.maximumSilent = 1000
     var silent: [VaultWindows.Pipe] = []
     for _ in 0..<200 { silent.append(try raw()) }
     XCTAssertTrue(eventually { host.silent == PipeHost.maximumUnknown })

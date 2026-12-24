@@ -19,6 +19,10 @@ package final class WindowsComputer: Computer, @unchecked Sendable {
 
   package var hasChip: Bool { keys.isAvailable }
 
+  package var securityKeys: Set<SecurityKey.Kind> {
+    WindowsHello.isOffered ? [.securityKey, .windowsHello] : [.securityKey]
+  }
+
   /// The shell that started this process. The service may not open other users' processes, so it cannot
   /// hold on to the shell. A number and a start time together are never used again, which is as good.
   package func terminal(of process: Int32) -> Terminal? {

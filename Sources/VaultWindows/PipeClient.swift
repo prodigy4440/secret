@@ -24,12 +24,13 @@ private final class PipeConnection {
 }
 
 extension ServiceClient {
-  /// Only tests, which connect within one account, use another name and owner.
+  /// The service may ask the user before it answers, so this waits longer than any question. Only tests,
+  /// which connect within one account, use another name and owner.
   package static func installed(
-    name: String? = nil, owner: String = ServiceAccount.sid, seconds: TimeInterval = 30
+    name: String? = nil, owner: String = ServiceAccount.sid, seconds: TimeInterval = 300
   ) throws -> ServiceClient {
     let pipe: Pipe
-    do { pipe = try Pipe.connect(name ?? Pipe.name, owner: owner, seconds: seconds) } catch let error
+    do { pipe = try Pipe.connect(name ?? Pipe.name, owner: owner, seconds: min(seconds, 30)) } catch let error
       as Pipe.Broken
     {
       switch Int(error.code) {

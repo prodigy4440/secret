@@ -15,7 +15,7 @@ func log(_ text: String) {
   try? WindowsFiles().append(Data((text + "\n").utf8), to: file)
 }
 
-/// `owner` gets a vault, as setup will make it. Everybody else has none.
+/// `owner` gets a vault without a way to approve. Everybody else has none, and nor has `nobody`.
 func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
   let root = WindowsService.data
   let files = try WindowsFiles()
@@ -28,8 +28,7 @@ func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
   let service = Service(
     vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,
     computer: WindowsComputer(keys: keys))
-  let uid = try accounts.number(for: owner)
-  if !vault.isEnrolled(uid: uid) {
+  if owner != "nobody", case let uid = try accounts.number(for: owner), !vault.isEnrolled(uid: uid) {
     Thread {
       do {
         // Keys can be made only once the service has started.
@@ -47,7 +46,7 @@ func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
       } catch { log("\(error)") }
     }.start()
   }
-  return PipeHost(service: service, accounts: accounts, keys: keys)
+  return PipeHost(service: service, vault: vault, accounts: accounts, keys: keys)
 }
 
 /// Crashes with made-up text in the usual memory, on the stack and in registers. The text here is written
@@ -123,6 +122,17 @@ do {
   case "confirm":
     // What an administrator sends for another user on a Mac.
     print(try ServiceClient.installed().send(.confirm(uid: 1000, code: "000000")))
+  case "read":
+    // The same as `secret get`, which waits while the service asks on its screen.
+    print(try ServiceClient.installed().send(.request(.read(names: ["made-up/entry"], purpose: .show))))
+  case "propose": print(try ServiceClient.installed().send(.request(.propose(.removeSigning))))
+  case "setup" where arguments.count == 3:
+    guard let change = SetupRequest.Change(rawValue: arguments[2]) else { throw Failure("Unknown change") }
+    print(try ServiceClient.setUp(SetupRequest(user: arguments[1], change: change)))
+  case "warning": print(AdministratorWarning.forThisAccount() ?? "no warning")
+  case "attack-screen":
+    // Runs as the service, which is the only account that may talk to the small one.
+    attackScreen()
   case "find-key":
     // Runs as the service, to show that `use-key` works for the account that has the key.
     for name in try ChipKeys(provider: software).names() { log("\(name) \(useKey(name))") }
@@ -141,6 +151,23 @@ do {
 } catch {
   print("error: \(error)")
   exit(1)
+}
+
+/// Sends the small service what the vault's service never does. It must start nothing for that, and go on.
+func attackScreen() {
+  let group = Array("S-1-5-32-544".utf8), program = Array("C:\\Windows\\System32\\cmd.exe /c calc".utf8)
+  let messages: [(String, [UInt8])] = [
+    ("nothing", [0]), ("too short", [4] + group.prefix(4)),
+    ("too long", [255] + [UInt8](repeating: 48, count: 255)), ("two letters", [2] + Array("BA".utf8)),
+    ("a group", [UInt8(group.count)] + group), ("other signs", [8] + Array("S-1-5-x ".utf8)),
+    ("a zero", [8] + Array("S-1-5\u{0}-1".utf8)), ("a program", [UInt8(program.count)] + program),
+    ("nobody", [28] + Array("S-1-5-21-1111-2222-3333-4444".utf8)), ("half", [40, 83]),
+  ]
+  for (name, bytes) in messages {
+    let answer = InstalledScreen.sendRaw(Data(bytes))
+    log("screen \(name): \(answer)")
+  }
+  log("screen attacked")
 }
 
 /// Encrypts something with the key and decrypts it again.
