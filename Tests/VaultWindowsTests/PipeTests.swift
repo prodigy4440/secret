@@ -60,7 +60,7 @@ final class PipeTests: XCTestCase {
   }
   private func add(_ name: String) throws {
     XCTAssertEqual(
-      try client().send(.request(.add(name: pipeName, value: "made-up", description: "", rule: "touch"))),
+      try client().send(.request(.add(name: name, value: "made-up", description: "", rule: "touch"))),
       .done)
   }
 

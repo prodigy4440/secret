@@ -210,8 +210,8 @@ if ($As -eq 'attacker') {
   $reply = Receive $pipe
   Result 'connect without a name' ($reply -eq 'closed') $reply
 
-  Refused 'open the connection with full rights' $denied { Connect -rights 0x1F01FF }
-  Refused "open it with the right to add one's own end" $denied { Connect -rights 0x120087 }
+  Refused 'open the connection with full rights' $denied { Connect -rights 0x1F019F }
+  Refused 'open it with the right to let others in' $denied { Connect -rights 0x160083 }
   Refused 'answer in place of the service' "$denied|pipe instances are busy" {
     New-Object IO.Pipes.NamedPipeServerStream($service, 'InOut', 10)
   }
@@ -286,7 +286,6 @@ Write-Output '--- This computer'
 Write-Output "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
 try { Get-Tpm | Select-Object TpmPresent, TpmReady, TpmEnabled | Format-List | Out-String | Write-Output } catch { "Get-Tpm: $_" }
 Write-Output (& $Program chip)
-Write-Output "Tested by $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -replace '-\d+-\d+-\d+-', '-...-')"
 
 Write-Output '--- Install'
 New-Item -ItemType Directory $installed | Out-Null
