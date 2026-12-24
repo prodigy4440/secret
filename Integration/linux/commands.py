@@ -768,6 +768,18 @@ def with_a_chip():
     expect("use", VALUES[0], a.run("secret get app/chip", status=0), [PASSPHRASE])
     root("systemctl", "restart", "secret.service")
     expect("nobody has to open it after a restart", VALUES[0], a.run("secret get app/chip", status=0), [PASSPHRASE])
+    site = website()
+    a.run("secret set site/chip", ("Enter secret: ", VALUES[2] + "\r"), status=0)
+    a.run(f"secret protect site/chip {site}/ && cd project", status=0)
+    a.run("secret access allow codex site/chip --fetch method", status=0)
+    root("systemctl", "restart", "secret.service")
+    codex = Agent(HOME / "project")
+    codex.start("secret_fetch", name="site/chip")
+    expect("an agent asks after a restart", "Approved.", a.run(
+        "secret approve", (DECIDE, "yes\n"), status=0), [PASSPHRASE])
+    text, failure = codex.answer()
+    check("and gets the field", not failure and '"GET"' in text, text)
+    codex.close()
     expect("the last way cannot be removed", "use a security key", a.run(
         ENROLL, NAME, ("Type a number: ", "9\n"), status=1), ["stop using"])
     a.close()
