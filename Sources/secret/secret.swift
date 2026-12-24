@@ -3,19 +3,22 @@ import VaultCore
 
 /// For the parts of the help about the login Keychain and the files of v0.7.0, which only a Mac has.
 private func mac(_ line: String) -> String { hasLoginKeychain ? line + "\n" : "" }
+/// Everywhere else, an administrator sets up how to approve, and the user approves each use of an agent.
+private func notMac(_ line: String) -> String { hasLoginKeychain ? "" : line + "\n" }
 
 let usage = """
   secret mcp                            Run the local stdio server
   secret access list | revoke UUID      Manage MCP workspace rules
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
-                      [--minutes 0..15] [--expires 1h..90d]
+                      \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
+  \(notMac("secret approve                         Read what an agent asks for, and approve or refuse this one use"))\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
   secret add [NAME]                     Create a new credential interactively
   secret setup                          Choose detected agent skills interactively
-  secret agents verify                  Verify installed MCP client signatures
+  \(mac("secret agents verify                  Verify installed MCP client signatures"))\
   secret agents list [--json]           Check PATH and skill files
   secret agents install [AGENT...]      Link selected or detected skills
   secret doctor | version               Optional trailing --json
@@ -26,7 +29,10 @@ let usage = """
   secret set NAME [--description TEXT]   Save or replace using hidden input
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials in an encrypted vault, away from other programs
-  secret service downgrade [--cancel]    Go back to \(Words.olderVersion) with your credentials
+  \(notMac("\(Words.enroll)"))\
+  \(notMac("                                       Set up or change how to approve: security key, finger, passphrase"))\
+  \(notMac("secret service export                  Copy credentials to the keyring of the desktop, to stop using secret"))\
+  secret service downgrade\(hasLoginKeychain ? " [--cancel]" : "           ")    Go back to \(Words.olderVersion) with your credentials
   \(mac("secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"))\
   secret vault default [ask | session [--minutes N] | open]
                                          How often new credentials ask for approval
@@ -56,7 +62,7 @@ let usage = """
   secret backup FILE \(hasLoginKeychain ? "[--keychain]" : "            ")        Encrypt every credential to a new file
   secret restore FILE [--apply]\(hasLoginKeychain ? " [--keychain]" : "")   Preview by default, never overwrite.
   \(mac("                                       --keychain leaves out the service"))\
-  secret protect NAME [HTTPS_URL]        Require biometrics, optional broker-only mode
+  secret protect NAME [HTTPS_URL]        Require \(hasLoginKeychain ? "biometrics" : "an approval"), optional broker-only mode
   secret broker NAME                     Authenticated GET to registered URL
   secret history [--agent AGENT]         Show access attempts and results
   secret completions zsh|bash|fish|powershell
@@ -210,6 +216,7 @@ struct CLI {
     // Only started by itself. See `MCPServer.startAgain`.
     case ("mcp", 3) where !store.native && name == "--continue":
       try await MCPServer(store: store).serve(continuing: args[2])
+    case ("approve", 1) where Platform.agentsWait: try Platform.approveForAgent()
     case ("access", _) where !store.native: try AccessFile().manage(Array(args.dropFirst()), store: store)
     case ("init", _):
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))

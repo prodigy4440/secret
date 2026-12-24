@@ -28,5 +28,5 @@ func parseEnv(_ text: String, prefix: String) throws -> [(String, String)] {
 }
 
 let commands =
-  (hasLoginKeychain ? "move unprotect " : "")
+  (hasLoginKeychain ? "move unprotect " : "") + (Platform.agentsWait ? "approve " : "")
   + "mcp access init add setup agents doctor exists validate version generate edit rotate set get copy pick info rename delete list search run import backup restore service vault lock notices review decoy otp login protect history broker completions help"

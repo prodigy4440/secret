@@ -32,6 +32,9 @@ package protocol Computer: Sendable {
   var staysOpenIfUnknown: Bool { get }
   /// Whether this system has Touch ID. Only a Mac does.
   var usesTouchID: Bool { get }
+  /// Whether the user is asked in a terminal. That of an agent belongs to the agent. So there, its requests
+  /// wait until the user decides about them with `secret approve`.
+  var usesTerminal: Bool { get }
   /// What can approve here in place of Touch ID. Empty on a Mac.
   var securityKeys: Set<SecurityKey.Kind> { get }
   /// Nil if there is none, and always on a Mac, where Touch ID signs instead.
@@ -51,6 +54,7 @@ extension Computer {
   package var takesLongToAsk: Bool { false }
   // A system has to say so itself, because a key that only claims to be one would otherwise count.
   package var usesTouchID: Bool { false }
+  package var usesTerminal: Bool { false }
   package var securityKeys: Set<SecurityKey.Kind> { [] }
   package var fingerReader: (any FingerReader)? { nil }
 

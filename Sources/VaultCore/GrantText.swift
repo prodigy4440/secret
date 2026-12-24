@@ -7,7 +7,7 @@ extension AccessRule {
     let scope: String
     switch kind {
     case .otp:
-      return "Allow \(agent.rawValue) to ask for sign-in codes of \(name), which it will see, "
+      return "Allow \(Words.agent(agent)) to ask for sign-in codes of \(name), which it will see, "
         + "in \(workspace.path)\(until). Asks every time"
     case .metadata: scope = "see the name only of \(name)"
     case .check: scope = "check \(url ?? "") using \(name)"
@@ -16,7 +16,7 @@ extension AccessRule {
     case .action:
       scope = "run \(action?.name ?? "") (\(action?.method ?? "") \(url ?? "")) using \(name)"
     }
-    return "Allow \(agent.rawValue) to \(scope) in \(workspace.path)\(until). Reuse: \(minutes) min"
+    return "Allow \(Words.agent(agent)) to \(scope) in \(workspace.path)\(until). Reuse: \(minutes) min"
   }
 
   /// Text for the approval prompt each time the grant is used. It always names the fields a
@@ -25,13 +25,13 @@ extension AccessRule {
     let request =
       fields.map { "Read \($0.paths.joined(separator: ", ")) from \(url ?? "")" }
       ?? "GET \(url ?? "")"
-    return "\(request) using \(name) for \(agent.rawValue) in \(workspace.path)."
+    return "\(request) using \(name) for \(Words.agent(agent)) in \(workspace.path)."
       + " Reuse: \(minutes) min"
   }
 
   /// Text for the approval prompt before each code. The folder can be long, so it comes last.
   package var codePrompt: String {
-    "Give \(agent.rawValue) the current code for \(name), which it will see, in \(workspace.path)"
+    "Give \(Words.agent(agent)) the current code for \(name), which it will see, in \(workspace.path)"
   }
 
   /// Everything the user should read before allowing a change.
@@ -39,7 +39,7 @@ extension AccessRule {
     """
     Action: \(action?.name ?? "")
     Sends: \(action?.method ?? "") \(url ?? "")
-    Agent: \(agent.rawValue)
+    Agent: \(Words.agent(agent))
     Project: \(workspace.path)
     Credential: \(name)
     Expires: \(expires?.formatted(.iso8601) ?? "never")
@@ -53,7 +53,7 @@ extension AccessRule {
     let values = choices.isEmpty ? "" : " with \(choices)"
     let address = (url ?? "").dropFirst("https://".count)
     return "Run \(action?.name ?? "")\(values): \(action?.method ?? "") \(address)"
-      + " using \(name) for \(agent.rawValue) in \(workspace.path)"
+      + " using \(name) for \(Words.agent(agent)) in \(workspace.path)"
   }
 
   package func summary(at now: Date) -> GrantSummary {
@@ -61,7 +61,7 @@ extension AccessRule {
       id: id, agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
       kind: kind, fields: fields, action: action?.name, definition: action?.definition,
       expires: expires.map { $0.formatted(.iso8601) },
-      expired: !active(at: now))
+      expired: !active(at: now), agentVerified: Words.agentVerified)
   }
 }
 
@@ -81,4 +81,6 @@ package struct GrantSummary: Encodable {
   let expired: Bool
   /// Present only for a grant that the isolated service holds.
   package var isolated: Bool?
+  /// Not there on a Mac, where it always is.
+  var agentVerified: Bool?
 }

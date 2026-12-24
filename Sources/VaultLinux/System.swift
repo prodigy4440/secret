@@ -37,6 +37,14 @@ package enum Platform {
     }
   }
 
+  /// For what an administrator does for a user.
+  static func exchange(_ message: Data, seconds: TimeInterval) throws -> Data {
+    do { return try link.get().exchange(message, seconds: seconds) } catch let error as Connection.NotRunning
+    {
+      throw Failure(ServiceKey.problem() ?? error.description)
+    }
+  }
+
   /// Whether this program could reach the service again after another start.
   package static var needsAnotherStart: Bool {
     switch link {

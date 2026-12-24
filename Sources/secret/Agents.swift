@@ -60,7 +60,9 @@ struct Agents {
     let target = try destination(name)
     let guide = source.appendingPathComponent("SKILL.md")
     guard fm.isReadableFile(atPath: guide.path) else {
-      throw Failure("Missing shared skill. Run ./install.sh first.")
+      throw Failure(
+        "Missing shared skill"
+          + (hasLoginKeychain ? ". Run ./install.sh first." : " at \(source.path). Install secret again"))
     }
     if fm.contentsEqual(atPath: guide.path, andPath: target.appendingPathComponent("SKILL.md").path) {
       return
@@ -89,6 +91,9 @@ struct Agents {
           print("\(client.rawValue): \(error)")
           failed = true
         }
+      }
+      if failed, Words.agentVerified == false {
+        throw Denied("Agents cannot be verified here, so every prompt says \"agent not verified\"")
       }
       if failed { throw Denied("Unverified clients cannot call MCP tools") }
       return

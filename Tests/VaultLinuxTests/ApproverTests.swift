@@ -651,11 +651,201 @@ final class ApproverTests: XCTestCase {
     XCTAssertFalse(service.isWaiting(admin))
   }
 
+  func testTheFirstSetupMakesTheVault() throws {
+    computer.present = [user.uid, 4242]
+    let bob = ApprovalSetup(for: 4242, name: "bob", approver: approver) { message, _ in
+      self.service.handle(message, from: self.admin)
+    }
+    person.type(right + "\r", after: "New passphrase: ")
+    person.type(right + "\r", after: "Repeat it: ")
+    person.type("yes\n", after: "Type yes to continue: ")
+    try bob.setUp(hasReader: false)
+    XCTAssertTrue(person.shown.contains("a new vault will be locked with a new passphrase"), person.shown)
+    XCTAssertTrue(person.shown.hasSuffix("To add another way, such as a security key, run this again.\r\n"))
+    // From then on, it asks what to do.
+    person.type(right + "\r", after: "Your vault is locked.\r\nPassphrase: ")
+    person.type("1\n", after: "Type a number: ")
+    person.type("yes\n", after: "Type yes to continue: ")
+    try bob.setUp(hasReader: false)
+    XCTAssertTrue(person.shown.hasSuffix("Done.\r\n"), person.shown)
+    XCTAssertEqual(person.waiting, [])
+  }
+
   func testNothingChangesWithoutAYes() throws {
     person.type("no\n", after: "Type yes to continue: ")
     XCTAssertThrowsError(try setup.enroll(.securityKey)) {
       XCTAssertEqual("\($0)", "Nothing was changed")
     }
     XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
+  }
+
+  // MARK: What an agent asks for
+
+  private let agent = Peer(uid: getuid() == 0 ? 501 : getuid(), connection: UUID())
+  private let project = Workspace(path: "/tmp/project", device: 1, inode: 2)
+  private var approval: AgentApproval { AgentApproval(client: client(), approver: approver) }
+  private let refuse = "Type yes to approve it, or no to refuse it: "
+
+  private func allow(_ client: Client = .codex) throws -> ClientMessage {
+    computer.usesTerminal = true
+    let add = ServiceRequest.add(
+      name: "app/token", value: "tok_1", description: "", rule: "https://a.example/me")
+    _ = try self.client().send(.request(add))
+    let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    let rule = AccessRule(
+      id: UUID(), agent: client, workspace: project, name: "app/token", url: "https://a.example/me",
+      minutes: 0, kind: .check, fields: nil, action: nil, created: now, expires: now.addingTimeInterval(3600))
+    person.type(right + "\r", after: "Passphrase: ")
+    XCTAssertEqual(
+      try self.client().perform(
+        .allow(rule), prove: { try approver.prove($0, request: $1) }, unlock: { _, _ in Data() }), .done)
+    return .request(.use(GrantUse(grant: rule.id, agent: client, workspace: project, how: .check)))
+  }
+  private func ask(_ use: ClientMessage, from peer: Peer? = nil, line: UInt = #line) throws {
+    XCTAssertEqual(try client(peer ?? agent).send(use), .notYet, line: line)
+  }
+  private func assertStopped(_ text: String, line: UInt = #line) {
+    XCTAssertThrowsError(try approval.run(), line: line) { XCTAssertEqual("\($0)", text, line: line) }
+    XCTAssertTrue(person.isNormal, line: line)
+    XCTAssertEqual(person.waiting, [], line: line)
+  }
+
+  func testTheUserReadsAndApprovesWhatAnAgentAsksFor() throws {
+    try ask(allow())
+    let before = person.shown.count
+    person.type("yes\n", after: refuse)
+    person.type("something else\r", after: "Passphrase: ")
+    person.type(right + "\r", after: "Passphrase: ")
+    try approval.run()
+    let shown = String(person.shown.dropFirst(before)), text = "GET https://a.example/me using app/token for "
+    XCTAssertEqual(shown.components(separatedBy: text + "codex (agent not verified)").count, 2, shown)
+    XCTAssertTrue(shown.contains("in /tmp/project"), shown)
+    XCTAssertTrue(shown.contains("That was not the right passphrase."), shown)
+    XCTAssertTrue(shown.hasSuffix("Approved. The agent gets the answer, for this one use.\r\n"), shown)
+    XCTAssertFalse(shown.contains("tok_1"))
+    XCTAssertEqual(try client(agent).send(.waiting), .done)
+  }
+
+  func testTheUserApprovesItWithTheSecurityKey() throws {
+    let use = try allow()
+    try change(.securityKey)
+    try ask(use)
+    person.type("yes\n", after: refuse)
+    try approval.run()
+    XCTAssertEqual(tools.touches.last?[0], "sign")
+    XCTAssertEqual(try client(agent).send(.waiting), .done)
+  }
+
+  func testEverythingButYesRefusesIt() throws {
+    let use = try allow()
+    for answer in ["no\n", "\n"] {
+      try ask(use)
+      person.type(answer, after: refuse)
+      try approval.run()
+      XCTAssertTrue(person.shown.hasSuffix("Refused.\r\n"), person.shown)
+      guard case .failed = try client(agent).send(.waiting) else { return XCTFail("Still waiting") }
+    }
+  }
+
+  func testItWaitsForAnAgent() throws {
+    let use = try allow()
+    // Locked, as after a restart. This opens it for the agent too.
+    XCTAssertEqual(try client().send(.request(.lock)), .done)
+    guard
+      case .locked = try Wire.decode(
+        ServiceMessage.self, from: service.handle(Wire.encode(use), from: agent))
+    else { return XCTFail("Not locked") }
+    person.type(right + "\r", after: "Your vault is locked.\r\nPassphrase: ")
+    person.plan("Waiting for the request of an agent.") {
+      XCTAssertEqual(try? self.client(self.agent).send(use), .notYet)
+      return ""
+    }
+    person.type("no\n", after: refuse)
+    try approval.run()
+    XCTAssertEqual(person.waiting, [])
+
+    var approval = approval
+    approval.patience = 0
+    XCTAssertThrowsError(try approval.run()) { XCTAssertEqual("\($0)", "No agent has asked for anything") }
+  }
+
+  func testTheUserChoosesOneOfSeveral() throws {
+    let other = Peer(uid: user.uid, connection: UUID())
+    try ask(allow())
+    try ask(allow(.claude), from: other)
+    person.type("3\n", after: "Type the number of one: ")
+    assertStopped("Cancelled. They are still waiting")
+    person.type("2\n", after: "Type the number of one: ")
+    person.type("yes\n", after: refuse)
+    person.type(right + "\r", after: "Passphrase: ")
+    try approval.run()
+    let read = person.shown.components(separatedBy: "An agent asks for your approval:")[1]
+    XCTAssertTrue(read.contains("for claude (agent not verified)"), read)
+    XCTAssertEqual(try client(other).send(.waiting), .done)
+    XCTAssertEqual(try client(agent).send(.waiting), .notYet)
+  }
+
+  func testTheAgentGivesUpMeanwhile() throws {
+    let use = try allow(), text = "The agent does not wait for this any more"
+    try ask(use)
+    person.plan(refuse) {
+      _ = try? self.client(self.agent).send(.cancel)
+      return "yes\n"
+    }
+    assertStopped(text)
+    // Also while it waits for the touch, and then nobody has to touch it.
+    try change(.securityKey)
+    tools.isTouched = false
+    try ask(use)
+    person.type("yes\n", after: refuse)
+    person.plan("Touch your security key.") {
+      _ = try? self.client(self.agent).send(.cancel)
+      return ""
+    }
+    assertStopped(text)
+  }
+
+  func testStoppingDuringTheApprovalRefusesIt() throws {
+    try ask(allow())
+    person.type("yes\n", after: refuse)
+    person.type("\u{3}", after: "Passphrase: ")
+    XCTAssertThrowsError(try approval.run())
+    guard case .failed = try client(agent).send(.waiting) else { return XCTFail("Still waiting") }
+  }
+
+  // MARK: What an agent will be able to change
+
+  func testAReviewShowsEverythingBeforeItAsks() throws {
+    person.type("yes\n", after: "Type yes to continue: ")
+    try approver.review("Action: restart\nSends: POST \u{1B}[2Jhttps://api.example.com\n\nlast line")
+    let shown = person.shown
+    XCTAssertTrue(shown.contains("make changes"), shown)
+    XCTAssertTrue(shown.contains("Action: restart\r\n  Sends: POST ?[2Jhttps://api.example.com\r\n"), shown)
+    XCTAssertTrue(shown.contains("last line\r\n"), shown)
+    XCTAssertFalse(shown.contains("Touch ID"))
+    for answer in ["\n", "y\n", "no\n"] {
+      person.type(answer, after: "Type yes to continue: ")
+      XCTAssertThrowsError(try approver.review("Action: restart"), answer) {
+        XCTAssertTrue($0 is Denied, "\($0)")
+      }
+    }
+  }
+
+  /// Its terminal belongs to the agent, which could answer, read along, or show another text.
+  func testNothingIsAskedInTheTerminalOfAnAgent() throws {
+    var approver = approver
+    approver.terminal = Approver.terminal(for: ["mcp"])
+    for ask in [
+      { _ = try approver.askPassphrase(nil) }, { try approver.review("x") },
+      {
+        _ = try self.client().perform(
+          self.use, prove: { try approver.prove($0, request: $1) }, unlock: { _, _ in Data() })
+      },
+    ] {
+      XCTAssertThrowsError(try ask()) {
+        XCTAssertEqual(($0 as? Denied)?.description, ServiceClient.lockedForAgent)
+      }
+    }
+    XCTAssertFalse(person.shown.contains("asks for your approval"))
   }
 }

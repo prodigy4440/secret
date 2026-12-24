@@ -21,14 +21,17 @@ struct Diagnostics: Encodable {
   let skills: [String: Bool]
   /// Why the vault cannot be used, where credentials are nowhere else.
   let vaultProblem: String?
+  /// How the user can approve something, where that is not only Touch ID or a passphrase.
+  let approving: [String]?
 
   init(store: Store, places: Places) {
     keychain = hasLoginKeychain ? (try? store.names()) != nil : nil
     biometrics = Platform.hasBiometrics
     do {
       if !hasLoginKeychain { _ = try places.entries() }
+      approving = hasLoginKeychain ? nil : try places.waysToApprove()
       vaultProblem = nil
-    } catch { vaultProblem = "\(error)" }
+    } catch { (vaultProblem, approving) = ("\(error)", nil) }
     skills = Dictionary(
       uniqueKeysWithValues: Agents().status().filter { $0.name != "orca" }.map {
         ($0.name, $0.skill == "present")
@@ -89,7 +92,12 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
           "Keychain metadata:",
           keychain ? "available" : "unavailable — check your login Keychain and sandbox")
       }
-      print("Biometrics:", report.biometrics ? "available" : "unavailable")
+      if hasLoginKeychain { print("Biometrics:", report.biometrics ? "available" : "unavailable") }
+      if let approving = report.approving {
+        print(
+          "Approving with:",
+          approving.isEmpty ? "nothing. Run \(Words.enroll)" : approving.joined(separator: ", "))
+      }
       for key in report.skills.keys.sorted() {
         print("\(key) global skill:", report.skills[key] == true ? "found" : "missing")
       }

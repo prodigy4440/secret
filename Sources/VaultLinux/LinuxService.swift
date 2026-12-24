@@ -23,6 +23,13 @@ package enum LinuxService {
   /// What systemd gave.
   static func given(_ name: String) -> String? { Launch.value(of: name).map { String(cString: $0) } }
 
+  /// With the key of a security chip, the service opens entries itself.
+  static func vault(_ root: URL, key: ServiceKey?) throws -> Vault {
+    try Vault(
+      root: root, files: DiskFiles(), cleaning: true, sealing: true,
+      entryKey: key.map { key in { @Sendable in try key.derive($0, uid: $1) } })
+  }
+
   /// The part of `Installer.makeVault` that runs as the service.
   static func makeVault(for user: UserID) throws {
     guard getuid() != 0, let folder = given("STATE_DIRECTORY") else {
@@ -53,7 +60,7 @@ package enum LinuxService {
     let key = try ServiceKey.given(given("CREDENTIALS_DIRECTORY"))
     let root = URL(fileURLWithPath: folder)
     try DataFormat.take(root)
-    let vault = try Vault(root: root, sealing: true)
+    let vault = try self.vault(root, key: key)
     vault.prepare()
     let service = Service(
       vault: vault, web: web, clock: Service.clock, date: Date.init, maximumEntries: 2000,

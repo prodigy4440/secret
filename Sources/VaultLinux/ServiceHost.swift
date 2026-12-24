@@ -122,21 +122,29 @@ package final class ServiceHost: @unchecked Sendable {
   // MARK: The key of the computer
 
   /// The service opens the vault itself with that key, so clients never see it.
-  private static func answer(_ service: Service, _ key: ServiceKey?) -> Connections.Handle {
+  static func answer(_ service: Service, _ key: ServiceKey?) -> Connections.Handle {
     { message, peer, reply in
       service.handle(message, from: peer) { first in
         guard let locks = locks(in: first), locks.contains(where: { !$0.unlockingHandle.isEmpty }) else {
           return reply(first)
         }
-        guard let keys = key?.open(locks, uid: peer.uid), !keys.isEmpty,
+        let user = user(of: message, from: peer)
+        guard let keys = key?.open(locks, uid: user.uid), !keys.isEmpty,
           let opening = try? Wire.encode(ClientMessage.open(keys: keys))
         else { return reply(lost) }
-        service.handle(opening, from: peer) {
+        service.handle(opening, from: user) {
           guard (try? Wire.decode(ServiceMessage.self, from: $0)) == .done else { return reply(lost) }
           service.handle(message, from: peer, reply: reply)
         }
       }
     }
+  }
+
+  /// Whose vault this is about. An administrator who sets up a user has none.
+  private static func user(of message: Data, from peer: Peer) -> Peer {
+    guard peer.uid == 0, case .asUser(let uid, _)? = try? Wire.decode(ClientMessage.self, from: message)
+    else { return peer }
+    return Peer(uid: uid, connection: peer.connection)
   }
 
   private static var lost: Data {

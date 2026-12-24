@@ -4,7 +4,8 @@ import VaultCore
 /// `secret service ...`. What changes the computer needs root, through sudo or the scripts of a package.
 package enum ServiceCommand {
   private static let usage =
-    "secret service install | status | update | downgrade | enroll [USER] | export | uninstall [--delete-credentials]"
+    "secret service install | status | update | downgrade | enroll [USER] | check | export | "
+    + "uninstall [--delete-credentials]"
 
   package static func run(
     _ args: [String], setUpVault: @escaping () throws -> Void, offerImport: @escaping () throws -> Void,
@@ -20,6 +21,7 @@ package enum ServiceCommand {
     case ["uninstall", "--delete-credentials"]:
       if getuid() != 0 { try sudo(args) }
       try uninstall(deleting: true)
+    case ["check"]: try check()
     case ["export"]: try takeAlong(nil)
     case ["enroll"]: try enroll(nil)
     case _ where args.count == 2 && args[0] == "enroll": try enroll(args[1])
@@ -132,6 +134,15 @@ package enum ServiceCommand {
         ? "You have \(entries) credential\(entries == 1 ? "" : "s")."
         : "It is not set up for you yet. Run sudo \(Installer.program) service enroll \(name(of: getuid()))")
     if let earlier = Installer.earlier { print("You can go back to version \(earlier.version).") }
+  }
+
+  /// Asks for an approval that changes nothing.
+  private static func check() throws {
+    guard let client = try Platform.connect(seconds: 30) else { throw Connection.NotRunning() }
+    _ = try client.perform(
+      .check, prove: { try Platform.prove($0, request: $1, seconds: max(1, $0.expires - Service.clock())) },
+      unlock: { _, _ in Data() })
+    print("Approving works with isolated credentials.")
   }
 
   /// For somebody who finds the service gone.

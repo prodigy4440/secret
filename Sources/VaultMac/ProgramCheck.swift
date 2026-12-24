@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import VaultCore
+import VaultUnix
 
 /// Finds the program that a command starts, and tells by its signature which one it is.
 ///
@@ -11,7 +12,7 @@ package struct ProgramCheck {
   package init(
     _ command: String, search: String = ProcessInfo.processInfo.environment["PATH"] ?? _PATH_DEFPATH
   ) throws {
-    let path = try Self.find(command, search)
+    let path = try Launch.find(command, search)
     program = Program(path: path, identity: try Self.identity(path))
   }
 
@@ -20,28 +21,6 @@ package struct ProgramCheck {
     guard try Self.identity(program.path) == program.identity else {
       throw Denied("\(program.path) changed after it was checked")
     }
-  }
-
-  // MARK: Finding it
-
-  /// Like `execvp`, but without its habit of giving other files to a shell.
-  private static func find(_ command: String, _ search: String) throws -> String {
-    let folders =
-      command.contains("/") ? [""] : search.split(separator: ":", omittingEmptySubsequences: false)
-    for folder in folders {
-      let path = command.contains("/") ? command : (folder.isEmpty ? "." : folder) + "/" + command
-      var info = stat()
-      guard !command.isEmpty, stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-        access(path, X_OK) == 0
-      else { continue }
-      if path.hasPrefix("/") { return path }
-      // The name itself stays, because it can be a link that an update changes.
-      let file = URL(fileURLWithPath: path).lastPathComponent
-      guard let parent = realpath((path as NSString).deletingLastPathComponent + "/.", nil) else { continue }
-      defer { free(parent) }
-      return String(cString: parent) + "/" + file
-    }
-    throw Failure("Cannot find a program called \(command)")
   }
 
   // MARK: Telling which one it is

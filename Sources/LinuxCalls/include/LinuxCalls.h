@@ -6,6 +6,8 @@
 
 // A new local socket, which programs that this one starts do not inherit.
 int secret_socket(void);
+// Two connected ones. 0 if that worked.
+int secret_socket_pair(int pair[2]);
 // The next connection of a listening socket, also not inherited.
 int secret_accept(int socket);
 // For one that somebody else opened. 0 if that worked.

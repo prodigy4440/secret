@@ -323,7 +323,7 @@ package final class SealedVault {
 
   package func settings() throws -> Settings {
     guard let settings = try settingsOrNil() else {
-      throw Failure("The settings of the vault are damaged. Run secret service enroll")
+      throw Failure("The settings of the vault are damaged. Run \(Words.enroll)")
     }
     return settings
   }

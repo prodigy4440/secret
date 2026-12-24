@@ -59,9 +59,18 @@ package final class Service: @unchecked Sendable {
     let alerts: AlertReport
     /// What is wrong with the entry that will be deleted or set aside.
     let problem: DamagedEntry?
+    /// Where the user is asked in a terminal, an agent's request waits for `secret approve`.
+    var isForAgent = false
+    /// After the user approved such a request: what opens its entry, until the agent's side goes on.
+    var approved: [Data]?
+    /// The connection of the user who is deciding about it.
+    var reader: Peer?
+    var isUndecided: Bool { isForAgent && approved == nil }
     var setsAside: Bool { problem?.reason == .unreadable || problem?.reason == .settings }
     /// Whether its approval would also cover later uses.
-    var isLasting: Bool { !opening.isEmpty || (!leased && (grant?.minutes ?? 0) > 0 && request.usesWeb) }
+    var isLasting: Bool {
+      approved != nil || !opening.isEmpty || (!leased && (grant?.minutes ?? 0) > 0 && request.usesWeb)
+    }
     var isFree: Bool { !entries.isEmpty && open.count + inSession.count == entries.count }
     var needsNoApproval: Bool { leased || isFree }
 
@@ -161,14 +170,18 @@ package final class Service: @unchecked Sendable {
   private var quiet: [UserID: Quiet] = [:]
   var pending: [Peer: Pending] = [:] {
     didSet {
-      let expiry = pending.mapValues(\.challenge.expires)
+      var expiry = pending.mapValues(\.challenge.expires)
+      for waiting in pending.values {
+        if let reader = waiting.reader { expiry[reader] = waiting.challenge.expires }
+      }
       waitingLock.withLock { waiting = expiry }
     }
   }
   /// A copy that can be read while the service is busy.
   private let waitingLock = NSLock()
   private var waiting: [Peer: TimeInterval] = [:]
-  private var refusals = Refusals()
+  /// Those of agents count apart, or an agent could keep the user from approving anything.
+  private var refusals = Refusals(), agentRefusals = Refusals()
   /// Entries added on a connection that is still open, as they were saved.
   private var added: [Peer: [String: Data]] = [:]
   /// Copies from an interrupted move that an approved one may still compare, as they were then.
@@ -291,6 +304,8 @@ package final class Service: @unchecked Sendable {
     defer { lock.unlock() }
     dropExpired()
     refuse(peer)
+    // Whatever approves it now, such as a finger on the reader, the user no longer sees what it is for.
+    for (agent, waiting) in pending where waiting.reader == peer && waiting.isUndecided { refuse(agent) }
     added[peer] = nil
     leftover[peer] = nil
     arriving[peer] = nil
@@ -373,7 +388,8 @@ package final class Service: @unchecked Sendable {
   /// large numbers after one approval. Everything else needs a new answer.
   private static func isKeptEnough(_ message: ClientMessage) -> Bool {
     switch message {
-    case .status, .waiting, .cancel, .request(.list), .request(.grants), .request(.history), .request(.add),
+    case .status, .waiting, .cancel, .agentRequests, .forAgent(_, .waiting), .request(.list),
+      .request(.grants), .request(.history), .request(.add),
       .request(.reopen), .request(.verify):
       return true
     default: return false
@@ -422,6 +438,9 @@ package final class Service: @unchecked Sendable {
     locks[uid, default: 0] += 1
     sessions.end(uid: uid)
     leases.end(uid: uid)
+    for (peer, waiting) in pending where peer.uid == uid && waiting.approved != nil {
+      refuse(peer, counting: false)
+    }
   }
 
   /// Forgets the only key that opens the vault. With a chip there is nothing to forget.
@@ -464,7 +483,7 @@ package final class Service: @unchecked Sendable {
         throw Denied("No approval is waiting, or it expired")
       }
       return try respond(to: message, from: user)
-    case .request(.ways), .cancel, .waiting, .askingForPassphrase, .notTyped, .unlock:
+    case .status, .request(.ways), .cancel, .waiting, .askingForPassphrase, .notTyped, .unlock:
       return try respond(to: message, from: user)
     case .proposal(uid, _), .confirm(uid, _): return try respond(to: message, from: peer)
     default: throw Failure("Unsupported message")
@@ -476,11 +495,10 @@ package final class Service: @unchecked Sendable {
     case .cancel:
       refuse(peer)
       return .now(.done)
-    case .proof(let proof) where proof.finger != nil: return try askReader(proof, from: peer)
-    case .proof(let proof) where proof.passphrase != nil: return try checkPassphrase(proof, from: peer)
-    case .proof(let proof) where pending[peer]?.request.isProposal == true:
-      return .now(try finishProposal(proof, from: peer))
-    case .proof(let proof): return try finish(from: peer) { try check(proof, for: $0, from: peer) }
+    case .proof where pending[peer]?.isForAgent == true:
+      refuse(peer)
+      throw Denied("Only the user can approve this, with secret approve")
+    case .proof(let proof): return try approve(proof, from: peer)
     case .unlocked where pending[peer]?.needsNoApproval == false:
       // Like `cancel`, or a program could end prompts without being slowed down.
       refuse(peer)
@@ -496,7 +514,17 @@ package final class Service: @unchecked Sendable {
       guard let waiting = pending[peer], isAllowed(waiting, uid: peer.uid) else {
         throw Denied("No approval is waiting, or it expired")
       }
-      return .now(.done)
+      return .now(waiting.isUndecided ? .notYet : .done)
+    case .agentRequests: return .now(try agentRequests(uid: peer.uid))
+    case .forAgent(let id, let message): return try decide(id, message, from: peer)
+    case .carryOut:
+      guard computer.usesTerminal else { throw Failure("Unsupported message") }
+      guard let waiting = pending[peer], let keys = waiting.approved else {
+        refuse(peer)
+        throw Denied("This needs an approval first")
+      }
+      pending[peer] = nil
+      return try carryOut(waiting, from: peer) { keys }
     case .status: return .now(try status(peer))
     case .open(let keys):
       guard keys.count <= 4, keys.allSatisfy({ $0.count == 32 }) else {
@@ -524,7 +552,7 @@ package final class Service: @unchecked Sendable {
     case .request(.propose(let change)):
       // On a Mac the verified `secret` proposes for itself. Elsewhere the user's half is not trusted to.
       guard computer.usesTouchID else {
-        throw Denied("Only an administrator can set up approvals. Run sudo secret service enroll")
+        throw Denied("Only an administrator can set up approvals. Run \(Words.enroll)")
       }
       return try propose(change, from: peer)
     case .request(.lock):
@@ -548,6 +576,14 @@ package final class Service: @unchecked Sendable {
       if let reply = try answer(request, from: peer) { return .now(reply) }
       return .now(try ask(request, from: peer))
     }
+  }
+
+  /// `peer` is the connection that asked, also if the user approves on another one.
+  func approve(_ proof: Proof, from peer: Peer) throws -> Reply {
+    if proof.finger != nil { return try askReader(proof, from: peer) }
+    if proof.passphrase != nil { return try checkPassphrase(proof, from: peer) }
+    if pending[peer]?.request.isProposal == true { return .now(try finishProposal(proof, from: peer)) }
+    return try finish(from: peer) { try check(proof, for: $0, from: peer) }
   }
 
   private func status(_ peer: Peer) throws -> ServiceMessage {
@@ -1193,15 +1229,16 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private func checkRefusals(_ uid: UserID) throws {
-    guard !refusals.isPaused(uid: uid, now: uptime()) else {
+  private func checkRefusals(_ uid: UserID, ofAgents: Bool = false) throws {
+    guard !(ofAgents ? agentRefusals : refusals).isPaused(uid: uid, now: uptime()) else {
       throw Denied("Too many refused approvals. Try again in a minute")
     }
   }
 
-  private func checkPrompts(_ uid: UserID) throws {
-    try checkRefusals(uid)
-    guard pending.filter({ $0.key.uid == uid && !$0.value.isFree }).count < Self.maximumWaiting else {
+  private func checkPrompts(_ uid: UserID, ofAgents: Bool = false) throws {
+    try checkRefusals(uid, ofAgents: ofAgents)
+    let waiting = pending.filter { $0.key.uid == uid && !$0.value.isFree && $0.value.isForAgent == ofAgents }
+    guard waiting.count < Self.maximumWaiting else {
       throw Failure("Another approval is still waiting")
     }
   }
@@ -1215,8 +1252,10 @@ package final class Service: @unchecked Sendable {
   private func ask(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage {
     let now = uptime()
     let canBeFree = try request.use?.followsMode == true && vault.isSealed(uid: peer.uid)
+    var isForAgent = false
+    if case .use = request { isForAgent = computer.usesTerminal }
     // Without a question, it does not have to wait for prompts.
-    if !canBeFree { try checkPrompts(peer.uid) }
+    if !canBeFree { try checkPrompts(peer.uid, ofAgents: isForAgent) }
     guard pending[peer] == nil else { throw Failure("Another approval is still waiting") }
     var entries: [Vault.Entry] = []
     var damaged = false
@@ -1308,7 +1347,7 @@ package final class Service: @unchecked Sendable {
     if !isFree, !leased {
       if !canSign, !takesFinger {
         guard takesPassphrase else {
-          throw Failure("There is no way to approve this yet. Run secret service enroll")
+          throw Failure("There is no way to approve this yet. Run \(Words.enroll)")
         }
         // The try that is being checked right now may be the right one.
         let wait = deriving.contains(peer.uid) ? 0 : try passphraseWait(peer.uid)
@@ -1320,14 +1359,14 @@ package final class Service: @unchecked Sendable {
     }
     let challenge = Challenge(
       id: UUID(), text: text, nonce: Self.nonce(),
-      // Typing takes longer than a fingerprint.
-      expires: now + (takesPassphrase ? max(180, request.seconds) : request.seconds),
+      // Typing takes longer than a fingerprint, and so does opening a terminal.
+      expires: now + (takesPassphrase || isForAgent ? max(180, request.seconds) : request.seconds),
       signingHandle: canSign ? keys.signingHandle : Data(), signingKind: canSign ? keys.signingKind : nil,
       takesPassphrase: takesPassphrase, takesFinger: takesFinger ? true : nil,
       unlockingHandle: keys.unlockingHandle,
       // A backup can have thousands of entries, so it opens them one by one afterwards.
       locks: request.isExport ? [] : entries.map(\.stored.lock))
-    let waiting = Pending(
+    var waiting = Pending(
       request: request, challenge: challenge,
       statement: try Approval.statement(
         challenge, request: Wire.encode(ClientMessage.request(request)), uid: peer.uid),
@@ -1335,9 +1374,11 @@ package final class Service: @unchecked Sendable {
       warned: warned, open: open, inSession: inSession, terminal: terminal,
       opening: Set(opening.map(\.details.name)), ended: ended(peer.uid), limits: limits, notices: notices,
       leftBehind: leftBehind, knowsOldFiles: knowsOldFiles, alerts: alerts, problem: problem)
+    waiting.isForAgent = isForAgent
     try record(waiting, "attempt", uid: peer.uid)
     pending[peer] = waiting
     startWatching()
+    if isForAgent { return .notYet }
     guard waiting.needsNoApproval else { return .challenge(challenge) }
     return .unlock(
       id: challenge.id, locks: challenge.locks, unlockingHandle: challenge.unlockingHandle)
@@ -1518,7 +1559,7 @@ package final class Service: @unchecked Sendable {
       proof.keys.count == waiting.challenge.locks.count, computer.signs(with: waiting.keys.signingKind),
       Approval.isSigned(proof, statement: waiting.statement, by: waiting.keys)
     else {
-      if !waiting.request.isProposal { countRefusal(uid: peer.uid) }
+      if !waiting.request.isProposal { countRefusal(uid: peer.uid, ofAgents: waiting.isForAgent) }
       throw Denied("Approval could not be verified")
     }
     return try vault.entryKeys(proof.keys, for: waiting.entries, uid: peer.uid)
@@ -1537,7 +1578,7 @@ package final class Service: @unchecked Sendable {
     }
     let uid = peer.uid, now = uptime()
     // Approvals that were already open when the pause began end with it, so this is only a second check.
-    if !waiting.request.isProposal { try checkRefusals(uid) }
+    if !waiting.request.isProposal { try checkRefusals(uid, ofAgents: waiting.isForAgent) }
     missedReader = missedReader.filter { now < $0.value + 10 }
     let isOthersTurn = lastReader == uid && missedReader.keys.contains { $0 != uid }
     guard !isReading, !isOthersTurn else {
@@ -1569,15 +1610,20 @@ package final class Service: @unchecked Sendable {
   private func isWaiting(for id: UUID, _ peer: Peer) -> Bool {
     lock.withLock {
       dropExpired()
-      return pending[peer]?.challenge.id == id
+      return question(id, of: peer) != nil
     }
+  }
+
+  /// The request that waits on this connection, if it is this one and nobody has approved it meanwhile.
+  private func question(_ id: UUID, of peer: Peer) -> Pending? {
+    pending[peer].flatMap { $0.challenge.id == id && $0.approved == nil ? $0 : nil }
   }
 
   private func finishReading(_ answer: Result<Bool, any Error>, _ proof: Proof, from peer: Peer) throws
     -> Reply
   {
     // The connection may be asking about something else by now, which nobody has approved.
-    guard let waiting = pending[peer], waiting.challenge.id == proof.id else {
+    guard let waiting = question(proof.id, of: peer) else {
       throw Denied("No approval is waiting, or it expired")
     }
     let isRight: Bool
@@ -1717,6 +1763,8 @@ package final class Service: @unchecked Sendable {
       }
     }
     let wait = wasWrong(wrong, peer.uid)
+    // Another terminal approved the agent's request meanwhile, and that still counts.
+    if pending[peer]?.approved != nil { throw wait == 0 ? Denied("Wrong passphrase") : Self.tooMany(wait) }
     guard wait == 0, let waiting = pending[peer], waiting.challenge.id == proof.id else {
       refuse(peer)
       throw wait == 0 ? Denied("Wrong passphrase") : Self.tooMany(wait)
@@ -1728,13 +1776,32 @@ package final class Service: @unchecked Sendable {
 
   private func finish(from peer: Peer, _ approve: (Pending) throws -> [Data]) throws -> Reply {
     // Removed first, so an approval can never be tried twice.
-    guard let waiting = pending.removeValue(forKey: peer) else {
+    guard var waiting = pending.removeValue(forKey: peer) else {
       throw Denied("No approval is waiting, or it expired")
     }
+    guard waiting.isForAgent else {
+      return try carryOut(waiting, from: peer) { try approve(waiting) }
+    }
+    // Only the agent's own connection may get the answer. So this waits there, for a moment.
+    guard waiting.approved == nil else {
+      pending[peer] = waiting
+      throw Denied("This was approved already")
+    }
+    do { waiting.approved = try approve(waiting) } catch {
+      try? record(waiting, "denied", uid: peer.uid)
+      throw error
+    }
+    pending[peer] = waiting
+    startWatching()
+    return .now(.done)
+  }
+
+  /// `approve` gives what opens the entries, if the user approved exactly this.
+  private func carryOut(_ waiting: Pending, from peer: Peer, _ approve: () throws -> [Data]) throws -> Reply {
     let request = waiting.request
     let grant = waiting.grant
     do {
-      let keys = try approve(waiting)
+      let keys = try approve()
       // An update or a downgrade may have begun since.
       try vault.checkReady(for: request, uid: peer.uid)
       // The prompt may have been open for a while.
@@ -1957,20 +2024,22 @@ package final class Service: @unchecked Sendable {
     return .done
   }
 
-  private func refuse(_ peer: Peer, counting: Bool = true) {
+  func refuse(_ peer: Peer, counting: Bool = true) {
     guard let waiting = pending.removeValue(forKey: peer) else { return }
     if waiting.request.usesWeb { leases.end(connection: peer.connection) }
     try? record(waiting, "denied", uid: peer.uid)
     // Nobody was asked, so nobody refused. In a setup it was the administrator.
     guard !waiting.needsNoApproval, !waiting.request.isProposal, counting else { return }
-    countRefusal(uid: peer.uid)
+    countRefusal(uid: peer.uid, ofAgents: waiting.isForAgent)
   }
 
   /// A pause also ends prompts that are already waiting, or a caller could queue them in advance.
-  private func countRefusal(uid: UserID) {
-    guard refusals.add(uid: uid, now: uptime()) else { return }
+  private func countRefusal(uid: UserID, ofAgents: Bool = false) {
+    let now = uptime()
+    guard ofAgents ? agentRefusals.add(uid: uid, now: now) : refusals.add(uid: uid, now: now) else { return }
     for (peer, waiting) in pending
-    where peer.uid == uid && !waiting.isFree && !waiting.request.isProposal {
+    where peer.uid == uid && waiting.isForAgent == ofAgents && !waiting.isFree && !waiting.request.isProposal
+    {
       pending[peer] = nil
       try? record(waiting, "denied", uid: uid)
     }
@@ -2396,7 +2465,7 @@ extension ServiceRequest {
       return isShort && text.utf8.count + list.utf8.count + (isIncomplete ? 40 : 2) <= maximumPrompt
         ? text + ": " + list : text
     case .compare: return "compare \(list) with its copy in the login Keychain"
-    case .check: return "check that Touch ID works with isolated credentials"
+    case .check: return Words.check
     case .read(_, .output): return "give \(list) to another program or file"
     case .read(_, .show): return "show \(list) in the terminal"
     case .read(_, .copy): return "copy \(list) to the clipboard"

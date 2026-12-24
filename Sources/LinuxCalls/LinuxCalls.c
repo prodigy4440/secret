@@ -19,6 +19,8 @@
 
 int secret_socket(void) { return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0); }
 
+int secret_socket_pair(int pair[2]) { return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair); }
+
 int secret_accept(int socket) { return accept4(socket, NULL, NULL, SOCK_CLOEXEC); }
 
 int secret_close_on_exec(int file) { return fcntl(file, F_SETFD, FD_CLOEXEC); }

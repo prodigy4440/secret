@@ -24,6 +24,14 @@ package final class ServiceClient {
   package static let noDesktop = "A passphrase needs a logged-in desktop session"
   /// The same where the passphrase is typed into the terminal.
   package static let noTerminal = "This needs an approval, and secret can only ask for it in a terminal"
+  /// The terminal of an agent belongs to the agent. It could answer there, read along, or show another text.
+  /// So the agent is told what to ask of the user, and these two texts are for it.
+  package static let lockedForAgent =
+    "The vault is locked. Ask the user to run secret approve in a terminal of their own, which opens it. Try "
+    + "again when they say so"
+  package static let notApproved =
+    "The user refused this, or did not approve it in time with secret approve in a terminal of their own. "
+    + "Ask them before you try again"
   /// When asking for it last did not help. One command asks the service several things, and must not ask
   /// the user again for each of them.
   private var refused: TimeInterval?
@@ -82,7 +90,8 @@ package final class ServiceClient {
       do { typed = try askPassphrase(note) } catch {
         refused = clock()
         // Nobody closed a window that could not open.
-        let nobodyAsked = [Self.noDesktop, Self.noTerminal].contains((error as? Denied)?.description)
+        let nobodyAsked = [Self.noDesktop, Self.noTerminal, Self.lockedForAgent].contains(
+          (error as? Denied)?.description)
         if !nobodyAsked { _ = try? exchange(.notTyped) }
         throw error
       }
@@ -102,13 +111,30 @@ package final class ServiceClient {
     return answer
   }
 
-  /// Sends a request and, if the service asks, the user's approval of it.
+  /// Sends a request and, if the service asks, the user's approval of it. If the user decides about it
+  /// elsewhere, `isWanted` is asked again and again meanwhile, and `ready` once before it is carried out.
   package func perform(
-    _ request: ServiceRequest, prove: Prove, unlock: Unlock
+    _ request: ServiceRequest, prove: Prove, unlock: Unlock, isWanted: () -> Bool = { true },
+    ready: () throws -> Void = {}
   ) throws -> ServiceMessage {
     let message = ClientMessage.request(request)
     var reply = try send(message)
-    if case .challenge = reply {
+    if reply == .notYet {
+      repeat {
+        guard isWanted() else {
+          _ = try? send(.cancel)
+          throw Denied("Cancelled")
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        reply = try send(.waiting)
+      } while reply == .notYet
+      guard reply == .done else { throw Denied(Self.notApproved) }
+      do { try ready() } catch {
+        _ = try? send(.cancel)
+        throw error
+      }
+      reply = try send(.carryOut)
+    } else if case .challenge = reply {
       // A wrong passphrase brings the same question again.
       while case .challenge(let challenge) = reply {
         let proof: Proof

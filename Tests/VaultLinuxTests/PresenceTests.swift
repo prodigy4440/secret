@@ -66,6 +66,7 @@ final class PresenceTests: XCTestCase {
     let computer = LinuxComputer(hasChip: false)
     XCTAssertEqual(computer.securityKeys, [.securityKey])
     XCTAssertFalse(computer.usesTouchID)
+    XCTAssertTrue(computer.usesTerminal)
   }
 
   // MARK: A bus that stands in for the real one

@@ -34,6 +34,10 @@ final class Places {
       guard case .status(_, let enrolled, _) = try client.send(.status) else {
         throw Failure("Unexpected answer from the secret service")
       }
+      // Otherwise the user would type a value before hearing that nothing can keep it.
+      guard enrolled || hasLoginKeychain else {
+        throw Failure("secret is not set up for you yet. Run \(Words.enroll), with your name")
+      }
       // Another user of this Mac may have installed it only for themselves.
       return enrolled ? .ready(client) : .none
     } catch { return .failed(error) }
@@ -95,7 +99,7 @@ final class Places {
         let key = try Platform.unlock(lock, handle: handle)
         try ready()
         return key
-      })
+      }, isWanted: { !call.isCancelled }, ready: ready)
   }
 
   /// False once the service has dropped the approval, for example after a revocation.

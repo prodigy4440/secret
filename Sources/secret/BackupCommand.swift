@@ -238,7 +238,7 @@ extension Places {
         let place = toLogin && new.contains(where: \.isolated) ? " to the login Keychain" : ""
         let mode = open.isEmpty ? "" : ", \(open.count) of them open without any approval,"
         try store.confirm("Restore \(new.count) credentials\(place)\(mode) from \(source)")
-      } else if !toVault || !takesPassphrase {
+      } else if !toVault || !approvesOtherwise {
         try acceptUnusable(
           new.compactMap {
             var entry = $0
@@ -412,7 +412,9 @@ extension Places {
     }
   }
 
-  private var takesPassphrase: Bool {
+  /// Without Touch ID, which the caller has already tried.
+  private var approvesOtherwise: Bool {
+    guard hasLoginKeychain else { return (try? waysToApprove())?.isEmpty == false }
     guard case .ways(_, let passphrase)? = try? request(.ways) else { return false }
     return passphrase
   }
