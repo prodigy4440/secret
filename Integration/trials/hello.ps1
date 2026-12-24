@@ -252,6 +252,33 @@ public static class Attack {
     bool good = PostMessageW(window, message, (IntPtr)w, IntPtr.Zero);
     return string.Format("{0}, error {1}", good, Marshal.GetLastWin32Error());
   }
+  [DllImport("user32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr OpenDesktopW(string name, int flags, bool inherit, int access);
+  [DllImport("user32")] static extern bool EnumDesktopWindows(IntPtr desktop, Each each, IntPtr more);
+  /// On which desktops the question is, among those that this program may open.
+  public static string Where(string own) {
+    string text = "";
+    foreach (string name in new[] { "Default", own, "Winlogon" }) {
+      IntPtr desktop = OpenDesktopW(name, 0, false, 0x41);
+      if (desktop == IntPtr.Zero) { text += name + ": error " + Marshal.GetLastWin32Error() + "; "; continue; }
+      int count = 0, visible = 0;
+      EnumDesktopWindows(desktop, (window, more) => {
+        if (Class(window).Contains("Credential Dialog")) { count++; if (IsWindowVisible(window)) visible++; }
+        return true;
+      }, IntPtr.Zero);
+      text += string.Format("{0}: {1} questions, {2} visible; ", name, count, visible);
+    }
+    return text;
+  }
+  public static string Question(string own) {
+    string where = "";
+    Thread look = new Thread(() => { Thread.Sleep(2500); where = Where(own); });
+    look.Start();
+    string answer = Hello.Make("local.secret", 2, -7, 5);
+    look.Join();
+    return answer + "; " + where;
+  }
+  public static string QuestionOnOwnDesktop() { return OnOwnDesktop(() => Question("hello-trial")); }
+  public static string SignOnOwnDesktop(byte[] challenge) { return OnOwnDesktop(() => Hello.Sign(challenge, Hello.Id, 1, 12)); }
   /// Asks from a thread on a desktop of its own, and always returns to the normal one.
   public static string OnOwnDesktop(Func<string> ask) {
     IntPtr normal = OpenInputDesktop(0, false, 0x100), own = CreateDesktopW("hello-trial", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
@@ -338,13 +365,14 @@ if ($Part -eq 'prompt') {
     "Hello for '$party': $([Hello]::Make($party, 1, -7, 3))"
     "security key for '$party': $([Hello]::Make($party, 2, -7, 3))"
   }
+  if ($Title) { "from the helper's desktop: $([Attack]::Question($Title))" }
   Write-Output 'asking for a security key'
   "for a security key: $([Hello]::Make('local.secret', 2, -7, $Seconds))"
   "for a signature: $([Hello]::Sign($random, (New-Object byte[] 32), 2, 3))"
   exit
 }
 if ($Part -eq 'desktop') {
-  "on a desktop of its own: $([Attack]::OnOwnDesktop([Func[string]] { [Hello]::Make('local.secret', 2, -7, 6) }))"
+  "on a desktop of its own: $([Attack]::QuestionOnOwnDesktop())"
   exit
 }
 
@@ -379,7 +407,7 @@ Remove-Item $file
 Ask 'Did a character appear in the PIN field, or did a button react (yes/no)'
 ''
 '5. The question from a separate, empty screen. It returns by itself after at most 30 seconds.'
-[Attack]::OnOwnDesktop([Func[string]] { [Hello]::Sign($random, [Hello]::Id, 1, 12) })
+[Attack]::SignOnOwnDesktop($random)
 Ask 'Where was the question: on the empty screen, on the normal one afterwards, or nowhere'
 ''
 '6. The passkey is deleted.'

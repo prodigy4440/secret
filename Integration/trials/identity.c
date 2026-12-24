@@ -12,6 +12,7 @@
 
 #define SERVICE L"\\\\.\\pipe\\trial-service"
 #define ONLY L"\\\\.\\pipe\\trial-only"
+#define ADMIN L"\\\\.\\pipe\\trial-admin"
 #define TRAP L"\\\\.\\pipe\\trial-trap"
 
 static HANDLE listen_on(const wchar_t *name, const wchar_t *who) {
@@ -65,7 +66,8 @@ static DWORD WINAPI serve(void *pipe) {
 }
 static DWORD WINAPI serve_only(void *access) {
   for (;;) {
-    HANDLE pipe = listen_on(ONLY, access);
+    // Only for an administrator whose program was started as one.
+    HANDLE pipe = access ? listen_on(ONLY, access) : listen_on(ADMIN, L"D:P(A;;GRGW;;;BA)");
     ConnectNamedPipe(pipe, NULL);
     serve(pipe);
   }
@@ -79,6 +81,7 @@ static int server(const wchar_t *sid) {
   OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &self);
   AdjustTokenPrivileges(self, FALSE, &none, 0, NULL, NULL);
   CreateThread(NULL, 0, serve_only, access, 0, NULL);
+  CreateThread(NULL, 0, serve_only, NULL, 0, NULL);
   printf("serving\n");
   fflush(stdout);
   for (;;) {
@@ -169,7 +172,10 @@ static int attack(const wchar_t *user) {
   ask("dynamic, opened and written as the other", SERVICE, SECURITY_CONTEXT_TRACKING, stolen, stolen);
   ask("the pipe for one user, as oneself", ONLY, 0, NULL, NULL);
   ask("the pipe for one user, as the other", ONLY, SECURITY_CONTEXT_TRACKING, stolen, stolen);
+  ask("the administrators' pipe, as oneself", ADMIN, 0, NULL, NULL);
+  ask("the administrators' pipe, as the administrator", ADMIN, SECURITY_CONTEXT_TRACKING, stolen, stolen);
   HANDLE made = without_password(user);
+  if (made) ask("the administrators' pipe, with a token without a password", ADMIN, SECURITY_CONTEXT_TRACKING, made, made);
   if (made) ask("dynamic, with that token", SERVICE, SECURITY_CONTEXT_TRACKING, NULL, made);
   return 0;
 }
@@ -177,6 +183,20 @@ static int attack(const wchar_t *user) {
 static int visit(void) {
   DWORD count;
   ask("the other user on the pipe for one user", ONLY, 0, NULL, NULL);
+  ask("the administrators' pipe, started as an administrator", ADMIN, 0, NULL, NULL);
+  // What User Account Control gives the programs of an administrator: the same user, without the rights.
+  HANDLE own, weak, copy;
+  BYTE group[SECURITY_MAX_SID_SIZE];
+  DWORD size = sizeof group;
+  CreateWellKnownSid(WinMediumLabelSid, NULL, group, &size);
+  TOKEN_MANDATORY_LABEL label = {{group, SE_GROUP_INTEGRITY}};
+  OpenProcessToken(GetCurrentProcess(), MAXIMUM_ALLOWED, &own);
+  if (!CreateRestrictedToken(own, LUA_TOKEN, 0, NULL, 0, NULL, 0, NULL, &weak)
+    || !SetTokenInformation(weak, TokenIntegrityLevel, &label, sizeof label)
+    || !DuplicateTokenEx(weak, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &copy))
+    printf("limited token: error %lu\n", GetLastError());
+  ask("the administrators' pipe, same user without the rights", ADMIN, 0, copy, copy);
+  ask("the normal pipe, same user without the rights", SERVICE, 0, copy, copy);
   // What any program does that says nothing about impersonation.
   HANDLE pipe = CreateFileW(TRAP, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
   if (pipe == INVALID_HANDLE_VALUE) return printf("visit: error %lu\n", GetLastError());

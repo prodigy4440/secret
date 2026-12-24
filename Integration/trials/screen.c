@@ -286,9 +286,9 @@ static int helper(void) {
   LOG("own desktop shown: %d", is_shown());
   if (exists(L"hello.ps1")) {
     // What Windows Hello says to the system's account, on this desktop.
-    wchar_t where[100], command[300];
+    wchar_t where[100], command[400];
     swprintf(where, 100, L"winsta0\\%ls", screen_name);
-    swprintf(command, 300, L"cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File %lshello.ps1 -Part prompt -Seconds 4 > %lshello.txt 2>&1", root, root);
+    swprintf(command, 400, L"cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File %lshello.ps1 -Part prompt -Seconds 4 -Title %ls > %lshello.txt 2>&1", root, screen_name, root);
     STARTUPINFOW how = {.cb = sizeof how, .lpDesktop = where, .dwFlags = STARTF_USESHOWWINDOW};
     PROCESS_INFORMATION made;
     if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &how, &made)) LOG("hello: error %lu", GetLastError());
