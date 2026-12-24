@@ -29,6 +29,14 @@ final class FingerTests: ServiceTestCase {
     try send(
       .proof(Proof(id: asked.id, finger: true, keys: asked.locks.map { try keys.open($0) })), from: peer)
   }
+  /// What an administrator sends for the user has its own wrapper.
+  override func send(_ message: ClientMessage, from peer: Peer? = nil) throws -> ServiceMessage {
+    let isSetup = peer?.uid == 0 && !computer.usesTouchID
+    switch message {
+    case .asUser, .proposal, .confirm: return try super.send(message, from: peer)
+    default: return try super.send(isSetup ? .asUser(alice.uid, message) : message, from: peer)
+    }
+  }
   private func confirm(_ reply: ServiceMessage) throws -> ServiceMessage {
     guard case .proposed(let code) = reply else { return reply }
     guard case .change = try send(.proposal(uid: alice.uid, code: code), from: admin) else {
@@ -36,11 +44,19 @@ final class FingerTests: ServiceTestCase {
     }
     return try send(.confirm(uid: alice.uid, code: code), from: admin)
   }
+  /// Who sets up: the user's own verified `secret` on a Mac, and an administrator elsewhere.
+  private var setter: Peer { computer.usesTouchID ? alice : admin }
+  private func proposeChallenge(_ change: Proposal, from peer: Peer? = nil) throws -> Challenge {
+    guard case .challenge(let asked) = try send(.request(.propose(change)), from: peer ?? setter) else {
+      throw Failure("No challenge")
+    }
+    return asked
+  }
   private func change(_ proposal: Proposal) throws -> ServiceMessage {
-    try confirm(send(.request(.propose(proposal))))
+    try confirm(send(.request(.propose(proposal)), from: setter))
   }
   private func setUpFinger() throws {
-    XCTAssertEqual(try confirm(touch(challenge(.propose(.finger)))), .done)
+    XCTAssertEqual(try confirm(touch(proposeChallenge(.finger), from: setter)), .done)
   }
   private func setUpPassphrase() throws {
     XCTAssertEqual(try change(.passphrase(Data(right.utf8))), .done)
@@ -48,17 +64,18 @@ final class FingerTests: ServiceTestCase {
   private func setUpKey() throws {
     let request = ServiceRequest.propose(key.proposal)
     let proof = try key.proof(
-      challenge(request), request: Wire.encode(ClientMessage.request(request)), uid: alice.uid)
-    XCTAssertEqual(try confirm(send(.proof(proof))), .done)
+      proposeChallenge(key.proposal), request: Wire.encode(ClientMessage.request(request)),
+      uid: alice.uid)
+    XCTAssertEqual(try confirm(send(.proof(proof), from: setter)), .done)
   }
   private func settings() throws -> Settings { try XCTUnwrap(vault.sealed(alice.uid)).settings() }
 
   func testFromSetupToUse() throws {
-    let asked = try challenge(.propose(.finger))
+    let asked = try proposeChallenge(.finger)
     XCTAssertEqual(asked.takesFinger, true)
     XCTAssertFalse(asked.takesPassphrase)
     XCTAssertTrue(asked.signingHandle.isEmpty)
-    let reply = try touch(asked)
+    let reply = try touch(asked, from: setter)
     guard case .proposed(let code) = reply else { return XCTFail("\(reply)") }
     XCTAssertNil(try settings().finger, "an administrator has to confirm it")
     guard case .change(let shown) = try send(.proposal(uid: alice.uid, code: code), from: admin) else {
@@ -172,9 +189,9 @@ final class FingerTests: ServiceTestCase {
     }
   }
   private func setUpPassphraseFromElsewhere() throws {
-    let second = Peer(uid: alice.uid, connection: UUID())
+    let elsewhere = computer.usesTouchID ? Peer(uid: alice.uid, connection: UUID()) : admin
     XCTAssertEqual(
-      try confirm(send(.request(.propose(.passphrase(Data(right.utf8)))), from: second)), .done)
+      try confirm(send(.request(.propose(.passphrase(Data(right.utf8)))), from: elsewhere)), .done)
   }
 
   /// There is only one reader, for all users together.
@@ -191,6 +208,52 @@ final class FingerTests: ServiceTestCase {
     XCTAssertEqual(try touch(asked), .values(["value-one"]))
     assertFailed(try XCTUnwrap(reply), "in use")
     XCTAssertEqual(try touch(other, from: second), .values(["value-one"]), "it still waits")
+  }
+
+  /// The one reader is shared fairly: nobody reads twice in a row while somebody else wants it.
+  func testOneUserDoesNotKeepTheReader() throws {
+    try setUpFinger()
+    try setUpFingerForBob()
+    try add("app/key", from: bob)
+    let theirs = try challenge(use, from: bob)
+    func bobTouches() throws -> ServiceMessage {
+      let keys = try theirs.locks.map { try bobKeys.open($0) }
+      return try send(.proof(Proof(id: theirs.id, finger: true, keys: keys)), from: bob)
+    }
+    // A prompt alone is not a wish for the reader. Otherwise an open one would block everybody else.
+    for _ in 0..<3 { XCTAssertEqual(try touch(challenge(use)), .values(["value-one"])) }
+
+    var busy: ServiceMessage?
+    reader.during = { busy = try? bobTouches() }
+    XCTAssertEqual(try touch(challenge(use)), .values(["value-one"]))
+    reader.during = {}
+    assertFailed(try XCTUnwrap(busy), "in use")
+    let mine = try challenge(use)
+    assertFailed(try touch(mine), "in use")
+    XCTAssertEqual(try bobTouches(), .values(["value-one"]))
+    XCTAssertEqual(try touch(mine), .values(["value-one"]))
+
+    // Whoever does not come back loses the turn.
+    let last = try challenge(use, from: bob)
+    reader.during = {
+      _ = try? self.send(
+        .proof(Proof(id: last.id, finger: true, keys: last.locks.map { _ in Data() })), from: self.bob)
+    }
+    XCTAssertEqual(try touch(challenge(use)), .values(["value-one"]))
+    reader.during = {}
+    let again = try challenge(use)
+    assertFailed(try touch(again), "in use")
+    now += 11
+    XCTAssertEqual(try touch(again), .values(["value-one"]))
+  }
+  private func setUpFingerForBob() throws {
+    guard
+      case .challenge(let asked) = try send(.asUser(bob.uid, .request(.propose(.finger))), from: admin),
+      case .proposed(let code) = try send(
+        .asUser(bob.uid, .proof(Proof(id: asked.id, finger: true, keys: []))), from: admin)
+    else { return XCTFail("Not proposed") }
+    _ = try send(.proposal(uid: bob.uid, code: code), from: admin)
+    XCTAssertEqual(try send(.confirm(uid: bob.uid, code: code), from: admin), .done)
   }
 
   /// The service answers others while it waits for a finger.
@@ -230,8 +293,9 @@ final class FingerTests: ServiceTestCase {
     func text(_ key: SoftwareAuthenticator) throws -> String {
       let request = ServiceRequest.propose(key.proposal)
       let proof = try key.proof(
-        challenge(request), request: Wire.encode(ClientMessage.request(request)), uid: alice.uid)
-      guard case .proposed(let code) = try send(.proof(proof)),
+        proposeChallenge(key.proposal), request: Wire.encode(ClientMessage.request(request)),
+        uid: alice.uid)
+      guard case .proposed(let code) = try send(.proof(proof), from: setter),
         case .change(let change) = try send(.proposal(uid: alice.uid, code: code), from: admin)
       else { throw Failure("Not shown") }
       return change.text

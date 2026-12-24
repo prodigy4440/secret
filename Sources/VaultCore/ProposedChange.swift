@@ -27,6 +27,15 @@ package struct ProposedChange: Codable, Equatable {
 
   /// What the administrator's half shows before it asks whether to go on.
   package var text: String {
+    """
+    \(summary)
+    Fingerprint: \(Self.fingerprint(of: code))
+    Continue only if setup showed you the same fingerprint.
+    """
+  }
+
+  /// The same where one half does everything, so there is nothing to compare.
+  package var summary: String {
     let what: String
     switch action {
     case .newKey(nil): what = "a new Touch ID key will approve requests"
@@ -44,10 +53,6 @@ package struct ProposedChange: Codable, Equatable {
     case .downgrade: what = "the credentials will be prepared for v0.7.0"
     }
     let ending = replaced.map { " \($0.earlier) from before will no longer work." } ?? ""
-    return """
-      After this, \(what).\(ending)
-      Fingerprint: \(Self.fingerprint(of: code))
-      Continue only if setup showed you the same fingerprint.
-      """
+    return "After this, \(what).\(ending)"
   }
 }

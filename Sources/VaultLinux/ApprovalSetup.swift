@@ -2,9 +2,12 @@ import Foundation
 import VaultCore
 import VaultUnix
 
-/// Setting up, replacing and removing ways to approve. The user's half proposes a change, and an
-/// administrator's half shows and confirms it. Both show the same fingerprint, so that nobody else can put
-/// their own key in the place of the user's.
+/// Setting up, replacing and removing ways to approve. The whole thing runs in the administrator's half, as
+/// root: it makes the key and its first signature, asks for a passphrase, shows what will change, and
+/// confirms it on one connection. The user only touches the key or the reader when asked. Another program of
+/// the user cannot take part, because it cannot control a program that runs as root, and the service accepts
+/// all this only from an administrator who names the user. Whoever controls the user's terminal could still
+/// type `yes`, but not put another key in the place of the one that was touched.
 package struct ApprovalSetup {
   package enum Change: Equatable, Sendable {
     case securityKey, fingerprint, passphrase
@@ -24,15 +27,32 @@ package struct ApprovalSetup {
     }
   }
 
-  let client: ServiceClient
-  let approver: Approver
+  private let client: ServiceClient
+  private let approver: Approver
+  private let user: UserID
+  private let name: String
 
-  package init(client: ServiceClient, approver: Approver) {
-    self.client = client
+  /// `exchange` is a connection of root. The caller has made sure of the user, and not by asking something
+  /// that a program of the user can change, such as a variable.
+  package init(
+    for user: UserID, name: String, approver: Approver, exchange: @escaping ServiceClient.Exchange
+  ) {
+    var approver = approver
+    approver.uid = user
+    self.user = user
+    self.name = name
     self.approver = approver
+    client = ServiceClient(
+      clock: Service.clock, openVault: { _ in throw Failure("The service opens the vault itself") },
+      askPassphrase: { try approver.askPassphrase($0) },
+      exchange: { message, seconds in
+        // Also what opens a locked vault, because it is the user's.
+        let inner = try Wire.decode(ClientMessage.self, from: message)
+        return try exchange(try Wire.encode(ClientMessage.asUser(user, inner)), seconds)
+      })
   }
 
-  // MARK: The user's half
+  // MARK: Choosing
 
   /// What the user can do now, the recommended first. The service refuses to remove the last way.
   package func choices(hasReader: Bool) throws -> [Change] {
@@ -71,33 +91,75 @@ package struct ApprovalSetup {
     return choices[number - 1]
   }
 
-  /// Returns the code for the administrator's half, after it has shown the user the fingerprint of the change.
-  package func propose(_ change: Change) throws -> String {
+  // MARK: Setting it up as the administrator
+
+  /// Does the whole change, as root. The user touches the key or the reader when asked.
+  package func enroll(_ change: Change) throws {
     let terminal = try approver.terminal()
     let proposal = try self.proposal(for: change, terminal)
-    let reply = try client.perform(
-      .propose(proposal),
-      prove: { try approver.prove($0, request: $1, seconds: max(1, $0.expires - Service.clock())) },
-      unlock: { _, _ in Data() })
-    guard case .proposed(let code) = reply else { throw Self.unexpected }
-    terminal.show(
-      """
+    let code = try propose(proposal)
+    try confirm(code, terminal)
+  }
 
-      The fingerprint of this change is
-        \(ProposedChange.fingerprint(of: code))
-      An administrator has to confirm it. Continue there only if the same fingerprint is shown.
-      """)
+  /// Sends the change as the administrator, and signs the first challenge of a new key with the user's touch.
+  /// The signed message is the same `request(propose)` as on a Mac, so the service checks it the same way.
+  private func propose(_ proposal: Proposal) throws -> String {
+    let message = ClientMessage.request(.propose(proposal))
+    let signed = try Wire.encode(message)
+    var reply = try client.send(message)
+    while case .challenge(let asked) = reply {
+      let proof: Proof
+      do {
+        proof = try approver.prove(asked, request: signed, seconds: max(1, asked.expires - Service.clock()))
+      } catch {
+        _ = try? client.send(.cancel)
+        throw error
+      }
+      reply = try client.send(.proof(proof))
+    }
+    if case .warning(let text, let rest) = reply {
+      client.warn(text)
+      reply = rest
+    }
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard case .proposed(let code) = reply else { throw Self.unexpected }
     return code
+  }
+
+  /// Shows what the service will change, and confirms exactly that on the same connection.
+  private func confirm(_ code: String, _ terminal: ControllingTerminal) throws {
+    let reply = try client.send(.proposal(uid: user, code: code))
+    if case .failed(let text, _) = reply { throw Failure(text) }
+    guard case .change(let change) = reply, change.code == code else { throw Self.unexpected }
+    terminal.show("\nFor \(ControllingTerminal.safe(name)) (user \(user)):")
+    terminal.show(ControllingTerminal.safe(change.summary))
+    guard try terminal.line("Type yes to continue: ") == "yes" else { throw Denied("Nothing was changed") }
+    var answer = try client.send(.confirm(uid: user, code: code))
+    if case .warning(let text, let rest) = answer {
+      client.warn(text)
+      answer = rest
+    }
+    if case .failed(let text, _) = answer { throw Failure(text) }
+    guard answer == .done else { throw Self.unexpected }
   }
 
   private func proposal(for change: Change, _ terminal: ControllingTerminal) throws -> Proposal {
     switch change {
-    case .securityKey: return try newKey(terminal)
+    case .securityKey:
+      terminal.show(
+        """
+        A touch shows that you are there, not what you have read. Another program of yours can ask for
+        something else at the same moment and get the touch, so touch the key only when you expect it. Such a
+        program can also read a PIN that you type in a terminal. Then only the touch is left to stop it.
+        """)
+      return try newKey(terminal)
     case .fingerprint:
       terminal.show(
         """
         Every finger that your account has on this computer will approve requests. Whoever knows your login
-        password can add another one. It works only at the computer itself.
+        password can add another one. It works only at the computer itself. A finger shows that you are there,
+        not what you have read: another program of yours can ask for something else and get the touch, so touch
+        the reader only when you expect it.
         """)
       return .finger
     case .passphrase, .newVault:
@@ -166,28 +228,6 @@ package struct ApprovalSetup {
         usleep(50_000)
       }
     }
-  }
-
-  // MARK: The administrator's half
-
-  /// Shows what the service knows about the change, and confirms exactly that. `client` belongs to root.
-  package func confirm(_ code: String, for uid: UserID) throws {
-    guard code.utf8.count == 64, code.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-    else { throw Failure("Nothing was changed") }
-    let terminal = try approver.terminal()
-    let reply = try client.send(.proposal(uid: uid, code: code))
-    if case .failed(let text, _) = reply { throw Failure(text) }
-    guard case .change(let change) = reply, change.code == code else { throw Self.unexpected }
-    terminal.show("")
-    change.text.split(separator: "\n").forEach { terminal.show(ControllingTerminal.safe(String($0))) }
-    guard try terminal.line("Type yes to continue: ") == "yes" else { throw Denied("Nothing was changed") }
-    var answer = try client.send(.confirm(uid: uid, code: code))
-    if case .warning(let text, let rest) = answer {
-      client.warn(text)
-      answer = rest
-    }
-    if case .failed(let text, _) = answer { throw Failure(text) }
-    guard answer == .done else { throw Self.unexpected }
   }
 
   private static let unexpected = Failure("Unexpected answer from the service")

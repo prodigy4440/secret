@@ -63,11 +63,16 @@ final class ApproverTests: XCTestCase {
     approver.tools = { self.tools.tools }
     return approver
   }
-  private var setup: ApprovalSetup { ApprovalSetup(client: client(), approver: approver) }
+  /// The administrator's half does the whole thing, as root.
+  private var setup: ApprovalSetup { setup(as: admin) }
+  private func setup(as peer: Peer) -> ApprovalSetup {
+    ApprovalSetup(for: user.uid, name: "alice", approver: approver) { message, _ in
+      self.service.handle(message, from: peer)
+    }
+  }
   private func change(_ change: ApprovalSetup.Change) throws {
-    let code = try setup.propose(change)
     person.type("yes\n", after: "Type yes to continue: ")
-    try ApprovalSetup(client: client(admin), approver: approver).confirm(code, for: user.uid)
+    try setup.enroll(change)
   }
   private func approve(seconds: TimeInterval = 60) throws -> ServiceMessage {
     try client().perform(
@@ -96,10 +101,8 @@ final class ApproverTests: XCTestCase {
     XCTAssertEqual(
       tools.touches.map { $0[0] }, ["create", "sign"], "once to make it, once to show that it works")
     XCTAssertTrue(person.shown.contains("a new security key will approve requests"), person.shown)
-    let code = person.shown.components(separatedBy: "fingerprint of this change is").last!
-      .split(separator: "\r\n")[0].trimmingCharacters(in: .whitespaces)
-    XCTAssertEqual(code.count, 24)
-    XCTAssertEqual(person.shown.components(separatedBy: code).count, 3, "both halves show it")
+    XCTAssertFalse(person.shown.contains("ingerprint"), "there is only one half, so nothing to compare")
+    XCTAssertTrue(person.shown.contains("For alice (user \(user.uid)):"), person.shown)
 
     // The text comes before the key is asked for anything.
     var before = ""
@@ -173,7 +176,7 @@ final class ApproverTests: XCTestCase {
         "/dev/hidraw9: vendor=0x1, product=0x1 (\u{1b}[2J\n../../etc: vendor=\n/dev/hidraw12/../x: vendor=\n"
       return (0, lines + self.tools.answer(arguments, input).output, "")
     }
-    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw9", "/dev/hidraw3", "/dev/hidraw4"])
+    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw3", "/dev/hidraw4"])
     try assertApproved()
     XCTAssertFalse(person.shown.contains("\u{1b}"))
     // Two that say nothing without a touch.
@@ -366,12 +369,10 @@ final class ApproverTests: XCTestCase {
     person.type(right + "\r", after: "Passphrase: ")
     try assertApproved()
 
-    let code = try setup.propose(.removeSecurityKey)
     person.typeNow("yes\n")
     usleep(50_000)
     person.type("no\n", after: "Type yes to continue: ")
-    XCTAssertThrowsError(
-      try ApprovalSetup(client: client(admin), approver: approver).confirm(code, for: user.uid))
+    XCTAssertThrowsError(try setup.enroll(.removeSecurityKey))
   }
 
   func testNothingInATextReachesTheTerminalUnchanged() {
@@ -466,10 +467,12 @@ final class ApproverTests: XCTestCase {
 
   func testChoices() throws {
     XCTAssertEqual(try setup.choices(hasReader: false), [.securityKey, .passphrase])
-    XCTAssertEqual(try setup.choices(hasReader: true), [.securityKey, .fingerprint, .passphrase])
+    XCTAssertEqual(
+      try setup.choices(hasReader: true), [.securityKey, .fingerprint, .passphrase])
     try change(.securityKey)
     XCTAssertEqual(
-      try setup.choices(hasReader: false), [.securityKey, .passphrase, .removeSecurityKey, .removePassphrase])
+      try setup.choices(hasReader: false),
+      [.securityKey, .passphrase, .removeSecurityKey, .removePassphrase])
     person.type(
       "3\n", after: "(recommended)\r\n  2  use a passphrase\r\n  3  stop using the security key\r\n")
     XCTAssertEqual(
@@ -478,7 +481,7 @@ final class ApproverTests: XCTestCase {
     XCTAssertThrowsError(try setup.choose([.securityKey, .passphrase, .removeSecurityKey]))
     try change(.removeSecurityKey)
     XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
-    XCTAssertThrowsError(try setup.propose(.removePassphrase))
+    XCTAssertThrowsError(try setup.enroll(.removePassphrase))
   }
 
   func testTheAdministratorSeesWhatIsReplaced() throws {
@@ -491,18 +494,66 @@ final class ApproverTests: XCTestCase {
     try assertApproved()
   }
 
-  func testOnlyWhatTheServiceKnowsIsConfirmed() throws {
-    let code = try setup.propose(.securityKey)
-    let admin = ApprovalSetup(client: client(admin), approver: approver)
-    for wrong in ["", "x", String(repeating: "0", count: 64), code + "\u{1b}", code.uppercased()] {
-      XCTAssertThrowsError(try admin.confirm(wrong, for: user.uid))
+  /// Without a chip, the user's passphrase opens the vault for a change too.
+  func testALockedVaultInSetup() throws {
+    _ = try client().send(.request(.lock))
+    person.type(right + "\r", after: "Your vault is locked.\r\nPassphrase: ")
+    try change(.securityKey)
+    XCTAssertEqual(person.waiting, [])
+    try assertApproved()
+  }
+
+  /// A device can claim to be another one, such as a mouse, which must not hide the real key.
+  func testALineForADeviceThatIsNoKey() throws {
+    tools.plug([key, SoftwareAuthenticator()])
+    tools.instead = { arguments, _ in
+      arguments == ["list", "-I", "/dev/hidraw4"] ? (1, "", "fido_dev_open: FIDO_ERR_INTERNAL\n") : nil
     }
-    XCTAssertThrowsError(try admin.confirm(code, for: user.uid + 1))
-    XCTAssertThrowsError(try setup.confirm(code, for: user.uid)) {
+    XCTAssertEqual(try tools.tools.devices(), ["/dev/hidraw3"])
+    try change(.securityKey)
+  }
+
+  /// Another program of the user can control the user's own `secret` and its tools. Were a key made there, it
+  /// could be exchanged together with its first signature, and nobody would see a difference.
+  func testAProgramOfTheUserCannotPutInItsOwnKey() throws {
+    let own = SoftwareAuthenticator()
+    func assertRefused(_ text: String, _ message: ClientMessage, line: UInt = #line) throws {
+      guard case .failed(let said, _) = try client().send(message) else { return XCTFail("Done", line: line) }
+      XCTAssertTrue(said.contains(text), said, line: line)
+    }
+    func attack() throws {
+      let propose = ClientMessage.request(.propose(own.proposal))
+      try assertRefused("Only an administrator", propose)
+      try assertRefused("Only an administrator", .asUser(user.uid, propose))
+      try assertRefused("Only an administrator", .asUser(user.uid, .cancel))
+      try assertRefused("Only an administrator", .confirm(uid: user.uid, code: "x"))
+    }
+    try attack()
+    XCTAssertThrowsError(try setup(as: user).enroll(.securityKey)) {
       XCTAssertTrue("\($0)".contains("Only an administrator"), "\($0)")
     }
-    person.type("y\n", after: "Type yes to continue: ")
-    XCTAssertThrowsError(try admin.confirm(code, for: user.uid)) {
+    XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))
+
+    // The same while the administrator reads what will change.
+    var tried = false
+    person.plan("Type yes to continue: ") {
+      do { try attack() } catch { XCTFail("\(error)") }
+      tried = true
+      return "yes\n"
+    }
+    try setup.enroll(.securityKey)
+    XCTAssertTrue(tried)
+    try assertApproved()
+    tools.plug([own])
+    guard case .challenge(let asked) = try client().send(.request(use)) else {
+      return XCTFail("No challenge")
+    }
+    XCTAssertEqual(asked.signingHandle, key.credential)
+  }
+
+  func testNothingChangesWithoutAYes() throws {
+    person.type("no\n", after: "Type yes to continue: ")
+    XCTAssertThrowsError(try setup.enroll(.securityKey)) {
       XCTAssertEqual("\($0)", "Nothing was changed")
     }
     XCTAssertEqual(try client().send(.request(.ways)), .ways(touchID: false, passphrase: true))

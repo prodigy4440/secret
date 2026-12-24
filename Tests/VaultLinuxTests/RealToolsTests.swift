@@ -55,8 +55,10 @@ final class RealToolsTests: XCTestCase {
       exchange: { message, _ in self.service.handle(message, from: peer) })
   }
   private func change(_ change: ApprovalSetup.Change) throws {
-    let code = try ApprovalSetup(client: client(user), approver: approver).propose(change)
-    try ApprovalSetup(client: client(admin), approver: approver).confirm(code, for: user.uid)
+    let admin = admin
+    try ApprovalSetup(for: user.uid, name: "alice", approver: approver) { message, _ in
+      self.service.handle(message, from: admin)
+    }.enroll(change)
   }
   private func setUpKey() throws {
     try change(.newVault)

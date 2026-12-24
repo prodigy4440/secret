@@ -189,6 +189,9 @@ package enum ClientMessage: Codable, Equatable {
   /// Only from an administrator, for what this user has proposed. Except on a Mac, the same connection
   /// must have asked for `proposal` before.
   case confirm(uid: UserID, code: String)
+  /// From an administrator who sets up how this user approves. Never on a Mac, and only for the few messages
+  /// that this takes. The user's own programs cannot send it, so none of them can offer its own key.
+  indirect case asUser(UserID, ClientMessage)
 }
 
 package indirect enum ServiceMessage: Codable, Equatable {
