@@ -122,11 +122,11 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
 - Every use by an agent needs an approval, also of an `open` credential. The MCP server has only the terminal of the agent, which could answer there, read along or show another text. So it never asks there.
 - **In v0.8.2, decided by the user: `secret approve`.** The user runs it in a terminal of their own.
   - The agent's request waits in the service. `secret approve` shows its text, written by the service: which credential, which agent (not verified), what it does, and in which folder. If none waits yet, it waits for one.
-  - It approves or refuses one request, with any way the user has set up. There is no "approve all". The approval is signed for exactly that request, so another one cannot take its place meanwhile.
+  - It approves or refuses one request, with any way the user has set up. There is no "approve all". The approval is signed for exactly that request, so another one cannot take its place meanwhile. The service only remembers it, and acts when the agent's own connection goes on. If that is gone, nothing happens.
   - The result goes only to the connection that asked, never to `secret approve`. The agent gets what it gets on a Mac: chosen fields, the outcome of a change, or a sign-in code, which it sees. It never gets a password.
   - One approval is for one use. `--minutes` is refused on Linux.
   - A request ends when its time is over, the agent stops, access is revoked, or the vault locks.
-  - The time is 3 minutes, less than the agents wait themselves: by default, the current Codex waits 5 minutes, and Claude Code at least 30 for a local server. A cancelled call ends the request at once. An agent that gives up without saying so leaves it until its time is over. If a change was approved but nobody read its outcome, the next prompt for it says so, as on a Mac.
+  - The time is 3 minutes, less than the agents wait themselves: by default, the current Codex waits 5 minutes, and Claude Code at least 30 for a local server. A cancelled call ends the request at once. So does stopping `secret approve` while it waits for a key, finger or passphrase. An agent that gives up without saying so leaves it until its time is over. If a change was approved but nobody read its outcome, the next prompt for it says so, as on a Mac.
   - Requests of agents have their own limit and their own pause after refusals. Otherwise an agent could hold up the user's own commands.
   - While a vault without a chip is locked, the agent is told so, and the user opens it with `secret approve`.
   - Not on a Mac: its service refuses these messages.
