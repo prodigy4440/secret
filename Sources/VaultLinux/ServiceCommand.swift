@@ -103,8 +103,13 @@ package enum ServiceCommand {
     if isNew { print(howToEnroll) }
   }
 
-  /// dnf shows only the first part of a longer line.
+  /// dnf shows only the first part of a longer line. A command has two spaces before it, and stays whole.
   static func folded(_ text: String, width: Int = 64) -> String {
+    text.split(separator: "\n").map { $0.hasPrefix("  ") ? String($0) : foldedLine($0, width) }
+      .joined(separator: "\n")
+  }
+
+  private static func foldedLine(_ text: Substring, _ width: Int) -> String {
     var lines = [""]
     for word in text.split(whereSeparator: \.isWhitespace) {
       if !lines[lines.count - 1].isEmpty, lines[lines.count - 1].count + 1 + word.count > width {
@@ -241,13 +246,13 @@ package enum ServiceCommand {
     // The package has to go even if this cannot be read. Then everything stays.
     let count = Result { try Installer.vaults().reduce(0) { $0 + $1.entries } }
     try Installer.uninstall(deleting: false)
-    print(removed)
+    print(folded(removed))
     switch count {
     case .success(0): break
-    case .success(let count): print(kept("\(count) credential\(count == 1 ? "" : "s")"))
+    case .success(let count): print(folded(kept("\(count) credential\(count == 1 ? "" : "s")")))
     case .failure(let error):
-      print(error)
-      print(kept("credentials that cannot be read now"))
+      print(folded("\(error)"))
+      print(folded(kept("credentials that cannot be read now")))
     }
   }
 
@@ -260,7 +265,9 @@ package enum ServiceCommand {
     """
     What stays in \(Installer.data): \(all), encrypted. A new installation finds everything again.
     To delete everything for ever instead, run
-      sudo rm -r \(Installer.data) \(ServiceKey.file.path) \(Installer.known)
+      sudo rm -r \(Installer.data)
+      sudo rm -f \(ServiceKey.file.path)
+      sudo rm -f \(Installer.known)
     """
   }
 

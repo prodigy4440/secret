@@ -4,5 +4,7 @@ set -e
 if [ "$1" = purge ] && [ -e /etc/credstore.encrypted/secret.vaults ]; then
   echo "The credentials in /var/lib/secret stay, encrypted. A new installation finds them."
   echo "To delete them for ever, for every user of this computer, run"
-  echo "  sudo rm -r /var/lib/secret /etc/credstore.encrypted/secret.index-key /etc/credstore.encrypted/secret.vaults"
+  echo "  sudo rm -r /var/lib/secret"
+  echo "  sudo rm -f /etc/credstore.encrypted/secret.index-key"
+  echo "  sudo rm -f /etc/credstore.encrypted/secret.vaults"
 fi

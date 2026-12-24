@@ -45,6 +45,8 @@ final class InstallerTests: XCTestCase {
     XCTAssertTrue(folded.split(separator: "\n").allSatisfy { $0.count <= 64 && !$0.hasSuffix(" ") })
     XCTAssertEqual(folded.split(whereSeparator: \.isWhitespace), text.split(whereSeparator: \.isWhitespace))
     XCTAssertEqual(ServiceCommand.folded("/a/very/long/path", width: 5), "/a/very/long/path")
+    XCTAssertEqual(
+      ServiceCommand.folded("one two\n  sudo rm /a\nthree", width: 5), "one\ntwo\n  sudo rm /a\nthree")
   }
 
   // MARK: Folders of the system
