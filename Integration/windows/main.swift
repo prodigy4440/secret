@@ -246,37 +246,30 @@ func spy(_ number: String) -> Never {
   guard win_pipe_read(pipe, &request, UInt32(request.count), 5000) == 0 else { exit(1) }
   // Until the other one is there too.
   Sleep(3000)
-  let own = GetCurrentProcessId()
-  var found: [String] = [], others = 0, threads = 0
-  guard let all = CreateToolhelp32Snapshot(DWORD(TH32CS_SNAPTHREAD), 0) else { exit(1) }
-  let numbers = Set(programs("windows-check.exe").filter { $0 != own })
-  for number in numbers {
-    others += 1
-    // End, start a thread, read, write, take handles, look at, change the rights.
-    for right: DWORD in [0x1, 0x2, 0x10, 0x20, 0x40, 0x400, 0x40000] {
-      if let open = OpenProcess(right, false, number) {
-        found.append("process right \(String(right, radix: 16))")
-        CloseHandle(open)
-      }
-    }
-  }
-  var thread = THREADENTRY32()
-  thread.dwSize = DWORD(MemoryLayout<THREADENTRY32>.size)
-  var goesOn = Thread32First(all, &thread)
-  while goesOn {
-    if numbers.contains(thread.th32OwnerProcessID) {
-      threads += 1
-      // Stop, change its registers, let it use another token, change the rights. Reading the registers is
-      // possible, as Commands.c says.
-      for right: DWORD in [0x2, 0x10, 0x80, 0x40000] {
-        if let open = OpenThread(right, false, thread.th32ThreadID) {
-          found.append("thread right \(String(right, radix: 16))")
-          CloseHandle(open)
+  var found: [String] = []
+  /// Tries all numbers that Windows can have given, because a helper may not get a list. Returns how many of
+  /// them exist and stay closed.
+  func open(_ kind: String, _ rights: [DWORD], _ open: (DWORD, DWORD) -> HANDLE?) -> Int {
+    var closed = 0
+    for number in stride(from: DWORD(4), to: 100_000, by: 4) where number != GetCurrentProcessId() {
+      for right in rights {
+        if let handle = open(right, number) {
+          found.append("\(kind) right \(String(right, radix: 16))")
+          CloseHandle(handle)
+        } else if GetLastError() == ERROR_ACCESS_DENIED {
+          if right == rights[0] { closed += 1 }
+        } else {
+          break
         }
       }
     }
-    goesOn = Thread32Next(all, &thread)
+    return closed
   }
+  // End, start a thread, read, write, take handles, look at, change the rights.
+  let programs = open("process", [0x1, 0x2, 0x10, 0x20, 0x40, 0x400, 0x40000]) { OpenProcess($0, false, $1) }
+  // Stop, change its registers, let it use another token, change the rights. Reading the registers is
+  // possible, as Commands.c says.
+  let threads = open("thread", [0x2, 0x10, 0x80, 0x40000]) { OpenThread($0, false, $1) }
   func text(_ text: String) -> [UInt16] { Array(text.utf16) + [0] }
   // Would get the next request instead of the service.
   let false1 = CreateNamedPipeW(text("\\\\.\\pipe\\SecretWeb"), 3, 0, 255, 0, 0, 0, nil)
@@ -298,10 +291,9 @@ func spy(_ number: String) -> Never {
   how.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
   var line = text("C:\\Windows\\System32\\cmd.exe /c exit")
   if CreateProcessW(nil, &line, nil, nil, false, 0, nil, nil, &how, &made) { found.append("another program") }
-  // The service of the vault, the one that started this, and the other helper.
   let report =
-    "spied on \(others > 2 && threads > 2 ? "enough" : "too few"), found "
-    + (found.isEmpty ? "nothing" : found.joined(separator: ", "))
+    "spied on \(programs) programs and \(threads) threads, found "
+    + (found.isEmpty ? "nothing" : Set(found).sorted().joined(separator: ", "))
   let json = try! JSONEncoder().encode(report).base64EncodedString()
   let answer = Array("{\"fetched\":{\"status\":200,\"json\":\"\(json)\"}}".utf8)
   let start = (0..<4).map { UInt8(truncatingIfNeeded: answer.count >> ($0 * 8)) }

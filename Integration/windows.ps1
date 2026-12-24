@@ -565,7 +565,7 @@ Expect 'it refuses a website that nobody vouches for' '^web: refused: ' "GET htt
 # The README says so.
 Expect 'and one whose certificate does not say how to see whether it was withdrawn' '^web: refused: ' "GET https://localhost:$($ports.bare)/ 1"
 Refused 'an administrator cannot use it' 'UnauthorizedAccess' { Connect -name $web }
-Expect 'a redirect to a harmful address is a failure' '^web: refused: ' "GET $url/crash 1"
+Expect 'a redirect that ends the helper is a failure' '^web: refused: ' "GET $url/crash 1"
 Expect 'and unknown after a change' 'unknown\(' "POST $url/crash 1"
 Result 'it really was sent' ((Get-Content "$site\site-log" -Raw) -match 'POST /crash')
 $start = Get-Date
@@ -573,12 +573,6 @@ Expect 'two at the same time' '^web: fetched 200 .* \| fetched 200 ' "GET $url/s
 $time = [int]((Get-Date) - $start).TotalSeconds
 Result 'neither waits for the other' ($time -lt 19) "$time s"
 Expect 'an endless redirect has an unknown outcome' 'unknown\(' "POST $url/endless 1"
-Begin-As-Service "web POST $url/slow 1"
-Until { @(Helpers).Count -eq 1 } 30
-Start-Sleep 2
-& taskkill.exe /F /PID @(Helpers)[0].ProcessId | Out-Null
-$reply = End-As-Service
-Result 'also if the helper ends' ($reply -match 'unknown\(status: nil\)') $reply
 Expect 'the next one is not affected' '^web: fetched 200 ' "GET $url/ 1"
 Result 'no helper stays' (@(Helpers).Count -eq 0) "$(@(Helpers).Count)"
 Begin-As-Service "web POST $url/slow 1"
@@ -603,7 +597,7 @@ Result 'it does not start beside a false one' (-not (Web-Starts)) ''
 $false1.Dispose()
 # A helper that a website has taken over. Two of them, which also try each other.
 $null = Web-Starts 'web-spy 64'
-Expect 'a taken over helper reaches nothing else' '^web: fetched 200 spied on enough, found nothing \| fetched 200 spied on enough, found nothing$' "GET $url/ 2"
+Expect 'a taken over helper reaches nothing else' '^web: (fetched 200 spied on \d\d+ programs and \d\d+ threads, found nothing( \| )?){2}$' "GET $url/ 2"
 Stop-Service $web
 & sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
 Result 'it does not start with more rights' (-not (Web-Starts)) ''
