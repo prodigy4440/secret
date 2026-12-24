@@ -348,7 +348,7 @@ final class DecoyTests: ServiceTestCase {
     XCTAssertTrue(try prompt(read("app/one")).hasSuffix(". " + text))
     XCTAssertTrue(try prompt(.setDefault(open)).contains("ALERT: a program asked for 2 decoys"))
     let peer = other()
-    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let backup = ServiceRequest.export(login: 0, production: false, path: fullPath("/tmp/x"))
     let asked = try allow(backup, from: peer)
     XCTAssertEqual(asked.reply, .done)
     XCTAssertTrue(try XCTUnwrap(asked.prompt).contains("2 of them are decoys"))
@@ -560,7 +560,7 @@ final class DecoyTests: ServiceTestCase {
   }
 
   func testABackupIsOneAlertUntilItIsApproved() throws {
-    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let backup = ServiceRequest.export(login: 0, production: false, path: fullPath("/tmp/x"))
     try add("app/one")
     _ = try prompt(backup)
     XCTAssertEqual(try alerts(), [], "Without a decoy there is nothing to tell")
@@ -656,7 +656,7 @@ final class DecoyTests: ServiceTestCase {
       (.allow(rule), "allow"), (.finishMove(name: "app/a"), "moved"), (.reopen(name: "app/a"), "verify"),
       (.verify(name: "app/a", value: "x", key: Data()), "verify"),
       (.exportValue(name: "app/a", key: Data()), "backup"),
-      (.export(login: 0, production: false, path: "/tmp/x"), "backup"),
+      (.export(login: 0, production: false, path: fullPath("/tmp/x")), "backup"),
     ] as [(ServiceRequest, String)] {
       try? Disk.remove(root)
       try setUpWithError()
@@ -709,7 +709,8 @@ final class DecoyTests: ServiceTestCase {
   func testACommandWithSeveralRequestsCountsOnce() throws {
     try decoy("app/a")
     let peer = other()
-    XCTAssertEqual(try allow(.export(login: 0, production: false, path: "/tmp/x"), from: peer).reply, .done)
+    XCTAssertEqual(
+      try allow(.export(login: 0, production: false, path: fullPath("/tmp/x")), from: peer).reply, .done)
     guard case .lock(let lock, _) = try send(.request(.reopen(name: "app/a")), from: peer),
       case .decoy = try send(.request(.exportValue(name: "app/a", key: keys.open(lock))), from: peer)
     else { return XCTFail("Not exported") }
@@ -733,7 +734,8 @@ final class DecoyTests: ServiceTestCase {
     let refused = try ["app/real", "app/a"].map { try value($0) }
     assertDenied(refused[0], "approval")
     XCTAssertEqual(refused[0], refused[1])
-    XCTAssertEqual(try allow(.export(login: 0, production: false, path: "/tmp/x"), from: peer).reply, .done)
+    XCTAssertEqual(
+      try allow(.export(login: 0, production: false, path: fullPath("/tmp/x")), from: peer).reply, .done)
     XCTAssertEqual(try value("app/real"), .values(["value-real"]))
     XCTAssertEqual(try value("app/a"), .decoy("value-a"))
     XCTAssertEqual(try value("app/b"), .decoy("value-b"))
@@ -741,7 +743,7 @@ final class DecoyTests: ServiceTestCase {
 
   /// Every value gives time for the next one.
   func testASlowOrAbandonedBackupIsNoAlert() throws {
-    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let backup = ServiceRequest.export(login: 0, production: false, path: fullPath("/tmp/x"))
     let names = (0..<6).map { "app/\($0)" }
     for (index, name) in names.enumerated() {
       XCTAssertEqual(try restore(name, "value", isDecoy: index % 2 == 0 ? true : nil), .done)
@@ -785,7 +787,7 @@ final class DecoyTests: ServiceTestCase {
   }
   /// Whatever ends a backup that the user approved, it is no alert, and its rest is refused.
   func testABackupThatEndsEarlyIsNoAlert() throws {
-    let backup = ServiceRequest.export(login: 0, production: false, path: "/tmp/x")
+    let backup = ServiceRequest.export(login: 0, production: false, path: fullPath("/tmp/x"))
     let names = (0..<44).map { "app/\($0)" }
     for (index, name) in names.enumerated() {
       XCTAssertEqual(try restore(name, "value", isDecoy: index % 2 == 0 ? true : nil), .done)
@@ -1054,8 +1056,8 @@ final class DecoyTests: ServiceTestCase {
       "1 of these 3 is a decoy, the others are real. show app/a, app/real, app/more in the terminal")
     try clear()
     XCTAssertEqual(
-      try prompt(.export(login: 0, production: false, path: "/tmp/x")),
-      "Export all 4 credentials (4 isolated) to /tmp/x. 2 of them are decoys")
+      try prompt(.export(login: 0, production: false, path: fullPath("/tmp/x"))),
+      "Export all 4 credentials (4 isolated) to \(fullPath("/tmp/x")). 2 of them are decoys")
   }
 
   /// Otherwise a program could hide a real one behind a decoy with such a name.

@@ -439,7 +439,7 @@ class SessionTests: ServiceTestCase {
     for request: ServiceRequest in [
       .rotate(name: "app/key", value: "x"), .delete(name: "app/key"), .rename(name: "app/key", to: "b"),
       .read(names: ["app/key"], purpose: .move), .limit(name: "app/key", to: Limits(mode: .open)),
-      .export(login: 0, production: false, path: "/x"),
+      .export(login: 0, production: false, path: fullPath("/x")),
     ] { XCTAssertTrue(try isAsked(first, request), "\(request)") }
   }
 

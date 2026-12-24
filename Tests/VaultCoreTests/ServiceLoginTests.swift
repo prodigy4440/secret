@@ -134,8 +134,8 @@ class ServiceLoginTests: ServiceTestCase {
       try send(.request(.read(names: ["plain", "site/password"], purpose: .move))), "username")
     // The list has the username, so a backup can include it.
     XCTAssertEqual(
-      try challenge(.export(login: 0, production: false, path: "/b")).text,
-      "Export all 2 credentials (2 isolated) to /b")
+      try challenge(.export(login: 0, production: false, path: fullPath("/b"))).text,
+      "Export all 2 credentials (2 isolated) to \(fullPath("/b"))")
     _ = try send(.cancel)
     try approve(.setUsername(name: "site/password", username: ""))
     XCTAssertEqual(

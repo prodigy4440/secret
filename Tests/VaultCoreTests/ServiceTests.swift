@@ -627,7 +627,7 @@ class ServiceTests: ServiceTestCase {
     try add("bobs", "value-bob", from: bob)
     let client = Peer(uid: alice.uid, connection: UUID())
     let other = Peer(uid: alice.uid, connection: UUID())
-    let export = ServiceRequest.export(login: 2, production: false, path: "/tmp/all.backup")
+    let export = ServiceRequest.export(login: 2, production: false, path: fullPath("/tmp/all.backup"))
     func start() throws {
       XCTAssertEqual(try send(.proof(proof(challenge(export, from: client), export)), from: client), .done)
     }
@@ -644,7 +644,8 @@ class ServiceTests: ServiceTestCase {
     assertDenied(try send(.request(.exportValue(name: "app/a", key: Data(count: 32))), from: client))
     let asked = try challenge(export, from: client)
     XCTAssertEqual(
-      asked.text, "Export all 5 credentials (3 isolated), including production, to /tmp/all.backup")
+      asked.text,
+      "Export all 5 credentials (3 isolated), including production, to \(fullPath("/tmp/all.backup"))")
     _ = try send(.cancel, from: client)
     assertDenied(try value("app/a"))
     try start()
@@ -705,14 +706,15 @@ class ServiceTests: ServiceTestCase {
   }
 
   func testBackupPromptIsHonestAndComplete() throws {
-    func export(_ login: Int = 0, _ path: String = "/tmp/x") -> ServiceRequest {
+    func export(_ login: Int = 0, _ path: String = fullPath("/tmp/x")) -> ServiceRequest {
       .export(login: login, production: false, path: path)
     }
     assertFailed(try send(.request(export())), "No isolated")
     try add("app/a")
-    XCTAssertEqual(try challenge(export()).text, "Export all 1 credentials (1 isolated) to /tmp/x")
+    XCTAssertEqual(
+      try challenge(export()).text, "Export all 1 credentials (1 isolated) to \(fullPath("/tmp/x"))")
     _ = try send(.cancel)
-    for bad in [export(-1), export(1_000_001), export(1, "/tmp/a\nb"), export(1, "relative")] {
+    for bad in [export(-1), export(1_000_001), export(1, fullPath("/tmp/a\nb")), export(1, "relative")] {
       assertFailed(try send(.request(bad)))
     }
     // Leaving one out could make the backup look complete.

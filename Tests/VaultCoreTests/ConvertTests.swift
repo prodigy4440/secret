@@ -546,7 +546,9 @@ final class ConvertTests: XCTestCase {
       XCTAssertEqual(try damaged(), [DamagedEntry(id: id, name: "a", reason: .setAside)])
     }
     // It does not hold up a backup of the others.
-    guard case .challenge(let backup) = try send(.request(.export(login: 0, production: false, path: "/x")))
+    guard
+      case .challenge(let backup) = try send(
+        .request(.export(login: 0, production: false, path: fullPath("/x"))))
     else { return XCTFail("No backup") }
     XCTAssertTrue(backup.text.contains("(1 isolated)"), backup.text)
     _ = try exchange(.cancel)
@@ -1146,7 +1148,7 @@ final class ConvertTests: XCTestCase {
     files.unreadable = [warning, "entry-" + warning]
     vault = try start(files: files)
     XCTAssertEqual(try damaged().map(\.reason), [.unreadable])
-    let backup = ServiceRequest.export(login: 0, production: false, path: "/x")
+    let backup = ServiceRequest.export(login: 0, production: false, path: fullPath("/x"))
     assertFailed(try send(.request(backup)), "damaged")
     guard case .challenge(let challenge) = try send(.request(.deleteDamaged(id: warning))) else {
       return XCTFail("Not asked")

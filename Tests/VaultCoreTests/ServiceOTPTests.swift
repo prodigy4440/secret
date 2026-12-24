@@ -100,10 +100,11 @@ class ServiceOTPTests: ServiceTestCase {
 
   /// The only way a setup key can leave the service.
   func testApprovedBackupIncludesTheKey() throws {
-    let export = ServiceRequest.export(login: 2, production: false, path: "/b")
+    let export = ServiceRequest.export(login: 2, production: false, path: fullPath("/b"))
     let asked = try challenge(export)
     XCTAssertEqual(
-      asked.text, "Export all 4 credentials (2 isolated, including 1 authenticator setup key) to /b")
+      asked.text,
+      "Export all 4 credentials (2 isolated, including 1 authenticator setup key) to \(fullPath("/b"))")
     let lock = try vault.entry("site/otp", uid: alice.uid).stored.lock
     let key = try Lock.key(keys.unlocking.publicKey, lock: lock) {
       try keys.unlocking.sharedSecretFromKeyAgreement(with: $0)

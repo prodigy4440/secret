@@ -10,6 +10,15 @@ import Foundation
   @testable import VaultWindows
 #endif
 
+/// A made-up path, written as a full one of this system.
+func fullPath(_ path: String) -> String {
+  #if os(Windows)
+    "C:" + path.replacingOccurrences(of: "/", with: "\\")
+  #else
+    path
+  #endif
+}
+
 /// How tests look at a vault's files and damage them. These are real files. A system without its own file
 /// storage has them in memory.
 enum Disk {

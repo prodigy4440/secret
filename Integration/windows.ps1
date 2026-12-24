@@ -742,7 +742,7 @@ $null = Service-Starts
 $reply = Secret doctor
 Result 'doctor finds the vault' ($LASTEXITCODE -eq 0 -and $reply -notmatch 'Vault:') $reply
 Result 'it warns an administrator' ($reply -match 'This account is an administrator of this computer') $reply
-Result 'it says that nothing can approve yet' ($reply -match 'Approving with: nothing') $reply
+Result 'it says what can approve' ($reply -match 'Approving with: security key') $reply
 $reply = Secret doctor --json
 $facts = $reply | ConvertFrom-Json
 Result 'and the same for programs' ($facts.accountWarning -match 'is an administrator' -and -not $facts.biometrics) $reply
