@@ -92,6 +92,7 @@ The installed program belongs to `root` and has the *setgid* permission for a gr
 - A security key plays the part of Touch ID. `fido2-assert` from the distribution's packages talks to it. That tool needs no trust, because the service checks the signature, the touch and the request itself.
 - A key has no screen. The user sees the request only in the terminal, so a false text there can still trick them into a touch.
 - A touch or a finger only proves that the user was present, not that they saw the request being approved. A program of the same user can start the real `secret` in a hidden terminal and wait for a touch or finger meant for something else. It can also read a PIN that is typed into `fido2-assert`, and then only the touch is left to stop it. Setup says all of this.
+- The question for a finger appears a moment before the reader is on. A finger that is put down in that moment can be missed, and has to be put down again. Nothing is approved by mistake. Closing this needs a new message from the service, so v0.8.2 only says it in the release notes.
 - On a Mac, the passphrase is typed only into a protected window. Linux has no window that is safe on every desktop, so this rule cannot be kept. Setup and the README say so.
 - Wrong tries, waiting times and Argon2id settings are the same as on a Mac.
 - The system's own password prompt (polkit) is not used. Another program can replace what it shows, and it accepts the login password.
@@ -122,7 +123,7 @@ A Mac checks that Codex or Claude Code is signed by its maker. **Linux has no su
 - **Proposed, for the user to decide:** `secret approve`. The agent's request waits in the service. The user runs `secret approve` in a terminal of their own, sees the full text from the service there, and approves it with any way they have set up. No rule gets weaker. What stays as for every approval: another program of the user could start the command in a hidden terminal and catch a touch, so the touch does not prove that the user read the text.
 - With that, everything else stays: fixed addresses, chosen fields, expiry, approval, and no tool that returns a password.
 - An allowed program is recorded by its full path and the hash of its content. An update to it needs a new approval, unless it belongs to `root` in a folder only `root` can change.
-- A script is refused as an allowed program, because the program that runs it could run anything. `secret run` checks the file again right before the start. A program of the user could still replace it in the moment after that, and then get the value.
+- A script is refused as an allowed program, because the program that runs it could run anything. `secret run` checks the file again right before the start. A program of the user could still replace or change it in the moment after that, and then get the value. Starting the file that was checked, instead of its path, would not help, because its content can be changed too. The release notes say this.
 
 ### Installing
 
