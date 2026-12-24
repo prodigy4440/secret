@@ -147,15 +147,19 @@ func launch(_ args: [String], store: Store, places: Places) throws -> Never {
 @main
 struct CLI {
   static func main() {
+    // Before anything else, because Linux gives this program a permission that must not last.
+    do { try Platform.prepare() } catch { fail(error) }
     Task.detached {
-      do { try await run(Array(CommandLine.arguments.dropFirst())) } catch {
-        try? FileHandle.standardError.write(contentsOf: Data("secret: \(error)\n".utf8))
-        exit(1)
-      }
+      do { try await run(Array(CommandLine.arguments.dropFirst())) } catch { fail(error) }
       exit(0)
     }
     // With an async main, Swift would exit with success when the review window closes, before Touch ID.
     Platform.waitForCommand()
+  }
+
+  private static func fail(_ error: Error) -> Never {
+    try? FileHandle.standardError.write(contentsOf: Data("secret: \(error)\n".utf8))
+    exit(1)
   }
 
   static func run(_ args: [String]) async throws {

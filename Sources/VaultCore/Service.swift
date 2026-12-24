@@ -91,6 +91,8 @@ package final class Service: @unchecked Sendable {
   /// However slowly the values are read.
   private static let longestExportSeconds: TimeInterval = 1800
   private static let proposalSeconds: TimeInterval = 300
+  /// After the passphrase, on a computer that cannot tell whether the user is still there.
+  private static let unknownSeconds: TimeInterval = 900
 
   let vault: Vault
   let web: Web
@@ -103,6 +105,11 @@ package final class Service: @unchecked Sendable {
   var leases = Leases()
   private var sessions = Sessions()
   let computer: any Computer
+  private let presences = Presences()
+  /// If the computer takes long to say who is there: what it said, for the work that has the lock now.
+  private var answers: [UserID: Bool?] = [:]
+  /// The users that `checkPresence` has asked about without an answer so far.
+  private var unanswered: Set<UserID> = []
   /// How long the computer had slept when that was last checked.
   private var slept: Double
   /// How often approvals were ended. An approval that was asked for before that opens nothing.
@@ -196,6 +203,8 @@ package final class Service: @unchecked Sendable {
       }
     }
   }
+  /// When a passphrase last opened each vault.
+  private var opened: [UserID: TimeInterval] = [:]
   /// Users whose passphrase is being checked or prepared, one at a time for each.
   private var deriving: Set<UserID> = []
   /// Wrong passphrases in a row, and when the next one can be tried.
@@ -222,11 +231,11 @@ package final class Service: @unchecked Sendable {
   }
 
   package func handle(_ data: Data, from peer: Peer, reply: @escaping (Data) -> Void) {
-    let next = lock.withLock { () -> Reply in
-      dropExpired()
-      endIfAway()
+    let message = Result { try Wire.decode(ClientMessage.self, from: data) }
+    let isKeptEnough = (try? message.get()).map(Self.isKeptEnough) ?? true
+    let next = locked(asking: [peer.uid], after: uptime() - (isKeptEnough ? 2 : 0)) { () -> Reply in
       writeCounts(uid: peer.uid)
-      do { return try respond(to: data, from: peer) } catch { return .now(Self.failure(error)) }
+      do { return try answer(to: message.get(), from: peer) } catch { return .now(Self.failure(error)) }
     }
     switch next {
     case .now(let message): reply(Self.encode(message))
@@ -285,10 +294,63 @@ package final class Service: @unchecked Sendable {
 
   /// Returns whether there is still something to watch.
   package func checkPresence() -> Bool {
+    guard computer.takesLongToAsk else { return locked(knowing: [:]) { !watched.isEmpty } }
+    let start = uptime(), all = DispatchGroup()
+    let users = locked(knowing: [:]) { () -> Set<UserID> in
+      let users = watched.subtracting(unanswered)
+      unanswered.formUnion(users)
+      return users
+    }
+    // Each answer counts as soon as it is there, whatever happens to the others.
+    for uid in users {
+      all.enter()
+      Thread.detachNewThread { [self] in
+        locked(asking: [uid], after: start) { _ = unanswered.remove(uid) }
+        all.leave()
+      }
+    }
+    // An answer never takes that long. If one does, nobody can tell whether that user is there.
+    _ = all.wait(timeout: .now() + 2)
+    let late = lock.withLock { unanswered }
+    return locked(knowing: Dictionary(uniqueKeysWithValues: late.map { ($0, nil) })) { !watched.isEmpty }
+  }
+
+  /// Takes the lock, and first of all ends what has to end. Where asking takes long, it is about these users
+  /// only, and comes before the lock. `checkPresence` looks after everybody else.
+  private func locked<Answer>(
+    asking users: Set<UserID>, after time: TimeInterval, _ work: () -> Answer
+  ) -> Answer {
+    var found: [UserID: Bool?] = [:]
+    if computer.takesLongToAsk {
+      for uid in users {
+        found.updateValue(presences.isPresent(uid, after: time, computer, now: uptime), forKey: uid)
+      }
+    }
+    return locked(knowing: found, work)
+  }
+
+  private func locked<Answer>(knowing found: [UserID: Bool?], _ work: () -> Answer) -> Answer {
     lock.withLock {
+      answers = found
+      defer { answers = [:] }
       dropExpired()
       endIfAway()
-      return !watched.isEmpty
+      return work()
+    }
+  }
+
+  private func isPresent(_ uid: UserID) -> Bool? {
+    computer.takesLongToAsk ? answers[uid] ?? nil : computer.isPresent(uid)
+  }
+
+  /// Whether it is enough to know who was there two seconds ago: for pages, and for messages that come in
+  /// large numbers after one approval. Everything else needs a new answer.
+  private static func isKeptEnough(_ message: ClientMessage) -> Bool {
+    switch message {
+    case .status, .waiting, .cancel, .request(.list), .request(.grants), .request(.history), .request(.add),
+      .request(.reopen), .request(.verify):
+      return true
+    default: return false
     }
   }
 
@@ -310,8 +372,15 @@ package final class Service: @unchecked Sendable {
     guard !watched.isEmpty else { return }
     sessions.clean(now: uptime(), computer)
     leases.clean(now: uptime())
-    for uid in watched where hasSlept || computer.isPresent(uid) != true {
+    for uid in watched where hasSlept || !computer.takesLongToAsk || answers.keys.contains(uid) {
+      let isPresent = isPresent(uid)
+      guard hasSlept || isPresent != true else { continue }
       endApprovals(uid: uid)
+      if !hasSlept, isPresent == nil, computer.staysOpenIfUnknown, let start = opened[uid],
+        uptime() < start + Self.unknownSeconds
+      {
+        continue
+      }
       if !vault.hasOpenCredentials(uid: uid) { lockWithoutChip(uid) }
     }
   }
@@ -344,8 +413,7 @@ package final class Service: @unchecked Sendable {
 
   // MARK: Requests
 
-  private func respond(to data: Data, from peer: Peer) throws -> Reply {
-    let message = try Wire.decode(ClientMessage.self, from: data)
+  private func answer(to message: ClientMessage, from peer: Peer) throws -> Reply {
     defer { watchOpenVaults() }
     do { return try respond(to: message, from: peer) } catch is Locked {
       return .now(.locked(try vault.locks(uid: peer.uid)))
@@ -1096,7 +1164,7 @@ package final class Service: @unchecked Sendable {
     let free = open.union(inSession)
     let isFree = !entries.isEmpty && free.count == entries.count
     if canBeFree && !isFree { try checkPrompts(peer.uid) }
-    let canOpen = terminal != nil && computer.isPresent(peer.uid) == true
+    let canOpen = terminal != nil && isPresent(peer.uid) == true
     var opening =
       canOpen ? entries.filter { $0.limits.mode == .session && !inSession.contains($0.details.name) } : []
     let limits = try self.limits(request, entries: entries, uid: peer.uid)
@@ -1188,7 +1256,7 @@ package final class Service: @unchecked Sendable {
   private func openSessions(_ waiting: Pending, from peer: Peer) {
     guard !waiting.opening.isEmpty, canLast(waiting, uid: peer.uid), let terminal = waiting.terminal,
       peer.process.flatMap({ computer.terminal(of: $0) }) == terminal,
-      computer.isPresent(peer.uid) == true
+      isPresent(peer.uid) == true
     else { return }
     for entry in waiting.entries where waiting.opening.contains(entry.details.name) {
       sessions.allow(entry, in: terminal, uid: peer.uid, now: uptime())
@@ -1387,9 +1455,7 @@ package final class Service: @unchecked Sendable {
       checking()
       let answer = Result { try check(bytes) }
       Derivation.clear(&bytes)
-      let next = lock.withLock { () -> Reply in
-        dropExpired()
-        endIfAway()
+      let next = locked(asking: [uid], after: uptime()) { () -> Reply in
         deriving.remove(uid)
         defer { watchOpenVaults() }
         do {
@@ -1435,10 +1501,11 @@ package final class Service: @unchecked Sendable {
       }
       wasRight(uid)
       // Whatever ended approvals during the check would also have locked the vault.
-      guard ended(uid) == before, computer.isPresent(uid) == true else {
+      guard ended(uid) == before, isPresent(uid) ?? computer.staysOpenIfUnknown else {
         throw Denied("The vault was locked again. Try again")
       }
       try vault.unlock(saved, with: key, uid: uid)
+      opened[uid] = uptime()
       startWatching()
       return .now(.done)
     }

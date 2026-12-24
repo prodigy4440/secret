@@ -99,24 +99,56 @@ jobs:
           "$secret" --version
           "$secret" --help | grep -q '^secret run '
           "$secret" completions bash | bash -n
-          # Until Linux has its own service, everything else must refuse.
+          # Without its service, everything else must refuse.
           status=0
           "$secret" list 2> refused || status=$?
-          [[ $status == 1 ]] && grep -q 'cannot keep credentials on Linux yet' refused
+          [[ $status == 1 ]] && grep -q 'service is not installed' refused
           status=0
           "$secret" doctor > doctor || status=$?
-          [[ $status == 1 ]] && grep -q 'cannot keep credentials on Linux yet' doctor
+          [[ $status == 1 ]] && grep -q 'service is not installed' doctor
           python3 Integration/hidden.py "$secret"
         working-directory: .
       - run: ../build-again.sh swift build -c release
       - run: .build/release/portable check sample.json
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The computer has its own settings of the kernel, the container a simulated security chip.
+        where: [computer, container]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # With the same Swift and its static SDK as in the container, which the computer does not have.
+      - name: Build
+        if: matrix.where == 'computer'
+        run: |
+          docker build -q -t secret-linux-check Integration/linux
+          docker run --rm -v "$PWD:/src" secret-linux-check bash -c '
+            build="swift build -c release --swift-sdk $(uname -m)-swift-linux-musl"
+            $build --product secret && $build --product linux-check &&
+            mkdir programs && cp $($build --show-bin-path)/{secret,linux-check} programs'
+      - name: Attack the connection and start the service on this disposable computer
+        if: matrix.where == 'computer'
+        run: |
+          sudo apt-get install -y strace
+          PROGRAMS=$PWD/programs SKIPS="chip" Integration/linux.sh --disposable
+      - name: The same in a container with a security chip
+        if: matrix.where == 'container'
+        run: |
+          echo core | sudo tee /proc/sys/kernel/core_pattern
+          echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          SKIPS="suid-dumpable" Integration/linux-container.sh
   # The rule for main asks for this one, so it fails unless everything passed.
   verify:
     if: always()
-    needs: [package, tests, installed, portable]
+    needs: [package, tests, installed, portable, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - run: '[[ "$RESULTS" == "success success success success" ]]'
+      - run: '[[ "$RESULTS" == "success success success success success" ]]'
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

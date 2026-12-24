@@ -95,6 +95,30 @@ final class ServiceClientTests: ServiceTestCase {
         })
       XCTAssertThrowsError(try client.send(.status)) { XCTAssertTrue($0 is Unanswered) }
     }
+    let client = ServiceClient(
+      clock: { 0 }, openVault: { _ in Data() }, askPassphrase: { _ in Data() },
+      exchange: { _, _ in throw ServiceClient.NotStarted("a reason") })
+    XCTAssertThrowsError(try client.send(.status)) { XCTAssertEqual("\($0)", "a reason") }
+  }
+
+  func testListsOfOneUserDoNotHoldUpAnother() throws {
+    let gate = DispatchSemaphore(value: 0)
+    connections = Connections(service: service) { _, peer, reply in
+      if peer.uid == 501 { gate.wait() }
+      reply(Data([1]))
+    }
+    let mine = expectation(description: "answered"), other = expectation(description: "answered another user")
+    let message = try Wire.encode(list)
+    for (peer, done) in [(alice, mine), (bob, other)] {
+      XCTAssertTrue(connections.admit(peer, close: {}))
+      connections.handle(message, from: peer) {
+        XCTAssertEqual($0, Data([1]))
+        done.fulfill()
+      }
+    }
+    wait(for: [other], timeout: 60)
+    gate.signal()
+    wait(for: [mine], timeout: 60)
   }
 
   func testTheConnectionUsedLeastMakesRoom() throws {

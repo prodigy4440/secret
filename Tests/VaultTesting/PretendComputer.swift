@@ -7,12 +7,19 @@ package final class PretendComputer: Computer, @unchecked Sendable {
   package var present: Set<UserID>? = [501, 502]
   package var slept = 0.0
   package var hasChip = true
+  package var staysOpenIfUnknown = false
+  package var takesLongToAsk = false
+  /// Runs before each answer about a user.
+  package var whenAsked: (UserID) -> Void = { _ in }
   package var usesTouchID = true
   package var securityKeys: Set<SecurityKey.Kind> = []
 
   package init() {}
 
   package func terminal(of process: Int32) -> Terminal? { terminals[process] }
-  package func isPresent(_ uid: UserID) -> Bool? { present.map { $0.contains(uid) } }
+  package func isPresent(_ uid: UserID) -> Bool? {
+    whenAsked(uid)
+    return present.map { $0.contains(uid) }
+  }
   package func secondsAsleep() -> Double { slept }
 }

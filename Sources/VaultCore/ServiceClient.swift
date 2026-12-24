@@ -3,8 +3,14 @@ import Foundation
 /// What `secret` says to the service, the same on every system: opening the vault when it is locked, asking
 /// for approvals, and turning answers into errors. Each system only passes on one message and its answer.
 package final class ServiceClient {
+  /// Instead of an answer: the system knows why the service could not start, so it did nothing.
+  package struct NotStarted: Error, CustomStringConvertible {
+    package let description: String
+    package init(_ description: String) { self.description = description }
+  }
   /// Sends one message and waits for its answer, at most this long. Any error means that the service may or
-  /// may not have acted. Whatever the closure holds is released with the client, which closes the connection.
+  /// may not have acted. The user sees the reason of `NotStarted`. Whatever the closure holds is
+  /// released with the client, which closes the connection.
   package typealias Exchange = (_ message: Data, _ seconds: TimeInterval) throws -> Data
   package typealias Prove = (Challenge, Data) throws -> Proof
   package typealias Unlock = (_ lock: Data, _ handle: Data) throws -> Data
@@ -85,9 +91,11 @@ package final class ServiceClient {
 
   private func exchange(_ message: ClientMessage) throws -> ServiceMessage {
     let data = try Wire.encode(message)
-    guard let reply = try? exchange(data, seconds),
-      let answer = try? Wire.decode(ServiceMessage.self, from: reply)
-    else { throw Unanswered() }
+    let reply: Data
+    do { reply = try exchange(data, seconds) } catch let error as NotStarted { throw error } catch {
+      throw Unanswered()
+    }
+    guard let answer = try? Wire.decode(ServiceMessage.self, from: reply) else { throw Unanswered() }
     return answer
   }
 

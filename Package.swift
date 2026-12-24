@@ -17,7 +17,7 @@ import PackageDescription
     .testTarget(
       name: "secretTests", dependencies: ["secret", "VaultCore", "VaultMac", "VaultTesting"]),
   ]
-  let macTests: [Target.Dependency] = ["VaultMac"]
+  let systemTests: [Target.Dependency] = ["VaultMac"]
 #else
   let dependencies: [Package.Dependency] = [
     // 5.4.0
@@ -31,16 +31,26 @@ import PackageDescription
     let system: [Target] = [
       .target(name: "VaultUnix", dependencies: ["VaultCore"]),
       .testTarget(name: "VaultUnixTests", dependencies: ["VaultCore", "VaultUnix"]),
-      .target(name: "VaultLinux", dependencies: ["VaultCore", "VaultUnix"]),
+      // A few kernel functions that Swift cannot call.
+      .target(name: "LinuxCalls"),
+      // The isolated service, its files and keys, and how it recognises the real program.
+      .target(name: "VaultLinux", dependencies: ["LinuxCalls", "VaultCore", "VaultUnix"] + crypto),
       .executableTarget(
         name: "secret", dependencies: ["VaultCore", "VaultLinux"],
         // Only for the login Keychain. NoKeychain.swift takes their place.
         exclude: ["Move.swift", "Import.swift"]),
+      // Only for Integration/linux.sh.
+      .executableTarget(
+        name: "linux-check", dependencies: ["LinuxCalls", "VaultLinux"], path: "Integration/linux",
+        exclude: ["Dockerfile", "attack.c", "evil.c", "website.py"]),
+      .testTarget(
+        name: "VaultLinuxTests", dependencies: ["LinuxCalls", "VaultCore", "VaultLinux", "VaultTesting"]),
     ]
+    let systemTests: [Target.Dependency] = ["VaultLinux"]
   #else
     let system: [Target] = []
+    let systemTests: [Target.Dependency] = []
   #endif
-  let macTests: [Target.Dependency] = []
 #endif
 
 // Spelled out one by one, because older compilers give up on one large expression.
@@ -56,7 +66,7 @@ let shared: [Target] = [
 ]
 let testParts: [Target.Dependency] = ["Argon2", "VaultCore", "VaultTesting"]
 let sharedTests: Target = .testTarget(
-  name: "VaultCoreTests", dependencies: testParts + crypto + macTests)
+  name: "VaultCoreTests", dependencies: testParts + crypto + systemTests)
 
 let package = Package(
   name: "secret",
