@@ -2,6 +2,12 @@ import Foundation
 import VaultCore
 import WindowsCalls
 
+/// What a service does between its start and its end.
+package protocol ServicePart: AnyObject {
+  func start() throws
+  func stop()
+}
+
 /// The service's program, as Windows starts it.
 package enum WindowsService {
   /// The installer makes it, and only the service, the system and administrators may open it.
@@ -10,8 +16,9 @@ package enum WindowsService {
       .appendingPathComponent(ServiceAccount.name)
   }
 
-  nonisolated(unsafe) private static var make: (() throws -> PipeHost)?
-  nonisolated(unsafe) private static var host: PipeHost?
+  nonisolated(unsafe) private static var make: (() throws -> any ServicePart)?
+  nonisolated(unsafe) private static var part: (any ServicePart)?
+  nonisolated(unsafe) private static var account = (name: ServiceAccount.name, sid: ServiceAccount.sid)
 
   /// For the service and for every other program that holds a value. Comes before everything else.
   package static func protectProcess() throws {
@@ -22,27 +29,33 @@ package enum WindowsService {
   private static func fail(_ code: UInt32, _ error: Error) -> UInt32 {
     // Other errors can carry paths or other details.
     let reason = (error as? Failure)?.description ?? "The service could not start"
-    win_log_error(wide(ServiceAccount.name), wide(reason))
+    win_log_error(wide(account.name), wide(reason))
     return code
   }
 
   /// Returns when Windows stops the service. `make` runs only if the service has the right account and no
   /// more rights than it needs. It cannot use keys, which Microsoft warns against while a service starts.
-  package static func run(_ make: @escaping () throws -> PipeHost) throws {
+  package static func run(
+    name: String = ServiceAccount.name, sid: String = ServiceAccount.sid,
+    _ make: @escaping () throws -> any ServicePart
+  ) throws {
     try protectProcess()
+    account = (name, sid)
     self.make = make
     let error = win_service_run(
-      wide(ServiceAccount.name),
+      wide(name),
       {
         // Windows' own errors, which an administrator sees when the service does not start: access denied,
         // the service failed, and all pipes are busy.
-        do { try ServiceAccount.check() } catch { return WindowsService.fail(5, error) }
-        do { WindowsService.host = try WindowsService.make!() } catch {
+        do { try ServiceAccount.check(WindowsService.account.sid) } catch {
+          return WindowsService.fail(5, error)
+        }
+        do { WindowsService.part = try WindowsService.make!() } catch {
           return WindowsService.fail(1064, error)
         }
-        do { try WindowsService.host!.start() } catch { return WindowsService.fail(231, error) }
+        do { try WindowsService.part!.start() } catch { return WindowsService.fail(231, error) }
         return 0
-      }, { WindowsService.host?.stop() })
+      }, { WindowsService.part?.stop() })
     guard error == 0 else { throw Failure("Only Windows starts the service") }
   }
 }

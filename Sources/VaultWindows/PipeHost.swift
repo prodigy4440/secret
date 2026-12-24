@@ -3,7 +3,7 @@ import VaultCore
 
 /// Accepts connections for the service. It knows which user is asking, but not which program: on Windows,
 /// a program can change any other program of the same user.
-package final class PipeHost: @unchecked Sendable {
+package final class PipeHost: ServicePart, @unchecked Sendable {
   /// Together, for all users.
   static let maximumUnknown = 64
   /// From one program. Whatever is above that is closed at once, which costs less than a thread for each.

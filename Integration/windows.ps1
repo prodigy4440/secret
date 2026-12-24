@@ -319,6 +319,9 @@ if ($As -eq 'attacker') {
   Result 'a pipe that allows it can be shared' (-not $one.IsInvalid -and -not $two.IsInvalid)
   Refused 'answer in place of the service' $denied { [Calls]::Listen($service, $null) }
 
+  Refused 'open the connection of the service for websites' $denied { Connect -name SecretWeb }
+  Refused 'answer in its place' $denied { [Calls]::Listen('SecretWeb', $null) }
+
   # Setting up how somebody approves, for themselves or for others
   Refused 'open the connection for administrators' $denied { Connect -name "${service}Setup" }
   $own = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -404,6 +407,18 @@ New-Item -ItemType Directory $shared | Out-Null
 & icacls.exe $shared /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 Install-Service "service software $me"
+$web = 'SecretWeb'
+New-Service $web -StartupType Manual -BinaryPathName "`"$installed\windows-check.exe`" web-service web-helper" | Out-Null
+& sc.exe config $web obj= "NT SERVICE\$web" | Write-Output
+& sc.exe sidtype $web restricted | Write-Output
+& sc.exe privs $web SeChangeNotifyPrivilege | Write-Output
+function Web-Starts([string]$words = 'web-helper') {
+  if ((Get-Service $web).Status -eq 'Running') { Stop-Service $web }
+  & sc.exe config $web binPath= "\`"$installed\windows-check.exe\`" web-service $words" | Out-Null
+  & sc.exe start $web | Out-Null
+  Until { (Get-Service $web).Status -in 'Running', 'Stopped' } 60
+  (Get-Service $web).Status -eq 'Running'
+}
 $credential = New-User $user
 
 Write-Output '--- Before the service starts'
@@ -446,6 +461,7 @@ $found = @(Get-ChildItem $keys -Recurse -Force -File -ErrorAction SilentlyContin
 Result 'the key is in the profile of the service' ($found.Count -gt 0) "$($found.Count)"
 foreach ($one in @($found | Select-Object -First 1)) { (Get-Acl $one.FullName).Sddl }
 
+Result 'the service for websites starts' (Web-Starts) "error $((Get-CimInstance Win32_Service -Filter "Name='$web'").ExitCode)"
 $number = (Get-CimInstance Win32_Service -Filter "Name='$service'").ProcessId
 Finish-As (Start-As 'attacker' "-ServiceProcess $number -Key $key") 'attacker'
 
@@ -505,6 +521,64 @@ Result 'nothing was lost' ((Client 'list') -eq 'entries: made-up/entry')
 Stop-It
 Set-Service-Words "service early-key $me"
 Refuses-To-Start 'a key is not made while the service starts' 1064 'cannot keep a key'
+
+Write-Output '--- Websites'
+$site = "$env:ProgramData\SecretSite"
+New-Item -ItemType Directory $site | Out-Null
+$openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
+& cmd /c "`"$openssl`" req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout $site\key -out $site\site.crt >nul 2>nul"
+$authority = Import-Certificate "$site\site.crt" -CertStoreLocation Cert:\LocalMachine\Root
+$server = Start-Process python "-I $PSScriptRoot\linux\website.py $site\site.crt $site\key" -PassThru -NoNewWindow `
+  -RedirectStandardOutput "$site\log" -RedirectStandardError "$site\errors"
+Until { (Get-Content "$site\log" -Raw) -match 'port \d+' }
+$port = [regex]::Match((Get-Content "$site\log" -Raw), 'port (\d+)').Groups[1].Value
+$url = "https://localhost:$port"
+function Expect([string]$name, [string]$expected, [string]$words) {
+  $reply = As-Service "web $words"
+  Result $name ($reply -match $expected) $reply
+}
+function Helpers {
+  $host1 = (Get-CimInstance Win32_Service -Filter "Name='$web'").ProcessId
+  @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$host1" | Where-Object Name -eq 'windows-check.exe')
+}
+Expect 'it reads' '^web: fetched 200 .*GET' "GET $url/ 1"
+Expect 'it changes' 'succeeded.*POST' "POST $url/ 1"
+Expect 'it refuses a website that nobody vouches for' '^web: refused: ' "GET https://127.0.0.1:$port/ 1"
+Refused 'an administrator cannot use it' 'UnauthorizedAccess' { Connect -name $web }
+Expect 'a redirect to a harmful address is a failure' '^web: refused: ' "GET $url/crash 1"
+Expect 'and unknown after a change' 'unknown\(' "POST $url/crash 1"
+Result 'it really was sent' ((Get-Content "$site\log" -Raw) -match 'POST /crash')
+$start = Get-Date
+Expect 'two at the same time' '^web: fetched 200 .* \| fetched 200 ' "GET $url/slow 2"
+$time = [int]((Get-Date) - $start).TotalSeconds
+Result 'neither waits for the other' ($time -lt 19) "$time s"
+Expect 'an endless redirect has an unknown outcome' 'unknown\(' "POST $url/endless 1"
+Begin-As-Service "web POST $url/slow 1"
+Until { (Helpers).Count -eq 1 } 30
+Start-Sleep 2
+& taskkill.exe /F /PID (Helpers)[0].ProcessId | Out-Null
+$reply = End-As-Service
+Result 'also if the helper ends' ($reply -match 'unknown\(status: nil\)') $reply
+Expect 'the next one is not affected' '^web: fetched 200 ' "GET $url/ 1"
+Result 'no helper stays' ((Helpers).Count -eq 0) "$((Helpers).Count)"
+Begin-As-Service "web POST $url/slow 1"
+Until { (Helpers).Count -eq 1 } 30
+$left = (Helpers)[0].ProcessId
+Stop-Service $web
+Start-Sleep 1
+Result 'a helper ends with its service' (-not (Get-Process -Id $left -ErrorAction SilentlyContinue))
+$reply = End-As-Service
+Result 'and the outcome is unknown' ($reply -match 'unknown\(status: nil\)') $reply
+Expect 'without the service, a change is not sent' '^web: notSent' "POST $url/ 1"
+# A helper that a website has taken over. Two of them, which also try each other.
+$null = Web-Starts 'web-spy'
+Expect 'a taken over helper reaches nothing else' '^web: fetched 200 spied on enough, found nothing \| fetched 200 spied on enough, found nothing$' "GET $url/ 2"
+Stop-Service $web
+& sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
+Result 'it does not start with more rights' (-not (Web-Starts)) ''
+& sc.exe delete $web | Out-Null
+Stop-Process -Id $server.Id -Force
+Remove-Item "Cert:\LocalMachine\Root\$($authority.Thumbprint)"
 Set-Service-Words "service software $me"
 
 Write-Output '--- Stopped during a change'
@@ -613,6 +687,6 @@ Write-Output '--- Remove'
 Stop-It
 & sc.exe delete $service | Out-Null
 Remove-LocalUser $user
-Remove-Item -Recurse -Force $data, $shared, $installed, $log
+Remove-Item -Recurse -Force $data, $shared, $installed, $log, $site
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'

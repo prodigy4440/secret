@@ -21,9 +21,11 @@ final class Pipe: @unchecked Sendable {
   deinit { win_pipe_free(pipe) }
 
   /// As Windows writes them in a protection.
-  enum Clients: String {
-    case users = "AU"
-    case administrators = "BA"
+  struct Clients: Hashable {
+    let account: String
+    static let users = Clients(account: "AU"), administrators = Clients(account: "BA")
+    /// Only the vault's service itself.
+    static let vault = Clients(account: ServiceAccount.sid)
   }
 
   /// Every signed-in user, or every administrator, may send and receive, but only the service may create a
@@ -31,7 +33,7 @@ final class Pipe: @unchecked Sendable {
   /// already did.
   static func listen(_ name: String, owner: String, for clients: Clients = .users, first: Bool) throws -> Pipe
   {
-    let access = "O:\(owner)D:P(A;;0x120083;;;\(clients.rawValue))(A;;FA;;;\(owner))"
+    let access = "O:\(owner)D:P(A;;0x120083;;;\(clients.account))(A;;FA;;;\(owner))"
     return try Pipe { win_pipe_listen(wide(name), wide(access), first ? 1 : 0, $0) }
   }
 
@@ -99,6 +101,22 @@ final class Pipe: @unchecked Sendable {
     let isOnlyIdentified: Bool
     /// With the rights of one, and not only an account that could get them.
     let isAdministrator: Bool
+  }
+
+  /// The other end of a pipe that `run` has passed on. `number` is its last argument.
+  static func adopt(_ number: String) throws -> Pipe {
+    guard let value = UInt(number), let handle = win_handle(bitPattern: value) else {
+      throw Failure("Only the service starts this")
+    }
+    return try Pipe {
+      $0.pointee = win_pipe_adopt(handle)
+      return $0.pointee == nil ? 8 : 0
+    }
+  }
+
+  /// Lets another start of this program answer. Afterwards, only that one has this end.
+  func run(_ words: String, seconds: TimeInterval, memory: UInt64, stop: win_handle) throws {
+    try Self.check(win_run_helper(pipe, wide(words), Self.milliseconds(seconds), memory, stop))
   }
 
   /// Something that will be answered later.
