@@ -565,6 +565,20 @@ final class AgentApprovalTests: ServiceTestCase {
     try ask(rule)
   }
 
+  /// Any program of the user can send a false proof for what an agent asked.
+  func testFalseProofsForAnAgentHoldUpOnlyAgents() throws {
+    let rule = try grant()
+    try add("app/own")
+    for _ in 1...3 {
+      try ask(rule)
+      let request = try only()
+      let proof = try signed(request.challenge, read("app/own"))
+      assertDenied(try send(.forAgent(request.challenge.id, .proof(proof))), "could not be verified")
+    }
+    assertDenied(try send(use(rule), from: agent), "Too many refused")
+    guard case .values = try own(read("app/own")) else { return XCTFail("Held up") }
+  }
+
   func testTheUsersOwnRefusalsDoNotHoldUpAgents() throws {
     let rule = try grant()
     try add("app/own")
