@@ -4,6 +4,9 @@ import VaultCore
 /// The few parts of D-Bus that are needed to read properties from a service of the system. The library of
 /// systemd cannot be part of a single static file, and starting its tools for every request takes too long.
 /// See https://dbus.freedesktop.org/doc/dbus-specification.html.
+///
+/// Every user of the computer can send signals of any size and content to this connection. They are never
+/// parsed or kept, and do not extend the time.
 struct SystemBus {
   static let path = "/run/dbus/system_bus_socket"
 
@@ -17,6 +20,9 @@ struct SystemBus {
     var bool: Bool? { if case .bool(let bool) = self { bool } else { nil } }
     var number: UInt32? { if case .number(let number) = self { number } else { nil } }
   }
+
+  /// The bus itself. It writes the sender into every message, so nobody can use this name or another one.
+  private static let itself = "org.freedesktop.DBus"
 
   private let connection: Connection
   private let end: TimeInterval
@@ -35,7 +41,19 @@ struct SystemBus {
     }
     guard line.starts(with: Data("OK ".utf8)) else { throw Unexpected() }
     try connection.write(Data("BEGIN\r\n".utf8), until: end)
-    _ = try call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", [], "s")
+    _ = try callBus("Hello", [], "s")
+  }
+
+  private mutating func callBus(_ member: String, _ arguments: [String], _ signature: String) throws -> Value
+  {
+    try call(Self.itself, "/org/freedesktop/DBus", Self.itself, member, arguments, signature)
+  }
+
+  /// The connection that has this name. Answers carry it as their sender, and never the name. The bus gives
+  /// it to no other connection later.
+  mutating func owner(of name: String) throws -> String {
+    guard let owner = try callBus("GetNameOwner", [name], "s").text else { throw Unexpected() }
+    return owner
   }
 
   mutating func property(_ name: String, of object: String, _ interface: String, at destination: String)
@@ -44,7 +62,7 @@ struct SystemBus {
     try call(destination, object, "org.freedesktop.DBus.Properties", "Get", [interface, name], "v")
   }
 
-  /// Every argument is a text. `signature` is that of the answer.
+  /// `destination` comes from `owner`. Every argument is a text. `signature` is that of the answer.
   mutating func call(
     _ destination: String, _ object: String, _ interface: String, _ member: String, _ arguments: [String],
     _ signature: String
@@ -76,33 +94,56 @@ struct SystemBus {
     message.data += fields.data
     message.align(8)
     try connection.write(message.data + body.data, until: end)
-    return try answer(signature)
+    return try answer(signature, from: destination)
   }
 
-  /// Signals and other messages come in between.
-  private func answer(_ signature: String) throws -> Value {
+  /// Leaves out everything that is not the answer to the last call.
+  private func answer(_ signature: String, from sender: String) throws -> Value {
     while true {
-      let start = try connection.read(16, until: end)
-      var first = Reader(start)
-      let (order, type) = (try first.byte(), try first.byte())
-      _ = (try first.byte(), try first.byte())
-      let (bodySize, _, fieldSize) = (Int(try first.number()), try first.number(), Int(try first.number()))
-      guard order == UInt8(ascii: "l"), bodySize <= 1 << 20, fieldSize <= 1 << 16 else { throw Unexpected() }
-      var fields = Reader(try connection.read((fieldSize + 7) / 8 * 8, until: end))
-      let body = try connection.read(bodySize, until: end)
-      var isMine = false, found = ""
-      while fields.at < fieldSize {
-        try fields.align(8)
-        let code = try fields.byte()
-        let value = try fields.value(of: fields.signature())
-        if code == 5 { isMine = value.number == serial }
-        if code == 8 { found = value.text ?? "" }
-      }
-      guard isMine else { continue }
+      var start = Reader(try connection.read(16, until: end))
+      let (order, type) = (try start.byte(), try start.byte())
+      _ = (try start.byte(), try start.byte())
+      // Each sender chooses the order of the bytes. An answer to this program has its own.
+      let isOwnOrder = order == UInt8(ascii: "l")
+      guard isOwnOrder || order == UInt8(ascii: "B") else { throw Unexpected() }
+      func size(_ number: UInt32) -> Int { Int(isOwnOrder ? number : number.byteSwapped) }
+      let (bodySize, _, fieldSize) = (size(try start.number()), try start.number(), size(try start.number()))
+      let paddedSize = (fieldSize + 7) / 8 * 8
       // 2 is an answer, 3 an error.
-      guard type == 2, found == signature else { throw Unexpected() }
+      guard isOwnOrder, type == 2 || type == 3, bodySize <= 1 << 20, fieldSize <= 1 << 16 else {
+        try connection.skip(paddedSize + bodySize, until: end)
+        continue
+      }
+      let fields = try connection.read(paddedSize, until: end).prefix(fieldSize)
+      let body = try connection.read(bodySize, until: end)
+      // The bus itself says if it cannot deliver a call.
+      guard let header = try? Header(fields), header.serial == serial,
+        header.sender == sender || (type == 3 && header.sender == Self.itself)
+      else { continue }
+      guard type == 2, header.signature == signature else { throw Unexpected() }
       var reader = Reader(body)
       return try reader.value(of: signature)
+    }
+  }
+
+  /// What an answer says about itself.
+  private struct Header {
+    var serial: UInt32?, sender: String?, signature = ""
+
+    init(_ fields: Data) throws {
+      var reader = Reader(fields)
+      while reader.at < fields.count {
+        try reader.align(8)
+        let code = try reader.byte(), type = try reader.signature()
+        guard ["s", "o", "g", "u"].contains(type) else { throw Unexpected() }
+        let value = try reader.value(of: type)
+        switch code {
+        case 5: serial = value.number
+        case 7: sender = value.text
+        case 8: signature = value.text ?? ""
+        default: break
+        }
+      }
     }
   }
 

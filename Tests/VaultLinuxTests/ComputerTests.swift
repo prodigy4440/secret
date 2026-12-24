@@ -46,6 +46,9 @@ final class ComputerTests: XCTestCase {
     XCTAssertNil(computer.terminal(of: first.child))
   }
 
+  /// So the service never waits for logind while it keeps others waiting.
+  func testItIsAskedWithoutTheLock() { XCTAssertTrue(computer.takesLongToAsk) }
+
   func testNoTerminal() {
     for process in [0, -1, 99_999_999] as [Int32] { XCTAssertNil(computer.terminal(of: process)) }
   }

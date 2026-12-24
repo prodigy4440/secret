@@ -36,8 +36,9 @@ enum Presence {
 
   static func sessions(of uid: UserID, _ bus: SystemBus) throws -> [Session] {
     var bus = bus
+    let owner = try bus.owner(of: login)
     let all = try bus.call(
-      login, "/org/freedesktop/login1", login + ".Manager", "ListSessions", [], "a(susso)")
+      owner, "/org/freedesktop/login1", login + ".Manager", "ListSessions", [], "a(susso)")
     guard case .list(let items) = all else { throw SystemBus.Unexpected() }
     return try items.filter { $0[1].number == uid }.compactMap { item in
       func text(_ name: String) throws -> String {
@@ -49,7 +50,7 @@ enum Presence {
         return bool
       }
       func get(_ name: String) throws -> SystemBus.Value {
-        try bus.property(name, of: item[4].text ?? "", login + ".Session", at: login)
+        try bus.property(name, of: item[4].text ?? "", login + ".Session", at: owner)
       }
       // Not the screen where users log in, and not what runs in the background.
       guard try text("Class").hasPrefix("user") else { return nil }
