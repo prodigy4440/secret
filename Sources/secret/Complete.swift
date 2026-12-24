@@ -65,7 +65,8 @@ struct Completion {
     case ("login", 2):
       return ["add": ["--generate"], "delete": ["--yes"], "edit": ["--username"]][args[0]] ?? []
     case ("service", 0):
-      return ["check", "downgrade", "enroll", "install", "status", "uninstall", "update"]
+      return ["check", "downgrade", "enroll"] + (hasLoginKeychain ? [] : ["export"])
+        + ["install", "status", "uninstall", "update"]
     case ("service", 1) where !hasLoginKeychain: return []
     case ("service", 1) where args == ["downgrade"]: return ["--cancel"]
     case ("service", 1) where args == ["update"]: return ["--no-import"]

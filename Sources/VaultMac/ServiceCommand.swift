@@ -14,7 +14,9 @@ package enum ServiceCommand {
     + " | uninstall"
 
   package static func run(
-    _ args: [String], setUpVault: @escaping () throws -> Void, offerImport: @escaping () throws -> Void
+    _ args: [String], setUpVault: @escaping () throws -> Void, offerImport: @escaping () throws -> Void,
+    // Only the uninstall of other systems offers this.
+    takeAlong _: @escaping (String?) throws -> Void
   ) throws {
     (self.setUpVault, self.offerImport) = (setUpVault, offerImport)
     switch args {

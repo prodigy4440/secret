@@ -12,13 +12,12 @@ struct Agents {
   private let fm = FileManager.default
   let home: URL
   let paths: [String]
+  /// The one of a Linux package if the user has none.
   var source: URL {
-    #if os(macOS)
-      return home.appendingPathComponent(".local/share/secret/skills/secret")
-    #else
-      // For every user, and only an administrator can change it.
-      return URL(fileURLWithPath: "/usr/share/secret/skills/secret")
-    #endif
+    let own = home.appendingPathComponent(".local/share/secret/skills/secret")
+    let shared = URL(fileURLWithPath: "/usr/share/secret/skills/secret")
+    let isOwn = fm.fileExists(atPath: own.path) || !fm.fileExists(atPath: shared.path)
+    return isOwn ? own : shared
   }
 
   init(

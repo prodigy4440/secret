@@ -18,22 +18,29 @@ root() {
   if [[ $(id -u) = 0 ]]; then "$@"; else sudo --preserve-env=SYSTEMD_TPM2_DEVICE,TPM2TOOLS_TCTI "$@"; fi
 }
 work=$(mktemp -d)
-installed=/usr/lib/secret
+installed=/usr/libexec/secret
 user="secret-check-user"
 other="secret-check-other"
 service="secret-service"
 group="secret-client"
 units=/etc/systemd/system
-key=/etc/credstore.encrypted/secret.index-key
+key=/etc/credstore.encrypted/secret.index-key known=/etc/credstore.encrypted/secret.vaults
 [[ ! -e $installed && ! -e $units/secret.service ]] || { echo "secret is installed here" >&2; exit 1; }
 started=()
 # shellcheck disable=SC2329
 cleanup() {
-  for pid in ${started[@]+"${started[@]}"}; do root kill -KILL "$pid" 2>/dev/null || true; done
+  # Whatever fails here, the rest still has to happen, and the computer's own settings come first.
+  set +e
   [[ ! ${covered:-} ]] || root umount "$covered"
+  # Twice, because Linux refuses 2 for fs.suid_dumpable before the old pattern for core dumps is back.
+  for file in ${changed[@]+"${changed[@]}" "${changed[@]}"}; do
+    root sh -c 'cat "$1" >"$2"' - "$work/$(basename "$file")" "$file" 2>/dev/null
+  done
+  for pid in ${started[@]+"${started[@]}"}; do root kill -KILL "$pid" 2>/dev/null || true; done
   root systemctl stop secret.socket secret.service secret-web.socket 'secret-web@*' 2>/dev/null || true
-  [[ ! ${authority:-} ]] || { root rm -f "$authority"; root update-ca-certificates >/dev/null 2>&1; }
-  root rm -rf "$units/secret.service" "$units/secret-web.socket" "$units/secret-web@.service" "$units/secret.socket" "$key" /var/lib/secret
+  [[ ! ${authority:-} ]] || { root rm -f "$authority"; root "$trust" >/dev/null 2>&1 || true; }
+  root rm -rf "$units/secret.service" "$units/secret-web.socket" "$units/secret-web@.service" "$units/secret.socket" \
+    "$units/secret-fingerprint.rules" "$key" "$known" /var/lib/secret
   root systemctl daemon-reload 2>/dev/null || true
   [[ ! ${chip:-} ]] || root pkill -x swtpm || true
   root pkill -KILL -u "$user,$other,$service" 2>/dev/null || true
@@ -42,13 +49,13 @@ cleanup() {
   root userdel --force "$other" 2>/dev/null || true
   root userdel --force "$service" 2>/dev/null || true
   root groupdel "$group" 2>/dev/null || true
-  root rm -rf "$installed"
-  for file in ${changed[@]+"${changed[@]}"}; do
-    root sh -c 'cat "$1" >"$2"' - "$work/$(basename "$file")" "$file"
-  done
-  root rm -rf "$work"
+  root rm -rf "$installed" "$work"
 }
 trap cleanup EXIT
+# Otherwise it goes on after Ctrl-C if the program that runs just then takes it for itself.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 failed=0
 ok() { echo "ok      $1"; }
 bad() { echo "FAILED  $1"; failed=1; }
@@ -80,9 +87,11 @@ as() { # account, command
 }
 
 # With more than 1, not even a parent may debug a program, and the attacks would fail for that reason alone.
-setting /proc/sys/kernel/yama/ptrace_scope 0 || true
+# PTRACE_SCOPE=1 tries what most systems have.
+setting /proc/sys/kernel/yama/ptrace_scope "${PTRACE_SCOPE:-0}" || true
 # Ubuntu allows no user namespaces to ordinary programs, and collects core dumps itself.
-setting /proc/sys/kernel/apparmor_restrict_unprivileged_userns 0 || true
+# USER_NAMESPACES=1 leaves that limit on.
+setting /proc/sys/kernel/apparmor_restrict_unprivileged_userns "${USER_NAMESPACES:-0}" || true
 setting /proc/sys/kernel/core_pattern core || true
 
 echo "Settings"
@@ -139,8 +148,12 @@ if as "$user" sh -c "chgrp $group $copy || echo x >> $real || mv $copy $real || 
 else
   ok "the user cannot give the group to a copy or change the real file"
 fi
-expect "the group cannot be entered without being a member" assword \
-  "$(run sg "$group" "$copy ${raw[*]}" </dev/null)"
+[[ -x /usr/bin/sg ]] || { echo "This needs sg" >&2; exit 1; }
+if result=$(as "$user" sg "$group" id </dev/null 2>&1); then
+  bad "the group cannot be entered without being a member: $result"
+else
+  ok "the group cannot be entered without being a member"
+fi
 
 root usermod -aG "$group" "$user"
 expect "nothing is recognised if the user is a member of the group" "not recognised" \
@@ -313,7 +326,8 @@ chmod 666 "$work/hold"
 result=$(as "$user" bash -c '
   exec 3<>"$1"
   "$2" fork <&3 >"$3" 2>&1 &
-  until grep -q "^forked" "$3"; do sleep 0.02; done
+  # Quietly, because the file may not be there yet.
+  until grep -qs "^forked" "$3"; do sleep 0.02; done
   pid=$(sed -n "s/^forked //p" "$3")
   grep -q "^Gid:.*$5" /proc/$pid/status && echo "has the group"
   "$4" running $pid
@@ -381,7 +395,7 @@ while read -r unit line; do
   # systemd gives lists in any order.
   [[ $(sorted "$found") = "$(sorted "${line#*=}")" ]] || wrong+="$unit: ${line%%=*} is \"$found\". "
 done < <(grep -v '^#' Integration/linux/units.txt)
-# The other way round: a new line has to be in that list too. `systemctl show` calls two settings something
+# The other way round: a new line has to be in that list too. `systemctl show` calls three settings something
 # else. The ones without a name in the list say nothing about protection, or are checked below.
 while IFS=: read -r file line; do
   unit=$(basename "$file")
@@ -395,6 +409,7 @@ while IFS=: read -r file line; do
       ;;
     ListenStream) setting=Listen ;;
     RuntimeMaxSec) setting=RuntimeMaxUSec ;;
+    TimeoutStopSec) setting=TimeoutStopUSec ;;
   esac
   grep -qF "$unit $setting=" Integration/linux/units.txt || wrong+="$unit: \"$line\" is not in units.txt. "
 done < <(grep -H '^[A-Za-z]*=' Linux/*)
@@ -421,7 +436,7 @@ expect "the service starts and answers" "enrolled: false" "$(ask status)"
 expect "secret says so" "The service is running" "$(run "$secret" service status)"
 as "$user" cp "$secret" "$work/user/secret"
 expect "a copy of secret cannot" "without the permission" "$(run "$work/user/secret" list)"
-expect "secret refuses what is missing" "has only status, check and enroll so far" "$(run "$secret" service install)"
+expect "only an administrator can change the computer" "Only an administrator" "$(run "$secret" service install)"
 expect "secret keeps the variables for a command" "KEPT" \
   "$(run env KEPT=1 "$secret" __complete run --clean-env --keep '')"
 if [[ $(run env "${loaders[@]}" "$secret" service status) = "The service is running"* ]]; then
@@ -457,11 +472,21 @@ for whose in "$user" "$other"; do
 done
 expect "nor confirm it" "Only an administrator" "$(run "$real" ask confirm "$(id -u "$user")" "$code")"
 expect "an administrator's setup" "confirmed done" "$(root "$real" ask setup "$(id -u "$other")")"
+expect "is remembered beside the key" "$(id -u "$other")" "$(root cat $known)"
 expect "works for that user" "enrolled: true" "$(as "$other" "$real" ask status 2>&1)"
 expect "and nobody else" "enrolled: false" "$(ask status)"
+# Preparing one takes a moment, and the service is asked to end in the middle of it.
+root "$real" ask create "$(id -u "$user")" >"$work/last" 2>&1 &
+last=$!
+sleep 0.15
+root systemctl stop secret.socket secret.service
+wait $last || true
+expect "it finishes that before it ends" "proposed(" "$(cat "$work/last")"
+start
 expect "a copy cannot even connect" "without the permission" "$(run "$copy" ask status)"
 root chmod 666 /run/secret.socket
 expect "and is refused if it could" "refused: " "$(run "$copy" raw /run/secret.socket "$number")"
+root chmod 660 /run/secret.socket
 expect "the folder is closed" "Permission denied" "$(run ls /var/lib/secret)"
 expect "and belongs to the service" "700 $service" "$(root stat -c '%a %U' /var/lib/secret)"
 main=$(systemctl show -P MainPID secret.service)
@@ -501,9 +526,12 @@ echo "Who is there"
 # With everything that the unit of the service forbids. It also hides /tmp.
 root cp "$work/plain" "$installed/plain"
 mapfile -t limits < <(sed -n '/^NoNewPrivileges/,$p' Linux/secret.service | grep -v '^#' | sed 's/^/--property=/')
+# Its errors go through a pipe, because SELinux lets systemd write to no file in /tmp.
 present() {
-  root systemd-run --quiet --wait --pipe --collect --property=User="$service" "${limits[@]}" \
-    "$installed/plain" present "$(id -u "$user")" "${1:-1}" "${2:-30}" 2>"$work/longest"
+  {
+    root systemd-run --quiet --wait --pipe --collect --property=User="$service" "${limits[@]}" \
+      "$installed/plain" present "$(id -u "$user")" "${1:-1}" "${2:-30}" 2>&1 >&3 3>&- | cat >"$work/longest"
+  } 3>&1
 }
 # With the time that the service gives, 0.5 seconds. Then it may be unknown who is there, but no answer may
 # be wrong, and none may take longer. One second more is for a slow computer.
@@ -517,18 +545,26 @@ hurried() { # what it shows, expected text
     bad "$1: $found, $(cat "$work/longest")"
   fi
 }
+# With much time. dbus-broker, as on Fedora, can lose an answer because of the flood, and then it is unknown who is
+# there. But no answer may be wrong.
+steady() { # what it shows, expected text
+  local found
+  found=$(present 100)
+  if [[ $found = "$2" || $found = "$2 unknown" ]]; then ok "$1 ($found)"; else bad "$1: $found"; fi
+}
 if systemctl is-active --quiet systemd-logind; then
   # logind refuses a session at the screen without the number of its terminal, if there are such terminals.
   # A container has none, and must not name one. Only the terminal in front has an active session.
   terminal=""
   if [[ -e /dev/tty0 ]]; then terminal=$(sed 's/^tty//' /sys/class/tty/tty0/active); fi
-  sessions() { loginctl list-sessions --no-legend | awk -v user="$user" '$3 == user {print $1}'; }
+  # Newer versions also list the manager of the user, which stays for a while.
+  sessions() { loginctl list-sessions --no-legend | awk -v user="$user" '$3 == user && $6 != "manager" {print $1}'; }
   session() { # name, type, desktop, seat
     local number=""
     if [[ $4 ]]; then number=$terminal; fi
     root systemd-run --quiet --collect --unit="secret-check-$1" --uid="$user" -p PAMName=login \
       -E XDG_SESSION_TYPE="$2" -E XDG_SESSION_DESKTOP="$3" -E XDG_SEAT="$4" -E XDG_VTNR="$number" \
-      -E XDG_SESSION_CLASS=user sleep 600
+      -E XDG_SESSION_CLASS=user sleep 3600
     current=""
     for _ in $(seq 50); do
       current=$(sessions | head -1)
@@ -573,14 +609,34 @@ if systemctl is-active --quiet systemd-logind; then
   until grep -q ready "$work/flood"; do sleep 0.1; done
   reached=$(as "$service" python3 -I "$work/flood.py" victim)
   [[ $reached =~ ^reached\ [1-9] ]] || bad "the messages of another user do not arrive, so this proves nothing"
-  same "another user who fills the bus changes nothing" here "$(present 300)"
+  steady "another user who fills the bus changes nothing" here
   hurried "nor takes the service longer than it allows" here
   lock true
-  same "nor at a locked screen" away "$(present 300)"
+  steady "nor at a locked screen" away
   hurried "nor there with little time" away
   lock false
   root pkill -KILL -u "$other"
   end desktop
+  # What gdm really does: it opens the session without a name. Then only GNOME's own unit tells.
+  session unnamed wayland "" seat0
+  expect "at a desktop without a name" unknown "$(present)"
+  # In this folder it also replaces the real one, where GNOME is installed.
+  gnome=/run/user/$(id -u "$user")/systemd/user
+  # Asked directly, because a computer without a desktop may have no bus for the user.
+  manager() { as "$user" env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" systemctl --user "$@"; }
+  root mkdir -p "$gnome"
+  printf '[Service]\nSlice=session.slice\nExecStart=sleep 600\n' |
+    root tee "$gnome/org.gnome.Shell@wayland.service" >/dev/null
+  manager daemon-reload
+  manager start org.gnome.Shell@wayland.service
+  same "unless GNOME runs" here "$(present)"
+  lock true
+  same "and is not locked" away "$(present)"
+  lock false
+  manager stop org.gnome.Shell@wayland.service
+  root rm "$gnome/org.gnome.Shell@wayland.service"
+  same "and has not ended" unknown "$(present)"
+  end unnamed
   session other wayland sway seat0
   expect "at a desktop that may not say so" unknown "$(present)"
   lock true
@@ -598,11 +654,15 @@ if [[ $(systemd-analyze verify $units/secret-web@.service 2>&1) ]]; then
 else
   ok "the unit"
 fi
-authority=/usr/local/share/ca-certificates/secret-check.crt
+authority=/usr/local/share/ca-certificates/secret-check.crt trust=update-ca-certificates
+# Fedora has another place and another name for the same.
+if [[ -d /etc/pki/ca-trust/source/anchors ]]; then
+  authority=/etc/pki/ca-trust/source/anchors/secret-check.crt trust=update-ca-trust
+fi
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
   -keyout "$work/site.key" -out "$work/site.crt" 2>/dev/null
 root cp "$work/site.crt" $authority
-root update-ca-certificates >/dev/null 2>&1
+root "$trust" >/dev/null 2>&1
 python3 -I Integration/linux/website.py "$work/site.crt" "$work/site.key" >"$work/site" &
 started+=($!)
 until grep -q ^port "$work/site"; do sleep 0.1; done
@@ -640,7 +700,12 @@ if ((account != number && account > 0)); then ok "it has an account of its own";
 fi
 expect "which cannot open the vault" "Permission denied" \
   "$(root nsenter -t "$helper" -m setpriv --reuid "$account" --regid "$account" --clear-groups ls /var/lib/secret 2>&1)"
-expect "it starts with no variables of others" "" "$(root cat "/proc/$helper/environ" | tr '\0' '\n' | grep -i proxy)"
+expect "nor connect to the service" "Permission denied" \
+  "$(root setpriv --reuid "$account" --regid "$account" --clear-groups python3 -Ic \
+    'import socket; socket.socket(socket.AF_UNIX).connect("/run/secret.socket")' 2>&1)"
+variables=$(root cat "/proc/$helper/environ" | tr '\0' '\n')
+expect "its variables can be read here" "PATH=" "$variables"
+same "none of them names a proxy" "" "$(grep -i proxy <<<"$variables" || true)"
 began=$(date +%s%N)
 expect "the service still answers during an endless redirect" "enrolled: false" "$(ask status)"
 if (($(date +%s%N) - began < 2000000000)); then ok "and quickly"; else bad "and quickly"; fi
@@ -652,10 +717,10 @@ sleep 1
 root kill -SEGV "$(find_helper)"
 wait $endless || true
 expect "also if the helper crashes" "unknown(status: nil)" "$(cat "$work/endless")"
-# A busy computer needs a moment to clear it away.
-left() { systemctl list-units --plain --no-legend 'secret-web@*' | wc -l; }
-for _ in {1..40}; do (($(left) == 0)) && break; sleep 0.5; done
-expect "no helper stays" "0 left" "$(left) left"
+helpers() { systemctl list-units --plain --no-legend 'secret-web@*' | wc -l; }
+# systemd may still be busy with the core dump.
+for _ in $(seq 100); do if [[ $(helpers) = 0 ]]; then break; fi; sleep 0.1; done
+expect "no helper stays" "0 left" "$(helpers) left"
 expect "nothing about it was written down" "no lines" \
   "$(root journalctl --no-pager -o cat -u 'secret-web@*' | grep -E "localhost|token|endless" || echo no lines)"
 echo "        $(systemd-analyze security --no-pager secret-web@.service 2>/dev/null | tail -1)"
@@ -694,7 +759,7 @@ with_key() { # what locks it
 with_key host
 echo "Load"
 root systemctl stop secret.socket secret.service
-root rm -rf /var/lib/secret
+root rm -rf /var/lib/secret "$known"
 expect "a large vault" "made 600 made 3" "$(enroll "$user" 600) $(enroll "$other" 3)"
 start
 lists() { as "$1" "$real" lists "$2" "$3" 2>&1; } # account, connections, seconds
@@ -722,7 +787,7 @@ fi
 root pkill -KILL -u "$user" || true
 expect "the service is still the same one" "$main" "$(systemctl show -P MainPID secret.service)"
 root systemctl stop secret.socket secret.service
-root rm -rf /var/lib/secret
+root rm -rf /var/lib/secret "$known"
 expect "the vault can be made again" "made 0" "$(enroll "$user" 0)"
 start
 expect "and a new vault opens" "entries(" "$(ask list)"
@@ -739,7 +804,7 @@ root cp "$work/key" $key
 start
 unchanged
 expect "and works again with its key" "entries(" "$(ask list)"
-root rm -rf $key /var/lib/secret
+root rm -rf $key $known /var/lib/secret
 
 chip=$(root cat /proc/1/environ | tr '\0' '\n' | sed -n 's/^SYSTEMD_TPM2_DEVICE=swtpm:path=//p')
 if [[ ! $chip ]]; then

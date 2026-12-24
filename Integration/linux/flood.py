@@ -9,6 +9,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 BUS = "org.freedesktop.DBus"
 
@@ -94,18 +95,32 @@ def send(newest, is_large):
 
 
 def victim():
-    got = 0
-    for _ in range(100):
+    """For 100 connections or 20 seconds. dbus-broker, as on Fedora, lets much more through than dbus-daemon, and
+    sometimes no answer comes any more. The service has a time limit for that, so this has one too."""
+    got = tried = 0
+    end = time.monotonic() + 20
+    while tried < 100 and time.monotonic() < end:
         bus = connect()
-        data = b""
-        # One call after the other, as the service does.
-        for serial in range(2, 12):
-            bus.sendall(call(serial, "GetId"))
-            while b"\x05\x01u\0" + struct.pack("<I", serial) not in data:
-                data += bus.recv(1 << 20)
-        got += b"x.x\0" in data
+        data, was_reached = b"", False
+        bus.settimeout(1)
+        try:
+            # One call after the other, as the service does.
+            for serial in range(2, 12):
+                bus.sendall(call(serial, "GetId"))
+                answer = b"\x05\x01u\0" + struct.pack("<I", serial)
+                while answer not in data:
+                    # Without an answer the flood alone would keep this going for ever.
+                    if time.monotonic() > end:
+                        raise TimeoutError
+                    # Only the end of what is known already, in case something is cut in two.
+                    data = data[-16:] + bus.recv(1 << 20)
+                    was_reached = was_reached or b"x.x\0" in data
+        except TimeoutError:
+            pass
+        got += was_reached
+        tried += 1
         bus.close()
-    print("reached", got, "of 100")
+    print("reached", got, "of", tried)
 
 
 {"flood": flood, "victim": victim}[sys.argv[1]]()

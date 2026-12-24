@@ -32,6 +32,7 @@ let usage = """
                                          Keep credentials in an encrypted vault, away from other programs
   \(notMac("\(Words.enroll)"))\
   \(notMac("                                       Set up or change how to approve: security key, finger, passphrase"))\
+  \(notMac("secret service export                  Copy credentials to the keyring of the desktop, to stop using secret"))\
   secret service downgrade\(hasLoginKeychain ? " [--cancel]" : "           ")    Go back to \(Words.olderVersion) with your credentials
   \(mac("secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"))\
   secret vault default [ask | session [--minutes N] | open]
@@ -174,7 +175,11 @@ struct CLI {
       defer { Places(Store()).mentionAlerts() }
       return try ServiceCommand.run(
         Array(args.dropFirst()), setUpVault: { try Places(Store()).setUpVault() },
-        offerImport: { try Move(places: Places(Store())).offerImport() })
+        offerImport: { try Move(places: Places(Store())).offerImport() },
+        takeAlong: { file in
+          let places = Places(Store())
+          if let file { try places.backup(to: file, loginOnly: false) } else { try places.fillKeyring() }
+        })
     }
     if args == ["vault", "forget-old"] {
       defer { Places(Store()).mentionAlerts() }
@@ -209,6 +214,9 @@ struct CLI {
     switch (args.first ?? "--help", args.count) {
     case ("--help", _), ("help", _), ("-h", _): print(usage)
     case ("mcp", 1) where !store.native: try await MCPServer(store: store).serve()
+    // Only started by itself. See `MCPServer.startAgain`.
+    case ("mcp", 3) where !store.native && name == "--continue":
+      try await MCPServer(store: store).serve(continuing: args[2])
     case ("access", _) where !store.native: try AccessFile().manage(Array(args.dropFirst()), store: store)
     case ("init", _):
       try initProject(Array(args.dropFirst()), at: URL(fileURLWithPath: ".secret.toml"))

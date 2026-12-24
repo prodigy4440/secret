@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
   echo "Usage: Integration/linux-commands.sh --disposable, only on a Linux computer made for tests" >&2
   exit 64
 }
-for path in /usr/lib/secret /var/lib/secret /etc/systemd/system/secret.service /etc/ld.so.preload; do
+for path in /usr/libexec/secret /var/lib/secret /etc/systemd/system/secret.service /etc/ld.so.preload; do
   [[ ! -e $path ]] || { echo "$path is there already" >&2; exit 1; }
 done
 if [[ ! ${PROGRAMS:-} ]]; then

@@ -10,6 +10,8 @@ enum SetupPlace {
     let isAtComputer = { LinuxComputer(hasChip: false).isAtComputer(user) }
     var approver = Platform.approver
     approver.isAtComputer = isAtComputer
+    // Without a key of a security chip there is none yet, and the first passphrase makes it.
+    _ = try Installer.makeVault(for: user)
     let setup = ApprovalSetup(for: user, name: name, approver: approver, exchange: Platform.exchange)
     try setup.setUp(hasReader: isAtComputer() && FingerprintReader.installed { _ in true } != nil)
   }

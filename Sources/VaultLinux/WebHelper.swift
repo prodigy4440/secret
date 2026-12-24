@@ -32,7 +32,7 @@ package enum WebHelper {
     guard LinuxService.given("LISTEN_PID") == "\(getpid())", LinuxService.given("LISTEN_FDS") == "1",
       secret_close_on_exec(3) == 0
     else { throw Failure("Only systemd starts this") }
-    // The service owns this socket. The other one is hidden from the helper.
+    // The service owns this socket.
     let account = try LinuxService.account(socket)
     guard account != 0 else { throw Failure("The socket has the wrong owner") }
     Task {

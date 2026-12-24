@@ -231,3 +231,8 @@ struct Move {
     }
   }
 }
+
+extension Places {
+  /// A Mac has `secret move` instead.
+  func fillKeyring() throws { throw Failure("Use secret move or secret backup") }
+}

@@ -65,7 +65,7 @@ package struct Vault: Sendable {
 
   // MARK: Which one
 
-  static let sealedName = "vault"
+  package static let sealedName = "vault"
   /// A converted vault that its user has not opened yet. The files of v0.7.0 are still the real ones.
   package static let arrivingName = "vault.new"
 

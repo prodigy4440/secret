@@ -63,6 +63,36 @@ final class LinkTests: XCTestCase {
     }
   }
 
+  func testFinishesWhatItIsDoingBeforeItEnds() throws {
+    let busy = try connect(), idle = try connect()
+    try ask(idle)
+    // The passphrase is made slow to guess, so this takes a moment.
+    let slow = ClientMessage.request(.propose(.create(Data("a made-up passphrase".utf8))))
+    try busy.send(Wire.encode(slow), seconds: 5)
+    usleep(50_000)
+    let began = Service.clock()
+    host.finish(seconds: 30)
+    XCTAssertLessThan(Service.clock() - began, 20)
+    // The answer was sent before that returned.
+    XCTAssertNoThrow(try busy.receive(limit: Wire.limit, start: 0.1, seconds: 1))
+    try? idle.send(Wire.encode(status), seconds: 5)
+    assertClosed(idle, "begins nothing new")
+    assertClosed(try connect(), "accepts nobody new")
+  }
+
+  /// Before each, the user is written down, so that nobody can lose a vault without noticing it.
+  func testKnowsWhichMessageMakesAVault() throws {
+    func user(_ message: ClientMessage) throws -> UserID? {
+      ServiceLink.confirmed(in: try Wire.encode(message))
+    }
+    let confirm = ClientMessage.confirm(uid: 1234, code: "made-up")
+    XCTAssertEqual(try user(confirm), 1234)
+    XCTAssertEqual(try user(.asUser(1234, confirm)), 1234)
+    XCTAssertNil(try user(status))
+    XCTAssertNil(try user(.asUser(1234, status)))
+    XCTAssertNil(ServiceLink.confirmed(in: Data()))
+  }
+
   func testMessagesInTurn() throws {
     let client = try client()
     for _ in 0..<3 {

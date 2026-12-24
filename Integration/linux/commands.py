@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 PRETEND = HERE.parent / "linux-approval"
 LINUX = HERE.parent.parent / "Linux"
 PROGRAMS = pathlib.Path(sys.argv[1])
-SECRET = "/usr/lib/secret/secret"
+SECRET = "/usr/libexec/secret/secret"
 KEYS = pathlib.Path("/run/keys")
 KEY = KEYS / "3.key"
 # Not in /run, because a computer may not start programs from there.
@@ -29,6 +29,9 @@ USER, OTHER = "secret-check-user", "secret-check-other"
 HOME = pathlib.Path("/home") / USER
 PASS = "a made-up passphrase"
 ENROLL = f"sudo secret service enroll {USER}"
+# The administrator types the name of the user who was shown.
+NAME = (f'Type "{USER}" to continue: ', USER + "\n")
+YES = ("Type yes to continue: ", "yes\n")
 VALUES = ["made-up-value-1", "made-up-value-2", "made-up-token", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]
 UNITS = ["secret.socket", "secret-web.socket", "secret.service"]
 # What other tests did before does not count.
@@ -184,14 +187,16 @@ def service(action):
 
 
 def prepare():
-    root("groupadd", "--system", "secret-client")
-    root("useradd", "--system", "--shell", "/usr/sbin/nologin", "secret-service")
     for user in (USER, OTHER):
         root("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", user)
     for user in (USER, OTHER):
         (pathlib.Path("/home") / user).chmod(0o700)
     pathlib.Path("/etc/sudoers.d/secret-check").write_text(f"{USER} ALL=(root) NOPASSWD: ALL\n")
     install()
+    # From a package.
+    skill = pathlib.Path("/usr/share/secret/skills/secret")
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("A made-up skill\n")
     KEYS.mkdir(exist_ok=True)
     KEYS.chmod(0o755)
     root("clang", "-shared", "-fPIC", "-o", DEVICES, str(PRETEND / "devices.c"), "-ldl")
@@ -216,22 +221,15 @@ def prepare():
 
 
 def install():
-    """What the installer will do."""
-    folder = pathlib.Path(SECRET).parent
-    folder.mkdir()
-    for name in ("secret", "linux-check"):
-        shutil.copy(PROGRAMS / name, folder / name)
-        shutil.chown(folder / name, "root", "secret-client")
-        (folder / name).chmod(0o2755)
-    os.symlink(SECRET, "/usr/local/bin/secret")
-    for unit in LINUX.glob("secret*.s*"):
-        shutil.copy(unit, "/etc/systemd/system")
-    shutil.copy(LINUX / "secret-fingerprint.rules", "/usr/share/polkit-1/rules.d")
-    skill = pathlib.Path("/usr/share/secret/skills/secret")
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text("A made-up skill\n")
-    root("systemctl", "daemon-reload")
-    service("start")
+    # The installer refuses a container, whose credentials belong to whoever controls it. This one is only for tests.
+    for mark in ("/run/systemd/container", "/.dockerenv"):
+        pathlib.Path(mark).unlink(missing_ok=True)
+    shown = root(str(PROGRAMS / "secret"), "service", "install")
+    check("the installer", "is installed." in shown, shown)
+    # The most here is about a computer without a chip.
+    if os.path.exists(CREDENTIAL):
+        os.unlink(CREDENTIAL)
+        service("restart")
 
 
 def clean():
@@ -241,6 +239,7 @@ def clean():
     for process in started:
         process.kill()
     service("stop")
+    root("systemctl", "disable", *UNITS[:2], fails=True)
     root("systemctl", "stop", "secret-check-desktop", fails=True)
     for user in (USER, OTHER, "secret-service"):
         root("pkill", "-KILL", "-u", user, fails=True)
@@ -248,10 +247,10 @@ def clean():
         root("userdel", user, fails=True)
     root("groupdel", "secret-client", fails=True)
     for path in ("/etc/ld.so.preload", DEVICES, "/etc/sudoers.d/secret-check", "/usr/local/bin/secret",
-                 "/usr/share/polkit-1/rules.d/secret-fingerprint.rules", CREDENTIAL, AUTHORITY,
+                 "/usr/share/polkit-1/rules.d/secret-fingerprint.rules", CREDENTIAL, KNOWN, AUTHORITY,
                  *(f"/etc/systemd/system/{unit.name}" for unit in LINUX.glob("secret*.s*"))):
         pathlib.Path(path).unlink(missing_ok=True)
-    for path in ("/usr/lib/secret", "/usr/share/secret", "/var/lib/secret", KEYS, HOME, f"/home/{OTHER}",
+    for path in ("/usr/libexec/secret", "/usr/share/secret", "/var/lib/secret", KEYS, HOME, f"/home/{OTHER}",
                  f"/var/lib/fprint/{USER}", "/etc/systemd/system/fprintd.service.d"):
         shutil.rmtree(path, ignore_errors=True)
     root("systemctl", "daemon-reload", fails=True)
@@ -285,6 +284,7 @@ def lock_screen(locked):
 
 
 CREDENTIAL = "/etc/credstore.encrypted/secret.index-key"
+KNOWN = "/etc/credstore.encrypted/secret.vaults"
 AUTHORITY = "/usr/local/share/ca-certificates/secret-check.crt"
 
 
@@ -294,36 +294,37 @@ AUTHORITY = "/usr/local/share/ca-certificates/secret-check.crt"
 def set_up_ways():
     print("Setting up")
     a = Terminal()
-    expect("without a vault, it says what to do", "sudo secret service enroll",
+    expect("without a vault, it says what to do", f"service enroll {USER}",
            a.run("secret service status", status=0))
     expect("nothing can be saved yet", "sudo secret service enroll",
            a.run("secret set app/one </dev/null", status=1))
-    expect("the user cannot set it up alone", "Use sudo", a.run(f"secret service enroll {USER}", status=1))
-    expect("nor for nobody in particular", "with the name", a.run("sudo secret service enroll", status=1))
+    expect("the user cannot set it up alone", "Only an administrator",
+           a.run(f"secret service enroll {USER}", status=1))
+    expect("the administrator is asked for whom", [f"sudo was used by {USER}", "To set up a user"],
+           a.run("sudo secret service enroll", ("Name of the user", "\n"), status=0))
     expect("root itself has no vault", "no such user", a.run("sudo secret service enroll root", status=1))
     expect("the first passphrase makes the vault",
            ["The passphrase also locks your vault", f"For {USER} (user ", "Done. To add another way"],
-           a.run(ENROLL, ("New passphrase: ", PASS + "\r"), ("Repeat it: ", PASS + "\r"),
-                 ("Type yes to continue: ", "yes\n"), status=0))
+           a.run(ENROLL, NAME, ("New passphrase: ", PASS + "\r"), ("Repeat it: ", PASS + "\r"), YES, status=0))
     # Once to open the vault, and once to approve.
     expect("check", ["Your vault is locked", "Approving works"], a.run("secret service check", TYPE, TYPE, status=0))
 
     plug("right touch")
     menu = ("Type a number: ", "1\n")
     expect("the administrator can refuse", "Nothing was changed",
-           a.run(ENROLL, menu, ("Type yes to continue: ", "no\n"), status=1))
+           a.run(ENROLL, NAME, menu, ("Type yes to continue: ", "no\n"), status=1))
     expect("and then nothing is set up", "Approving with: passphrase", a.run("secret doctor", status=0))
     expect("a security key", ["(recommended)", "Plug in only your own security key", "Done."],
-           a.run(ENROLL, menu, ("Type yes to continue: ", "yes\n"), status=0))
+           a.run(ENROLL, NAME, menu, YES, status=0))
     expect("both are known", "Approving with: security key, passphrase", a.run("secret doctor", status=0))
     expect("check with the key", "Approving works", a.run("secret service check", status=0))
 
     expect("no fingerprint reader for somebody who is not at the computer", "use a passphrase",
-           a.run(ENROLL, ("Type a number: ", "9\n"), status=1), ["fingerprint reader"])
+           a.run(ENROLL, NAME, ("Type a number: ", "9\n"), status=1), ["fingerprint reader"])
     desktop()
     expect("a fingerprint reader", ["Whoever knows your login", "Done."],
-           a.run(ENROLL, ("Type a number: ", "2\n"), ("Touch the fingerprint reader.", finger("own-finger")),
-                 ("Type yes to continue: ", "yes\n"), status=0))
+           a.run(ENROLL, NAME, ("Type a number: ", "2\n"), ("Touch the fingerprint reader.", finger("own-finger")),
+                 YES, status=0))
     expect("all three", "security key, fingerprint reader, passphrase", a.run("secret doctor", status=0))
     a.close()
 
@@ -584,6 +585,36 @@ def backup():
     a.close()
 
 
+def leaving():
+    print("Uninstalling")
+    a = Terminal()
+    words = ("ackup passphrase: ", "another made-up passphrase\r")
+    again = ("Repeat passphrase: ", words[1])
+    shown = expect("copying to the keyring of the desktop", ["asks for your approval", "Copied ", VALUES[0]], a.run(
+        "dbus-run-session -- bash -c 'printf made-up | gnome-keyring-daemon --unlock --components=secrets "
+        ">/dev/null 2>&1; secret service export && secret-tool lookup application secret name new/TOKEN; echo'",
+        status=0))
+    check("without the decoys", "Decoys were left out" in shown, shown)
+    expect("it offers a backup first", ["asks for your approval", "Keep the passphrase safe", "secret was removed"],
+           a.run("secret service uninstall", ("Type a number: ", "1\n"), ("Name of the new file: ", "last.backup\n"),
+                 words, again, ('Type "yes" to continue: ', "yes\n"), status=0))
+    left = [path for path in (SECRET, "/usr/local/bin/secret", "/etc/systemd/system/secret.socket", "/run/secret.socket")
+            if os.path.lexists(path)]
+    check("the program is gone, but not the credentials", not left and os.path.exists("/var/lib/secret/users"), left)
+    install()
+    expect("a new installation finds them", VALUES[0], a.run("secret get new/TOKEN", TYPE, status=0))
+    expect("deleting everything", ["for ever", "all credentials were removed"], a.run(
+        "secret service uninstall --delete-credentials", ('Type "', lambda: a.wait_for('" to')[0] + "\n"),
+        status=0))
+    check("nothing is left", not any(os.path.lexists(p) for p in (SECRET, "/var/lib/secret", KNOWN, CREDENTIAL)))
+    install()
+    a.run(ENROLL, NAME, ("New passphrase: ", PASS + "\r"), ("Repeat it: ", PASS + "\r"), YES, status=0)
+    expect("the backup brings them back", "Restored ", a.run(
+        "secret restore last.backup --apply", words, TYPE, ("Passphrase: ", PASS + "\r"), status=0))
+    expect("with their values", VALUES[0], a.run("secret get new/TOKEN", TYPE, status=0))
+    a.close()
+
+
 def without_leaks():
     print("Nothing is written down")
     places = ["/var/lib/secret", str(HOME), "/var/log"]
@@ -598,24 +629,20 @@ def with_a_chip():
     print("With a key from systemd")
     service("stop")
     shutil.rmtree("/var/lib/secret")
+    pathlib.Path(KNOWN).unlink(missing_ok=True)
     pathlib.Path(CREDENTIAL).parent.mkdir(exist_ok=True)
-    root("/usr/lib/secret/linux-check", "key", "host")
-    number = root("id", "-u", USER).strip()
-    root("systemd-run", "--quiet", "--wait", "--pipe", "-p", "User=secret-service", "-p", "StateDirectory=secret",
-         "-p", "StateDirectoryMode=0700", "-p", "LoadCredentialEncrypted=secret.index-key",
-         "/usr/lib/secret/linux-check", "enroll", number, "0")
+    root(str(PROGRAMS / "linux-check"), "key", "host")
     service("start")
     plug("right touch")
     a = Terminal()
-    expect("nothing can be approved yet", "enroll", a.run("secret doctor", status=0))
     expect("a security key alone", "Done.", a.run(
-        ENROLL, ("Type a number: ", "1\n"), ("Type yes to continue: ", "yes\n"), status=0))
+        ENROLL, NAME, ("Type a number: ", "1\n"), YES, status=0))
     expect("save", "Saved", a.run("secret set app/chip", ("Enter secret: ", VALUES[0] + "\r"), status=0))
     expect("use", VALUES[0], a.run("secret get app/chip", status=0), [PASSPHRASE])
     root("systemctl", "restart", "secret.service")
     expect("nobody has to open it after a restart", VALUES[0], a.run("secret get app/chip", status=0), [PASSPHRASE])
     expect("the last way cannot be removed", "use a security key", a.run(
-        ENROLL, ("Type a number: ", "9\n"), status=1), ["stop using"])
+        ENROLL, NAME, ("Type a number: ", "9\n"), status=1), ["stop using"])
     a.close()
 
 
@@ -628,6 +655,7 @@ try:
     agents()
     sessions()
     backup()
+    leaving()
     without_leaks()
     with_a_chip()
 finally:

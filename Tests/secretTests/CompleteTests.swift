@@ -149,7 +149,8 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("restore f --keychain "), ["--apply"])
     XCTAssertEqual(
       complete("service "),
-      ["check", "downgrade", "enroll", "install", "status", "uninstall", "update"])
+      ["check", "downgrade", "enroll"] + (hasLoginKeychain ? [] : ["export"])
+        + ["install", "status", "uninstall", "update"])
     XCTAssertEqual(complete("service downgrade "), ["--cancel"])
     XCTAssertEqual(
       complete("service enroll --remove"), ["--remove-passphrase", "--remove-touch-id"])
