@@ -631,6 +631,9 @@ if ((account != number && account > 0)); then ok "it has an account of its own";
 fi
 expect "which cannot open the vault" "Permission denied" \
   "$(root nsenter -t "$helper" -m setpriv --reuid "$account" --regid "$account" --clear-groups ls /var/lib/secret 2>&1)"
+expect "nor connect to the service" "Permission denied" \
+  "$(root setpriv --reuid "$account" --regid "$account" --clear-groups python3 -Ic \
+    'import socket; socket.socket(socket.AF_UNIX).connect("/run/secret.socket")' 2>&1)"
 expect "it starts with no variables of others" "" "$(root cat "/proc/$helper/environ" | tr '\0' '\n' | grep -i proxy)"
 began=$(date +%s%N)
 expect "the service still answers during an endless redirect" "enrolled: false" "$(ask status)"
