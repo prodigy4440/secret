@@ -20,6 +20,8 @@ final class PretendTerminal: @unchecked Sendable {
     guard openpty(&ends.0, &ends.1, nil, nil, nil) == 0 else { throw POSIXError(.EIO) }
     (person, own) = ends
     let reader = Thread { [weak self, person] in
+      // Only here, or this could read a newer terminal that got the same number.
+      defer { close(person) }
       var buffer = [UInt8](repeating: 0, count: 4096)
       while true {
         let count = Glibc.read(person, &buffer, buffer.count)
@@ -30,10 +32,8 @@ final class PretendTerminal: @unchecked Sendable {
     self.reader = reader
     reader.start()
   }
-  deinit {
-    close(own)
-    close(person)
-  }
+  /// Ends the reader too.
+  deinit { close(own) }
 
   var terminal: ControllingTerminal { ControllingTerminal(unchecked: dup(own)) }
   /// Everything until now. The text takes a moment to get here, so this sends a mark after it and waits for that.
@@ -45,7 +45,9 @@ final class PretendTerminal: @unchecked Sendable {
     }
     if let mark {
       _ = mark.utf8CString.withUnsafeBytes { write(own, $0.baseAddress, $0.count - 1) }
-      while lock.withLock({ !arrived.contains(mark) }) { usleep(1000) }
+      // The reader does not get there while it waits to type something that nobody asks for any more.
+      let end = Date() + 60
+      while Date() < end, lock.withLock({ !arrived.contains(mark) }) { usleep(1000) }
     }
     return lock.withLock { text }
   }
