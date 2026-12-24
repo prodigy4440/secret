@@ -156,6 +156,9 @@ END
 expect "an installation after all these interruptions" "Version $v_old is installed." "$output"
 expect "and Ctrl-C ends its question" "ended by signal 2" "$output"
 expect "says that there is no security chip" "a passphrase will lock" "$output"
+# With `/`, as systemd would choose, `userdel -r` would delete the whole system.
+home=$(getent passwd secret-service | cut -d: -f6)
+[[ $home = /nonexistent && ! -e $home ]] && ok "the account has no home" || bad "the home of the account is $home"
 [[ $(readlink /usr/local/bin/secret) = "$secret" ]] && ok "the command is on the path" || bad "the command"
 expect "a new user is told what to do" "service enroll $user" "$(as "$secret" service status 2>&1)"
 [[ $(stat -c '%a %U' "$data") = "700 secret-service" ]] && ok "nobody else can open the data" || bad "the data"

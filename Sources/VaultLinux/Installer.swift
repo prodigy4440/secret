@@ -328,10 +328,11 @@ package enum Installer {
   // MARK: Account and key
 
   /// systemd makes both, the same way on every distribution. Does nothing if they are there already.
+  /// Without another home, systemd would take `/`, and `userdel -r` would then delete the whole system.
   private static func prepareAccount() throws {
     try Command.check(
       "/usr/bin/systemd-sysusers",
-      ["--inline", "u \(account) - \"Keeps credentials for secret\"", "g \(group) -"])
+      ["--inline", "u \(account) - \"Keeps credentials for secret\" /nonexistent", "g \(group) -"])
     guard let user = user(account), let own = id(ofGroup: group), user.id != 0, own != 0 else {
       throw Failure("Cannot make the account of the service")
     }
