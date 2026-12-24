@@ -1,0 +1,2 @@
+# Known weaknesses in the libraries of the Linux program that do not matter for it. One in each line: its
+# name in osv.dev, then the reason. LinuxPackages/weaknesses.py fails for all others.

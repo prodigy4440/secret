@@ -127,7 +127,11 @@ case "raw" where arguments.count == 3:
   }
 case "key" where arguments.count == 2:
   _ = secret_drop_group()
-  attempt { print(try ServiceKey.setUp(lockedWith: arguments[1])) }
+  attempt {
+    // Where the simulated chip is. The real program drops every variable.
+    let chip = ProcessInfo.processInfo.environment.filter { $0.key == "SYSTEMD_TPM2_DEVICE" }
+    print(try ServiceKey.setUp(lockedWith: arguments[1], environment: chip))
+  }
 case "enroll" where arguments.count == 3:
   // Makes a vault with this many entries. Needs the same account, folder and key as the service.
   attempt {

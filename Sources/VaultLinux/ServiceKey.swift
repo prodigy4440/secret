@@ -81,10 +81,11 @@ package struct ServiceKey {
     case passphrase(String)
   }
 
-  /// Makes a key that only this computer can open. Needs root. Only tests use another chip or another way
-  /// to lock it.
+  /// Makes a key that only this computer can open. Needs root. Only tests use another chip, which
+  /// `environment` names for systemd, or another way to lock it.
   package static func setUp(
-    at file: URL = file, lockedWith kind: String = "host+tpm2", chip: String = "/dev/tpmrm0"
+    at file: URL = file, lockedWith kind: String = "host+tpm2", chip: String = "/dev/tpmrm0",
+    environment: [String: String] = [:]
   ) throws -> Holder {
     // Replacing it would lose every vault.
     guard !FileManager.default.fileExists(atPath: file.path) else { throw Failure("There is a key already") }
@@ -93,7 +94,8 @@ package struct ServiceKey {
     let options = ["--name=" + name, "--with-key=" + kind, "--tpm2-pcrs="]
     let locked: Data
     do {
-      locked = try Command.check("/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret)
+      locked = try Command.check(
+        "/usr/bin/systemd-creds", ["encrypt"] + options + ["-", "-"], input: secret, environment: environment)
     } catch {
       guard !FileManager.default.fileExists(atPath: chip) else {
         // The passphrase alone would be weaker, so that must not happen by accident.
@@ -105,7 +107,9 @@ package struct ServiceKey {
     }
     // Before it is saved, because a vault may depend on it from then on.
     guard
-      try Command.check("/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked)
+      try Command.check(
+        "/usr/bin/systemd-creds", ["decrypt", "--name=" + name, "-", "-"], input: locked,
+        environment: environment)
         == secret
     else { throw Failure("The new key cannot be opened again") }
     let folder = file.deletingLastPathComponent(), files = DiskFiles()

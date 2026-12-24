@@ -383,7 +383,7 @@ expect "the service starts and answers" "enrolled: false" "$(ask status)"
 expect "secret says so" "The service is running" "$(run "$secret" service status)"
 as "$user" cp "$secret" "$work/user/secret"
 expect "a copy of secret cannot" "without the permission" "$(run "$work/user/secret" list)"
-expect "secret refuses what is missing" "only secret service status works" "$(run "$secret" service install)"
+expect "only an administrator can change the computer" "Only an administrator" "$(run "$secret" service install)"
 expect "secret keeps the variables for a command" "KEPT" \
   "$(run env KEPT=1 "$secret" __complete run --clean-env --keep '')"
 if [[ $(run env "${loaders[@]}" "$secret" service status) = "The service is running"* ]]; then

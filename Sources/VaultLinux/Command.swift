@@ -44,8 +44,10 @@ enum Command {
   }
 
   @discardableResult
-  static func check(_ program: String, _ arguments: [String], input: Data = Data()) throws -> Data {
-    let result = try run(program, arguments, input: input)
+  static func check(
+    _ program: String, _ arguments: [String], input: Data = Data(), environment: [String: String] = [:]
+  ) throws -> Data {
+    let result = try run(program, arguments, input: input, environment: environment)
     guard result.status == 0 else { throw Failed(program: program, errors: result.errors) }
     return result.output
   }
