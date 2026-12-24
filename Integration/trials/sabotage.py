@@ -23,7 +23,6 @@ CASES = {
     "low-integrity": (V + "Pipe.swift", "(A;;FA;;;\\(owner))\"\n    return try Pipe", "(A;;FA;;;\\(owner))S:(ML;;NW;;;LW)\"\n    return try Pipe"),
     "pipe-owner": (C, "if (!owner || !EqualSid(owner, expected))", "if (!owner)"),
     "only-identified": (C, "| SECURITY_IDENTIFICATION,", "| SECURITY_IMPERSONATION,"),
-    "anonymous": (C, "error = found < SecurityIdentification ? ERROR_BAD_IMPERSONATION_LEVEL : token_sid", "error = token_sid"),
     "same-user": (V + "PipeHost.swift", "(try? pipe.caller())?.sid == caller.sid", "(try? pipe.caller()) != nil"),
     "size": (V + "Pipe.swift", "guard 1...limit ~= count", "guard count > 0"),
     "size-zero": (V + "Pipe.swift", "guard 1...limit ~= count", "guard 0...limit ~= count"),
@@ -40,7 +39,7 @@ CASES = {
     "special-names": (V + "WindowsFiles.swift", "    guard !name.isEmpty, name.utf16.count <= 200,", "    if !name.isEmpty { return true }\n    guard !name.isEmpty, name.utf16.count <= 200,"),
     "folder-access": (V + "WindowsFiles.swift", "\"O:\\(owner)D:P(A;OICI;FA;;;SY)", "\"O:\\(owner)D:P(A;OICI;FR;;;BU)(A;OICI;FA;;;SY)"),
     "file-access": (V + "WindowsFiles.swift", "\"O:\\(owner)D:P(A;;FA;;;SY)", "\"O:\\(owner)D:P(A;;FR;;;BU)(A;;FA;;;SY)"),
-    "tries-again": (V + "WindowsFiles.swift", "var tries = 40", "var tries = 2"),
+    "tries-again": (V + "WindowsFiles.swift", "for _ in 1..<max(tries, 2) {", "for _ in 0..<0 {"),
     "exportable-key": (C, "NCRYPT_EXPORT_POLICY_PROPERTY, 0)", "NCRYPT_EXPORT_POLICY_PROPERTY, 3)"),
     "shell-age": (V + "WindowsComputer.swift", "shell.started <= own.started, ", ""),
     "broken-client": (V + "PipeClient.swift", "      isBroken = true\n", ""),
@@ -52,14 +51,15 @@ CASES = {
     "hello-own-account": (V + "Setup.swift", "guard isOwn else", "guard isOwn || true else"),
     "copied-keys": (V + "Setup.swift", "& 0x08 == 0 else", "& 0x08 != 1 else"),
     "one-setup": (V + "Setup.swift", "      return !isBusy\n", "      return true\n"),
-    "last-confirmation": (V + "Setup.swift", "guard answer == .confirmed else", "guard answer != nil else", V + "Setup.swift", "let answer = try shown.ask(", "let answer = try? shown.ask("),
+    "last-confirmation": (V + "Setup.swift", "guard answer == .confirmed else { throw Denied(\"Nothing was changed\") }", "_ = answer", V + "Setup.swift", "let answer = try shown.ask(", "let answer = try? shown.ask("),
     "persons-only": (C, "if (!error && kind != SidTypeUser) error = ERROR_NO_SUCH_USER;", ""),
     "one-question": (V + "Questions.swift", "      isBusy = true\n", ""),
     "closed-client": (V + "Questions.swift", "    its?.cancel()\n", ""),
-    "stopped-questions": (V + "PipeHost.swift", "    questions.stop()\n", ""),
     "hidden-signs": (V + "Screen.swift", "        return \"\\u{fffd}\"", "        return String(scalar)"),
     "administrator-warning": (V + "Setup.swift", "(isOwn ? AdministratorWarning.text + \"\\n\\n\" : \"\")", "\"\""),
     "key-window-warning": (V + "Setup.swift", 'text: start + KeyWindowWarning.text + "\\n\\n"', "text: start"),
+    "more-pipes-full": (V + "Pipe.swift", "(A;;0x120083;;;\\(clients", "(A;;0x12019f;;;\\(clients"),
+    "crash-both": (C, " | SEM_NOGPFAULTERRORBOX", "", C, "if (FAILED(WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP))) return ERROR_NOT_SUPPORTED;", ""),
     "small-pipe": (L, "(A;;0x120083;;;S-1-5-80-1366947917-4160540863-4181564779-3323764380-959008761)", "(A;;0x120083;;;AU)"),
     "small-rights": (L, "if (!check_rights()) return ERROR_ACCESS_DENIED;", "check_rights();"),
     "small-first": (L, "(win_text)access, 1, &next)", "(win_text)access, 0, &next)"),
@@ -83,7 +83,7 @@ CASES = {
 if sys.argv[1] == "list":
     import json
     print(json.dumps([{"name": n, "part": "screen" if c[0] in (L, S) or "WebAuthn" in c[0] else "service"} for n, c in CASES.items()]))
-else:
+elif not sys.argv[1].startswith("nothing"):
     case = CASES[sys.argv[1]]
     for path, old, new in (case[i:i + 3] for i in range(0, len(case), 3)):
         text = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
