@@ -17,7 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025, windows-11-arm]
-        attacker: [same, other]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -30,19 +29,15 @@ jobs:
           set kind=64
           if "%PROCESSOR_ARCHITECTURE%"=="ARM64" set kind=arm64
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars%kind%.bat"
-          for %%f in (screen identity) do cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\%%f.c /Fe:%%f.exe user32.lib gdi32.lib advapi32.lib wtsapi32.lib secur32.lib ole32.lib d3d11.lib dxgi.lib uuid.lib || exit /b 1
+          cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\identity.c user32.lib advapi32.lib secur32.lib || exit /b 1
       - name: Identity
-        if: always() && matrix.attacker == 'other'
+        if: always()
         shell: powershell
         run: Integration/trials/identity.ps1 -Program identity.exe
       - name: Hello
-        if: always() && matrix.attacker == 'other'
-        shell: powershell
-        run: Integration/trials/hello-attack.ps1
-      - name: Screen
         if: always()
         shell: powershell
-        run: Integration/trials/screen.ps1 -Program screen.exe -Attacker ${{ matrix.attacker }}
+        run: Integration/trials/hello-attack.ps1
   windows:
     # Not while a trial is being worked on.
     if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
@@ -50,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         # The shared part takes long, because each file is really put on the disk.
-        part: [service, vault]
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen"]' || '["service", "screen", "vault"]') }}
     runs-on: windows-2022
     timeout-minutes: 35
     defaults:
@@ -82,3 +77,29 @@ jobs:
         shell: powershell
         run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
         timeout-minutes: 15
+      - name: Build what stands in for the person, the key and the attacker
+        if: matrix.part == 'screen'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          mkdir programs pictures
+          set how=/nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
+          set libraries=user32.lib gdi32.lib advapi32.lib wtsapi32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib uuid.lib
+          cl %how% Integration\windows-screen\person.c /Fe:programs\person.exe %libraries% || exit /b 1
+          cl %how% Integration\windows-screen\attack.c /Fe:programs\attack.exe %libraries% || exit /b 1
+          cl %how% /LD Integration\windows-screen\stand-in.c /Fe:programs\secret-stand-in.dll user32.lib bcrypt.lib /link /DEF:Integration\windows-screen\stand-in.def || exit /b 1
+          cl %how% /DSECRET_STAND_IN /ISources\WindowsCalls\include Sources\SecretScreen\*.c Sources\WindowsCalls\*.c /Fe:programs\secret-screen-test.exe %libraries% kernel32.lib ncrypt.lib comctl32.lib imm32.lib || exit /b 1
+      - name: Ask on the separate screen, and attack it
+        if: matrix.part == 'screen'
+        shell: powershell
+        run: |
+          $built = swift build -c release --show-bin-path
+          Integration/windows-screen.ps1 -Program "$built\windows-check.exe" -Screen "$built\secret-screen.exe" -Programs "$PWD\programs" -Pictures "$PWD\pictures"
+        timeout-minutes: 20
+      # Made-up questions only.
+      - if: always() && matrix.part == 'screen'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 3

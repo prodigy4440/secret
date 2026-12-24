@@ -1,0 +1,8 @@
+EXPORTS
+  WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable
+  WebAuthNGetCancellationId
+  WebAuthNCancelCurrentOperation
+  WebAuthNFreeCredentialAttestation
+  WebAuthNFreeAssertion
+  WebAuthNAuthenticatorMakeCredential
+  WebAuthNAuthenticatorGetAssertion

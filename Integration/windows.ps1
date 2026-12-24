@@ -8,34 +8,9 @@ param(
   [string]$Key
 )
 $ErrorActionPreference = 'Stop'
-$service = 'SecretVault'
-$sid = 'S-1-5-80-1366947917-4160540863-4181564779-3323764380-959008761'
-$data = "$env:ProgramData\$service"
-$installed = "$env:ProgramFiles\SecretVaultCheck"
+. "$PSScriptRoot\windows-tools.ps1"
 $shared = 'C:\SecretVaultShared'
-$script:failures = 0
 
-function Result([string]$name, [bool]$good, [string]$note) {
-  if (-not $good) { $script:failures++ }
-  Write-Output ('{0} {1}{2}' -f $(if ($good) { 'ok     ' } else { 'FAILED ' }), $name, $(if ($note) { " ($note)" }))
-}
-# The attack must fail, and for the right reason. Otherwise a broken test would look like protection.
-function Refused([string]$name, [string]$reason, [scriptblock]$attack) {
-  try { $null = & $attack } catch {
-    $error1 = $_.Exception
-    while ($error1.InnerException) { $error1 = $error1.InnerException }
-    $text = '{0}: {1}' -f $error1.GetType().Name, $error1.Message.Trim()
-    return Result $name ($text -match $reason) $text
-  }
-  Result $name $false 'it worked'
-}
-function Until([scriptblock]$condition, [int]$seconds = 60) {
-  $end = (Get-Date).AddSeconds($seconds)
-  while (-not (& $condition)) {
-    if ((Get-Date) -gt $end) { throw "Nothing happened for $seconds seconds: $condition" }
-    Start-Sleep -Milliseconds 100
-  }
-}
 function Signal([string]$name) { New-Item -ItemType File -Force "$shared\$name" | Out-Null }
 function Client([string]$command) { (& "$installed\windows-check.exe" $command) -join "`n" }
 
@@ -238,7 +213,7 @@ if ($As -eq 'flooder') {
   Signal 'flooded'
   # Goes on while the other user works.
   [Calls]::Flood($service)
-  $time = Measure-Command { Until { Test-Path "$shared\stop-flooding" } 240 }
+  $time = Measure-Command { Until { Test-Path "$shared\stop-flooding" } 600 }
   [Calls]::Stop = $true
   Result 'went on fast' ([Calls]::Opened -gt 1000) "$([Calls]::Opened) opened, $([Calls]::Refused) refused in $([int]$time.TotalSeconds) s"
   exit $script:failures
@@ -411,72 +386,18 @@ function Finish-As($process, [string]$role, [int]$seconds = 300) {
   Get-Content "$shared-$role-errors.txt" | Write-Output
   Result "$role finished" ($done -and $process.ExitCode -eq 0 -and $text.Count -gt 0) "exit code $($process.ExitCode)"
 }
-function Service-Starts {
-  $script:begun = Get-Date
-  & sc.exe start $service | Out-Null
-  Until { (Get-Service $service).Status -in 'Running', 'Stopped' } 60
-  (Get-Service $service).Status -eq 'Running'
-}
-function Set-Service-Words([string]$words) {
-  & sc.exe config $service binPath= "\`"$installed\windows-check.exe\`" $words" | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "sc.exe config: $LASTEXITCODE" }
-}
-function Why-Not {
-  if ((Get-Service $service).Status -eq 'Running') { return 'running' }
-  $last = Get-WinEvent -MaxEvents 1 -ErrorAction SilentlyContinue -FilterHashtable @{
-    LogName = 'Application'; ProviderName = $service; StartTime = $script:begun
-  }
-  "error $((Get-CimInstance Win32_Service -Filter "Name='$service'").ExitCode): $($last.Message)"
-}
-function Stop-It {
-  & sc.exe stop $service | Out-Null
-  Until { (Get-Service $service).Status -eq 'Stopped' } 60
-}
-
-function Refuses-To-Start([string]$name, [int]$code, [string]$reason) {
-  $started = Service-Starts
-  $why = Why-Not
-  Result $name (-not $started -and $why -match "^error ${code}: .*$reason") $why
-  if ($started) { Stop-It }
-}
-
 Write-Output '--- This computer'
 Write-Output "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
 try { Get-Tpm | Select-Object TpmPresent, TpmReady, TpmEnabled | Format-List | Out-String | Write-Output } catch { "Get-Tpm: $_" }
 Write-Output (& $Program chip)
 
 Write-Output '--- Install'
-New-Item -ItemType Directory $installed | Out-Null
-Copy-Item $Program, $PSCommandPath $installed
-# Swift's own libraries, which an installer will bring along.
-Copy-Item "$(Split-Path (Get-Command swiftCore.dll).Source)\*.dll" $installed
-# So that Windows' log shows the text of an error. The installer will do the same.
-$log = "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$service"
-New-Item $log | Out-Null
-New-ItemProperty $log EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' | Out-Null
-New-ItemProperty $log TypesSupported -PropertyType DWord -Value 7 | Out-Null
+Install-Files $Program "$PSScriptRoot\windows-tools.ps1" $PSCommandPath
 New-Item -ItemType Directory $shared | Out-Null
 & icacls.exe $shared /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-
-# Protected from its first moment. It must not exist yet, because any user can make one there first.
-if (Test-Path $data) { throw "$data exists already" }
-$access = New-Object Security.AccessControl.DirectorySecurity
-$access.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$sid)")
-[IO.Directory]::CreateDirectory($data, $access) | Out-Null
-
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-New-Service $service -StartupType Manual -BinaryPathName "`"$installed\windows-check.exe`" service software $me" | Out-Null
-& sc.exe config $service obj= "NT SERVICE\$service" | Write-Output
-& sc.exe sidtype $service restricted | Write-Output
-& sc.exe privs $service SeChangeNotifyPrivilege | Write-Output
-
-$random = New-Object byte[] 24
-[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
-$password = New-Object Security.SecureString
-foreach ($c in ('aA1!' + [Convert]::ToBase64String($random)).ToCharArray()) { $password.AppendChar($c) }
-New-LocalUser $user -Password $password | Out-Null
-Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
-$credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$user", $password)
+Install-Service "service software $me"
+$credential = New-User $user
 
 Write-Output '--- Before the service starts'
 $squatter = Start-As 'squatter'
@@ -535,7 +456,7 @@ $good = 0
 $time = Measure-Command {
   foreach ($i in 1..20) { if ((Client 'list') -eq 'entries: made-up/entry') { $good++ } }
 }
-Result 'another user can work during a flood' ($good -eq 20) "$good of 20 in $([int]$time.TotalSeconds) s"
+Result 'another user can work during a flood' ($good -eq 20 -and $time.TotalSeconds -lt 120) "$good of 20 in $([int]$time.TotalSeconds) s"
 Signal 'stop-flooding'
 Finish-As $flooder 'flooder'
 Result 'the service still runs' ((Get-CimInstance Win32_Service -Filter "Name='$service'").ProcessId -eq $number)
@@ -628,7 +549,7 @@ function Crash([scriptblock]$start) {
     while (-not $stream) {
       try { $stream = New-Object IO.FileStream($file.FullName, 'Open', 'Read', 'ReadWrite, Delete') } catch {
         if (-not (Test-Path -LiteralPath $file.FullName)) { break }
-        if ((Get-Date) -gt $end) { throw }
+        if ((Get-Date) -gt $end) { $found += 'UNREADABLE'; break }
         Start-Sleep -Milliseconds 500
       }
     }
