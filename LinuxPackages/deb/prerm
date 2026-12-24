@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# Credentials stay. An update keeps everything until the new version is set up.
+case "$1" in
+  remove) /usr/libexec/secret/package/secret service package-remove ;;
+esac

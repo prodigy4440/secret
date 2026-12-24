@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# The files in use are not part of the package, so that an update that fails can go back.
+case "$1" in
+  configure | abort-remove) /usr/libexec/secret/package/secret service package-install ;;
+esac

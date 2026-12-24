@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+# Not even a purge deletes credentials, because nobody can be asked here and nothing could bring them back.
+if [ "$1" = purge ] && [ -d /var/lib/secret/users ]; then
+  echo "The credentials in /var/lib/secret stay, encrypted. A new installation finds them."
+  echo "To delete them for ever, for every user of this computer, run"
+  echo "  sudo rm -r /var/lib/secret /etc/credstore.encrypted/secret.index-key"
+fi
