@@ -29,7 +29,7 @@ jobs:
         part: [service, screen, install, vault]
         kind: [amd64, arm64]
     runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
-    timeout-minutes: 45
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -115,7 +115,7 @@ jobs:
         if: matrix.part == 'install'
         shell: powershell
         run: Integration/windows-install.ps1 -Program "$PWD\old" -Packages "$PWD\packages" -Person "$PWD\programs\person.exe"
-        timeout-minutes: 30
+        timeout-minutes: 20
       # Made-up questions only.
       - if: always() && matrix.part == 'screen'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -130,7 +130,7 @@ jobs:
       matrix:
         kind: [amd64, arm64]
     runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
-    timeout-minutes: 45
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
