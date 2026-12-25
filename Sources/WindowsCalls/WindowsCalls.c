@@ -627,7 +627,8 @@ uint32_t win_key_available(win_text provider) {
   NCRYPT_PROV_HANDLE handle;
   uint32_t error = open_provider(provider, &handle);
   if (error) return error;
-  error = NCryptIsAlgSupported(handle, BCRYPT_RSA_ALGORITHM, NCRYPT_SILENT_FLAG);
+  // Without NCRYPT_SILENT_FLAG. The provider of security chips refuses it here, though not when it makes a key.
+  error = NCryptIsAlgSupported(handle, BCRYPT_RSA_ALGORITHM, 0);
   NCryptFreeObject(handle);
   return error;
 }
