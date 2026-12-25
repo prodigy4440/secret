@@ -376,7 +376,10 @@ package final class Service: @unchecked Sendable {
   private func locked<Answer>(knowing found: [UserID: Bool?], _ work: () -> Answer) -> Answer {
     lock.withLock {
       answers = found
-      defer { answers = [:] }
+      defer {
+        answers = [:]
+        endForgottenVisits()
+      }
       dropExpired()
       endIfAway()
       return work()
@@ -497,6 +500,7 @@ package final class Service: @unchecked Sendable {
     switch message {
     case .cancel:
       refuse(peer)
+      endVisits(askedBy: peer)
       return .now(.done)
     case .proof where pending[peer]?.isForAgent == true:
       refuse(peer)
@@ -583,6 +587,10 @@ package final class Service: @unchecked Sendable {
       if case .openInBrowser(let login, let browser) = request {
         try checkNames(request)
         return try openPage(request, login: login, in: browser, from: peer)
+      }
+      if case .use(let use) = request, use.how.isSignIn {
+        return use.how == .signIn
+          ? try signIn(request, use, from: peer) : .now(try askForCode(request, use, from: peer))
       }
       if let reply = try answer(request, from: peer) { return .now(reply) }
       return .now(try ask(request, from: peer))
@@ -1254,13 +1262,13 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private func checkRefusals(_ uid: UserID, ofAgents: Bool = false) throws {
+  func checkRefusals(_ uid: UserID, ofAgents: Bool = false) throws {
     guard !(ofAgents ? agentRefusals : refusals).isPaused(uid: uid, now: uptime()) else {
       throw Denied("Too many refused approvals. Try again in a minute")
     }
   }
 
-  private func checkPrompts(_ uid: UserID, ofAgents: Bool = false) throws {
+  func checkPrompts(_ uid: UserID, ofAgents: Bool = false) throws {
     try checkRefusals(uid, ofAgents: ofAgents)
     let waiting = pending.filter { $0.key.uid == uid && !$0.value.isFree && $0.value.isForAgent == ofAgents }
     guard waiting.count < Self.maximumWaiting else {
@@ -1274,7 +1282,7 @@ package final class Service: @unchecked Sendable {
   }
 
   /// Checks a request and prepares its prompt. Changes no entry.
-  private func ask(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage {
+  func ask(_ request: ServiceRequest, from peer: Peer) throws -> ServiceMessage {
     let now = uptime()
     let canBeFree = try request.use?.followsMode == true && vault.isSealed(uid: peer.uid)
     var isForAgent = false
@@ -1296,7 +1304,7 @@ package final class Service: @unchecked Sendable {
         fingerprints = [found.hash]
       } else {
         if case .use(let use) = request { grant = try self.grant(for: use, uid: peer.uid) }
-        var names = grant.map { [$0.name] } ?? request.names(existing: true)
+        var names = grant.map { [$0.entry(for: request)] } ?? request.names(existing: true)
         if case .export(let login, _, _) = request {
           let all = try vault.all(uid: peer.uid)
           // What was set aside would otherwise hold up every backup.
@@ -1344,10 +1352,11 @@ package final class Service: @unchecked Sendable {
     var problem: DamagedEntry?
     if case .deleteDamaged(let id) = request { problem = try vault.problem(id: id, uid: peer.uid) }
     let isIncomplete = request.dependsOnLimits && entries.contains { !$0.isComplete }
+    let signIn = try grant.flatMap { try signInPrompt(request, $0, entries, from: peer) }
     var text =
       (warned ? "REPEAT: earlier result unknown. " : "")
       + (isIncomplete ? "LIMITS AND PROGRAMS UNKNOWN: " : "")
-      + (problem.flatMap(Self.prompt)
+      + (problem.flatMap(Self.prompt) ?? signIn
         ?? request.prompt(
           damaged: damaged, grant: grant, entries: entries.map(\.details), free: isFree ? [] : free,
           limits: limits, isIncomplete: isIncomplete, notices: notices, alerts: alerts,
@@ -1872,6 +1881,9 @@ package final class Service: @unchecked Sendable {
         openSessions(waiting, from: peer)
         return .later(work)
       }
+      if case .use(let use) = request, use.how.isSignIn {
+        return .later(try startFilling(waiting, key: keys[0], from: peer))
+      }
       let reply = try perform(waiting, keys: keys, uid: peer.uid)
       _ = try Wire.encode(reply)
       openSessions(waiting, from: peer)
@@ -2163,7 +2175,7 @@ package final class Service: @unchecked Sendable {
     return text
   }
 
-  private func logRejected(
+  func logRejected(
     _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: UserID
   ) {
     // Counts lines, because one request can name 64 entries. The daily limit keeps older history
@@ -2175,7 +2187,7 @@ package final class Service: @unchecked Sendable {
     let total = old?.day == day ? old!.total : 0
     let left = min(60 - count, 1000 - total)
     guard left > 0 else { return }
-    let all = grant.map { [$0.name] } ?? request.names
+    let all = grant.map { [$0.entry(for: request)] } ?? request.names
     let names = (all.isEmpty ? ["service"] : all).prefix(left)
     rejected[uid] = (minute, count + names.count, day, total + names.count)
     try? vault.record(request.action(grant), Array(names), result, uid: uid)
@@ -2207,7 +2219,7 @@ package final class Service: @unchecked Sendable {
   package func record(
     _ request: ServiceRequest, grant: AccessRule? = nil, _ result: String, uid: UserID
   ) throws {
-    let names = grant.map { [$0.name] } ?? request.names
+    let names = grant.map { [$0.entry(for: request)] } ?? request.names
     try vault.record(
       request.action(grant), names.isEmpty ? ["service"] : names, result, uid: uid)
   }
@@ -2314,7 +2326,7 @@ extension ServiceRequest {
   package var usesWeb: Bool {
     switch self {
     case .broker: return true
-    case .use(let use): return use.how != .code
+    case .use(let use): return use.how != .code && !use.how.isSignIn
     default: return false
     }
   }
@@ -2395,6 +2407,9 @@ extension ServiceRequest {
       case .fetch: return "\(label)/fetch"
       case .act: return "\(label)/act" + (grant?.action.map { "/\($0.name)" } ?? "")
       case .code: return "\(label)/otp"
+      case .signIn, .signInCode:
+        return "\(label)/sign-in" + (use.how == .signIn ? "" : "-code")
+          + (grant?.browser.map { "/\($0)" } ?? "")
       }
     case .list: return "list"
     case .check: return "check"
@@ -2499,6 +2514,8 @@ extension ServiceRequest {
       case .check, .fetch: return grant?.usePrompt ?? ""
       case .act(let choices): return grant?.actPrompt(Action.describe(choices)) ?? ""
       case .code: return grant?.codePrompt ?? ""
+      // Depends on the page, so `signInPrompt` says it.
+      case .signIn, .signInCode: return ""
       }
     case .read(_, .move): return "move \(list) to the login Keychain"
     case .moveIn(let names, _):
@@ -2548,7 +2565,7 @@ extension ServiceRequest {
   }
 
   /// Counts bytes, because one visible character can hide thousands of combining marks.
-  private static func short(_ text: String) -> String {
+  static func short(_ text: String) -> String {
     let text = text.replacingOccurrences(of: "\"", with: "'", options: .literal)
     var result = String.UnicodeScalarView()
     var size = 0

@@ -9,6 +9,10 @@ extension AccessRule {
     case .otp:
       return "Allow \(Words.agent(agent)) to ask for sign-in codes of \(name), which it will see, "
         + "in \(workspace.path)\(until). Asks every time"
+    case .signIn:
+      return
+        "Allow \(Words.agent(agent)) to sign in to \(login) in the browser \"\(browser ?? "")\", without "
+        + "seeing the password or code, in \(workspace.path)\(until). Asks every time"
     case .metadata: scope = "see the name only of \(name)"
     case .check: scope = "check \(url ?? "") using \(name)"
     case .fetch:
@@ -32,6 +36,28 @@ extension AccessRule {
   /// Text for the approval prompt before each code. The folder can be long, so it comes last.
   package var codePrompt: String {
     "Give \(Words.agent(agent)) the current code for \(name), which it will see, in \(workspace.path)"
+  }
+
+  /// The name that the agent uses for a sign-in.
+  package var login: String { Login(password: name)?.name ?? name }
+
+  /// Text for the approval prompt before a password is filled in at this site.
+  func signInPrompt(at places: [String], username: String?, opensOthers: Bool) -> String {
+    "Sign in to \(login)" + (username.map { " as \"\(ServiceRequest.short($0))\"" } ?? "")
+      + " at \(Self.text(places))"
+      + " for \(Words.agent(agent)), in the browser \"\(browser ?? "")\""
+      + (opensOthers ? ". Other sites that use this sign-in open too" : "") + ". Folder: \(workspace.path)"
+  }
+
+  /// The first is where the page is.
+  private static func text(_ places: [String]) -> String {
+    places[0]
+      + (places.count > 1 ? ", which can send it to \(places.dropFirst().joined(separator: " or "))" : "")
+  }
+
+  func signInCodePrompt(at places: [String]) -> String {
+    "Fill in the current code for \(login) at \(Self.text(places)) for \(Words.agent(agent)), which does not see it, "
+      + "in the browser \"\(browser ?? "")\". Folder: \(workspace.path)"
   }
 
   /// Everything the user should read before allowing a change.
@@ -59,7 +85,7 @@ extension AccessRule {
   package func summary(at now: Date) -> GrantSummary {
     GrantSummary(
       id: id, agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
-      kind: kind, fields: fields, action: action?.name, definition: action?.definition,
+      kind: kind, fields: fields, action: action?.name, definition: action?.definition, browser: browser,
       expires: expires.map { $0.formatted(.iso8601) },
       expired: !active(at: now), agentVerified: Words.agentVerified)
   }
@@ -77,6 +103,7 @@ package struct GrantSummary: Encodable {
   let fields: FieldList?
   let action: String?
   let definition: String?
+  let browser: String?
   package let expires: String?
   let expired: Bool
   /// Present only for a grant that the isolated service holds.

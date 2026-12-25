@@ -12,6 +12,8 @@ let usage = """
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
                       \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
+  \(mac("secret access allow AGENT LOGIN --sign-in --browser NAME [--expires 1h..30d]"))\
+  \(mac("                                       Let an agent ask you to sign in to a site for it"))\
   \(notMac("secret approve                         Read what an agent asks for, and approve or refuse this one use"))\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
@@ -58,7 +60,8 @@ let usage = """
   secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
   secret login edit NAME --start HTTPS_URL [--sign-in HTTPS_URL]...
                                          Where the password may be filled in. --start "" removes it
-  \(mac("secret browser install                 Let Chrome start secret, and say how to add the extension"))\
+  \(mac("secret browser install [--user-data-dir FOLDER]"))\
+  \(mac("                                       Let Chrome start secret, and say how to add the extension"))\
   \(mac("secret browser pair --name NAME        Connect one browser profile, after you click the extension there"))\
   \(mac("secret browser list | remove NAME | remove --all"))\
   \(mac("secret browser check LOGIN --browser NAME"))\

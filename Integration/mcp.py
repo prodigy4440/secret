@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -41,7 +42,8 @@ with subprocess.Popen(["./secret", "mcp"], stdin=subprocess.PIPE, stdout=subproc
     assert send("initialize", {"protocolVersion": "2025-11-25"})["result"]["protocolVersion"] == "2025-11-25"
     send("notifications/initialized", notify=True)
     names = {t["name"] for t in send("tools/list")["result"]["tools"]}
-    assert names == {"secret_list", "secret_lock", "secret_check", "secret_fetch", "secret_act", "secret_otp"}
+    assert names == {"secret_list", "secret_lock", "secret_check", "secret_fetch", "secret_act", "secret_otp"} | (
+        {"secret_sign_in"} if sys.platform == "darwin" else set())
     assert call("get")["isError"]
     assert call("secret_list", agent="claude")["isError"]
     listed = json.loads(call("secret_list")["content"][0]["text"])

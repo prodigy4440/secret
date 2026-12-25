@@ -7,6 +7,7 @@ struct AllowRequest: Equatable {
   let kind: AccessRule.Kind
   let fields: FieldList?
   let action: Action?
+  var browser: String?
   let minutes: Int
   let lifetime: TimeInterval
 }
@@ -18,12 +19,16 @@ extension AllowRequest {
     guard kind != .otp || EntryKind(rule: policy) == .code else {
       throw Failure("\(name) is not an authenticator code")
     }
-    let url = try kind == .metadata || kind == .otp ? nil : action?.url ?? endpoint(policy).absoluteString
+    guard kind != .signIn || EntryKind(rule: policy) == .password else {
+      throw Failure("\(name) is not the password of a login")
+    }
+    let url =
+      try [.metadata, .otp, .signIn].contains(kind) ? nil : action?.url ?? endpoint(policy).absoluteString
     // Whole seconds keep the stored, displayed and enforced times the same.
     let created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     let rule = AccessRule(
       id: UUID(), agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
-      kind: kind, fields: fields, action: action, created: created,
+      kind: kind, fields: fields, action: action, browser: browser, created: created,
       expires: created.addingTimeInterval(lifetime))
     try rule.validateRule()
     return rule
@@ -52,8 +57,9 @@ func parseAllow(
   _ args: [String], read: (String) throws -> Data = readActionFile
 ) throws -> AllowRequest {
   guard args.count >= 2, let agent = Client(rawValue: args[0]) else { throw Failure(usage) }
-  let name = args[1]
+  var name = args[1]
   try validate(name)
+  var browser: String?
   var kind = AccessRule.Kind.metadata
   var fields: FieldList?
   var minutes = 0
@@ -63,11 +69,12 @@ func parseAllow(
   var rest = args.dropFirst(2)
   while let option = rest.popFirst() {
     guard seen.insert(option).inserted else { throw Failure("Repeated option \(option)") }
-    if option == "--broker" || option == "--otp" {
-      kind = option == "--otp" ? .otp : .check
+    if let flag = ["--broker": AccessRule.Kind.check, "--otp": .otp, "--sign-in": .signIn][option] {
+      kind = flag
       continue
     }
-    guard ["--fetch", "--action", "--minutes", "--expires"].contains(option), let value = rest.popFirst()
+    guard ["--fetch", "--action", "--browser", "--minutes", "--expires"].contains(option),
+      let value = rest.popFirst()
     else { throw Failure(usage) }
     switch option {
     case "--fetch":
@@ -76,6 +83,9 @@ func parseAllow(
     case "--action":
       kind = .action
       action = try Action(file: read(value))
+    case "--browser":
+      try Browser.check(name: value)
+      browser = value
     case "--minutes":
       guard let number = Int(value), (0...15).contains(number) else {
         throw Failure("Use 0–15 minutes")
@@ -84,11 +94,18 @@ func parseAllow(
     default: lifetime = try parseLifetime(value)
     }
   }
-  guard seen.intersection(["--broker", "--fetch", "--action", "--otp"]).count <= 1 else {
-    throw Failure("Choose one of --broker, --fetch, --action or --otp")
+  guard seen.intersection(["--broker", "--fetch", "--action", "--otp", "--sign-in"]).count <= 1 else {
+    throw Failure("Choose one of --broker, --fetch, --action, --otp or --sign-in")
+  }
+  guard (kind == .signIn) == (browser != nil) else {
+    throw Failure("Use --sign-in and --browser NAME together")
+  }
+  if kind == .signIn {
+    try Login.check(name: name)
+    name = Login(name: name).password
   }
   guard !kind.isShort || lifetime ?? 0 <= AccessRule.shortLifetime else {
-    throw Failure("Access to actions and codes lasts 30 days at most")
+    throw Failure("Access to actions, codes and sign-ins lasts 30 days at most")
   }
   guard !seen.contains("--minutes") || kind == .check || kind == .fetch else {
     throw Failure("Use --minutes with --broker or --fetch")
@@ -97,7 +114,7 @@ func parseAllow(
     throw Failure("Production credentials need approval every time")
   }
   return AllowRequest(
-    agent: agent, name: name, kind: kind, fields: fields, action: action, minutes: minutes,
+    agent: agent, name: name, kind: kind, fields: fields, action: action, browser: browser, minutes: minutes,
     lifetime: lifetime ?? (kind.isShort ? 7 : 30) * 86400)
 }
 

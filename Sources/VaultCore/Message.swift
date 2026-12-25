@@ -150,6 +150,11 @@ package struct GrantUse: Codable, Equatable {
     case act(choices: [String: Action.Value])
     /// The current code of an authenticator. The agent sees it.
     case code
+    /// Fills in a username and password in a tab that the agent does not control. Then, if the site asks for
+    /// it, the code, on the same connection.
+    case signIn, signInCode
+
+    var isSignIn: Bool { self == .signIn || self == .signInCode }
   }
   package let grant: UUID
   package let agent: Client
@@ -264,6 +269,7 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case browserTask(BrowserTask)
   case browsers([BrowserStatus], offer: Data?)
   case page(PageFound)
+  case signIn(SignInResult)
   case done
   case failed(String, denied: Bool)
 }

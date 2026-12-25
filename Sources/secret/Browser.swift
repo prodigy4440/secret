@@ -9,12 +9,13 @@ extension Places {
   func browser(_ args: [String]) throws {
     guard hasLoginKeychain else { throw Failure("Browsers can only be connected on a Mac for now") }
     switch (args.first ?? "", args.count) {
-    case ("install", 1):
+    case ("install", 1),
+      ("install", 3) where args.count == 1 || args[1] == "--user-data-dir":
       #if os(macOS)
         guard try client() != nil else {
           throw Failure("This needs the service. Run secret service install")
         }
-        try BrowserHelper.install()
+        try BrowserHelper.install(userData: args.count == 3 ? URL(fileURLWithPath: args[2]) : nil)
       #else
         throw Failure(usage)
       #endif
@@ -61,7 +62,7 @@ extension Places {
 
   static func describe(_ page: PageFound) -> String {
     let fields = page.fields.map {
-      ["username": "username", "password": "password", "code": "code"][$0.rawValue]!
+      $0.rawValue
     }
     .joined(separator: ", ")
     switch (page.place, page.forms) {
@@ -154,9 +155,7 @@ extension Places {
       try write(["type": "ready"])
       while true {
         guard case .browserTask(let task) = try ask(.wait) else { continue }
-        try write([
-          "type": "open", "id": task.id.uuidString, "start": task.sites.start, "signIn": task.sites.signIn,
-        ])
+        try write(Self.message(task))
         guard let report = try next("report") else { return }
         guard report["id"] as? String == task.id.uuidString else { throw Self.unexpected }
         // Whoever asked may have given up by now, which is no reason to stop.
@@ -164,14 +163,31 @@ extension Places {
       }
     }
 
+    static func message(_ task: BrowserTask) -> JSON {
+      var message: JSON = ["id": task.id.uuidString]
+      switch task.step {
+      case .open(let sites, let keeps):
+        message.merge(["type": "open", "start": sites.start, "signIn": sites.signIn, "keep": keeps]) { $1 }
+      case .fill(let fill):
+        let values = fill.values.map { ["field": $0.field.rawValue, "text": $0.text] }
+        message.merge(["type": "fill", "address": fill.address, "target": fill.target, "values": values]) {
+          $1
+        }
+      case .close: message["type"] = "close"
+      }
+      return message
+    }
+
     static func report(_ message: JSON) throws -> BrowserReport {
+      if message["closed"] as? Bool == true { return .closed }
       if let problem = (message["problem"] as? String).flatMap(BrowserReport.Problem.init) {
-        return .problem(problem)
+        return .problem(problem, submitted: message["submitted"] as? Bool ?? false)
       }
       guard let address = message["address"] as? String, let forms = message["forms"] as? Int,
-        let fields = message["fields"] as? [String]
+        let fields = message["fields"] as? [String], let target = message["target"] as? String
       else { throw unexpected }
-      return .page(address: address, forms: forms, fields: fields.compactMap(BrowserReport.Field.init))
+      return .page(
+        address: address, forms: forms, fields: fields.compactMap(BrowserReport.Field.init), target: target)
     }
 
     private static let unexpected = Failure("Unexpected message from the browser")
@@ -211,13 +227,25 @@ extension Places {
 
     // MARK: Setup
 
-    static func install(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws {
+    /// `userData` is for a Chrome that was started with `--user-data-dir`. It looks for helpers only there.
+    static func install(
+      home: URL = FileManager.default.homeDirectoryForCurrentUser, userData: URL? = nil
+    ) throws {
       let files = home.appendingPathComponent(".local/share/secret/extension")
       guard FileManager.default.fileExists(atPath: files.appendingPathComponent("manifest.json").path) else {
         throw Failure("The extension is missing at \(files.path). Install secret again")
       }
-      let folder = home.appendingPathComponent(
-        "Library/Application Support/Google/Chrome/NativeMessagingHosts", isDirectory: true)
+      if let userData {
+        // Chrome writes it on the first start. A single profile inside the folder has none.
+        guard FileManager.default.fileExists(atPath: userData.appendingPathComponent("Local State").path)
+        else {
+          throw Failure(
+            "\(userData.path) is not a folder that Chrome was started with. Start Chrome once with this "
+              + "--user-data-dir, and give the whole folder, not one profile in it")
+        }
+      }
+      let folder = (userData ?? home.appendingPathComponent("Library/Application Support/Google/Chrome"))
+        .appendingPathComponent("NativeMessagingHosts", isDirectory: true)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       let manifest: JSON = [
         "name": name, "description": "Lets the secret extension reach secret", "type": "stdio",
@@ -228,7 +256,7 @@ extension Places {
       ).write(to: folder.appendingPathComponent(name + ".json"), options: .atomic)
       print(
         """
-        Chrome can start secret now. To add the extension to a profile:
+        Chrome\(userData.map { " with the folder \($0.path)" } ?? "") can start secret now. To add the extension to a profile:
         1. Open chrome://extensions in that profile and turn on Developer mode
         2. Choose Load unpacked, and select \(files.path)
         3. Run secret browser pair --name NAME, then click the extension

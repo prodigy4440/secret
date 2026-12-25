@@ -11,16 +11,16 @@ import XCTest
 /// The service with browsers. A key of a test stands in for the one of the extension.
 final class BrowserTests: ServiceTestCase {
   override var sealing: Bool { true }
-  private let start = "https://app.example.com/", staff = "https://sso.example.com/realms/staff/"
+  let start = "https://app.example.com/", staff = "https://sso.example.com/realms/staff/"
   private let browser = P256.Signing.PrivateKey()
 
-  private func helper() -> Peer { Peer(uid: alice.uid, connection: UUID()) }
-  private func say(_ message: BrowserMessage, from peer: Peer) throws -> ServiceMessage {
+  func helper() -> Peer { Peer(uid: alice.uid, connection: UUID()) }
+  func say(_ message: BrowserMessage, from peer: Peer) throws -> ServiceMessage {
     try send(.browser(message), from: peer)
   }
   /// Like a browser that has just started the helper.
   @discardableResult
-  private func connect(_ key: P256.Signing.PrivateKey? = nil, offers: Bool = false, uid: UserID? = nil) throws
+  func connect(_ key: P256.Signing.PrivateKey? = nil, offers: Bool = false, uid: UserID? = nil) throws
     -> Peer
   {
     let key = key ?? browser, peer = Peer(uid: uid ?? alice.uid, connection: UUID())
@@ -36,19 +36,19 @@ final class BrowserTests: ServiceTestCase {
     guard case .browsers(let all, let offer) = try send(.request(.browsers)) else { throw Failure("No list") }
     return (all, offer)
   }
-  private func pair(_ name: String = "work") throws -> Peer {
+  func pair(_ name: String = "work") throws -> Peer {
     let peer = try connect(offers: true)
     XCTAssertEqual(try approve(.pairBrowser(name: name, key: XCTUnwrap(browsers().offer))), .done)
     return peer
   }
-  private func addLogin(sites: Bool = true) throws {
+  func addLogin(sites: Bool = true) throws {
     try add("site/password")
     guard sites else { return }
     let sites = try Sites(start: start, signIn: [staff])
     XCTAssertEqual(try approve(.setSites(name: "site/password", sites: sites)), .done)
   }
   /// Sends a message whose answer comes later.
-  private func begin(_ message: ClientMessage, from peer: Peer? = nil) throws -> () throws -> ServiceMessage {
+  func begin(_ message: ClientMessage, from peer: Peer? = nil) throws -> () throws -> ServiceMessage {
     let done = DispatchSemaphore(value: 0)
     final class Box: @unchecked Sendable { var data = Data() }
     let box = Box()
@@ -61,12 +61,12 @@ final class BrowserTests: ServiceTestCase {
       return try Wire.decode(ServiceMessage.self, from: box.data)
     }
   }
-  private let open = ClientMessage.request(.openInBrowser(login: "site", browser: "work"))
+  let open = ClientMessage.request(.openInBrowser(login: "site", browser: "work"))
   /// Opens the page while the browser answers like this.
   private func check(_ report: BrowserReport, _ peer: Peer) throws -> ServiceMessage {
     let answer = try begin(open)
     guard case .browserTask(let task) = try say(.wait, from: peer) else { throw Failure("No task") }
-    XCTAssertEqual(task.sites, try Sites(start: start, signIn: [staff]))
+    XCTAssertEqual(task.step, .open(try Sites(start: start, signIn: [staff]), keeps: false))
     XCTAssertEqual(try say(.report(task.id, report), from: peer), .done)
     return try answer()
   }

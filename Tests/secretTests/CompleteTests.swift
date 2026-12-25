@@ -26,6 +26,8 @@ final class CompleteTests: XCTestCase {
 
   func testBrowsers() {
     XCTAssertEqual(complete("browser "), ["check", "install", "list", "pair", "remove"])
+    XCTAssertEqual(complete("browser install "), ["--user-data-dir"])
+    XCTAssertEqual(complete("browser install --user-data-dir "), [])
     XCTAssertEqual(complete("browser pair "), ["--name"])
     XCTAssertEqual(complete("browser remove "), ["--all"])
     XCTAssertEqual(complete("browser check "), ["github"])
@@ -129,10 +131,14 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("access revoke --agent c"), ["claude", "codex"])
     XCTAssertEqual(complete("access revoke --all "), [])
     XCTAssertEqual(complete("access allow c"), ["claude", "codex"])
-    XCTAssertEqual(complete("access allow codex git"), ["github/token"])
+    XCTAssertEqual(complete("access allow codex git"), ["github", "github/token"])
+    XCTAssertEqual(complete("access allow codex github --sign-in "), ["--browser", "--expires"])
+    XCTAssertEqual(complete("access allow codex github --sign-in --browser "), [])
+    XCTAssertEqual(complete("access allow codex github --sign-in --browser work "), ["--expires"])
     XCTAssertEqual(
       complete("access allow codex a "),
-      ["--action", "--broker", "--expires", "--fetch"] + minutes + ["--otp"])
+      ["--action", "--broker", "--expires", "--fetch"] + minutes + ["--otp"]
+        + (hasLoginKeychain ? ["--sign-in"] : []))
     XCTAssertEqual(complete("access allow codex a --otp "), ["--expires"])
     XCTAssertEqual(complete("access allow codex a --action "), [])
     XCTAssertEqual(complete("access allow codex a --action f "), ["--expires"])

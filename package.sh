@@ -19,7 +19,7 @@ mkdir -p "$root/skills/secret" "$root/extension" dist
 install -m 755 "$bin/secret" "$root/secret"
 cp LICENSE README.md smoke.sh verify-protection.sh "$root/"
 cp skills/secret/SKILL.md "$root/skills/secret/"
-cp extension/manifest.json extension/background.js "$root/extension/"
+cp extension/*.js* "$root/extension/"
 install -m 755 install-binary.sh "$root/install.sh"
 # The hardened runtime stops other programs inserting libraries or attaching a debugger.
 codesign --force --sign - --timestamp=none --options runtime "$root/secret"

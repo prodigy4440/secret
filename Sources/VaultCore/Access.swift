@@ -31,12 +31,14 @@ package struct Workspace: Codable, Hashable {
 
 package struct AccessRule: Codable, Hashable {
   /// What the agent may do with the credential. None of these return its value. `otp` returns codes
-  /// made from an authenticator setup key.
+  /// made from an authenticator setup key. `signIn` is for the password of a login, and also covers its code,
+  /// which the agent does not see then.
   package enum Kind: String, Codable {
     case metadata, check, fetch, action, otp
+    case signIn = "sign-in"
 
-    /// Changes and codes can do more harm, so access to them ends sooner.
-    package var isShort: Bool { self == .action || self == .otp }
+    /// Changes, codes and sign-ins can do more harm, so access to them ends sooner.
+    package var isShort: Bool { [.action, .otp, .signIn].contains(self) }
   }
 
   package let id: UUID
@@ -48,14 +50,16 @@ package struct AccessRule: Codable, Hashable {
   package let kind: Kind
   package let fields: FieldList?
   package let action: Action?
+  /// The connected browser that a sign-in happens in.
+  package let browser: String?
   // Grants written by v0.4.0 have no dates and never expire.
   package let created: Date?
   package let expires: Date?
 
   package init(
     id: UUID, agent: Client, workspace: Workspace, name: String, url: String?, minutes: Int,
-    kind: Kind? = nil, fields: FieldList? = nil, action: Action? = nil, created: Date? = nil,
-    expires: Date? = nil
+    kind: Kind? = nil, fields: FieldList? = nil, action: Action? = nil, browser: String? = nil,
+    created: Date? = nil, expires: Date? = nil
   ) {
     self.id = id
     self.agent = agent
@@ -66,6 +70,7 @@ package struct AccessRule: Codable, Hashable {
     self.kind = kind ?? (url == nil ? .metadata : .check)
     self.fields = fields
     self.action = action
+    self.browser = browser
     self.created = created
     self.expires = expires
   }
@@ -81,17 +86,19 @@ package struct AccessRule: Codable, Hashable {
       throw Failure("Use 0–15 minutes for non-production broker checks only")
     }
     if let url { _ = try endpoint(url) }
-    guard (kind == .metadata || kind == .otp) == (url == nil), (kind == .fetch) == (fields != nil),
+    guard [.metadata, .otp, .signIn].contains(kind) == (url == nil), (kind == .fetch) == (fields != nil),
+      (kind == .signIn) == (browser != nil), kind != .signIn || Login(password: name) != nil,
       (kind == .action) == (action != nil), action == nil || (action?.url == url && minutes == 0)
     else {
       throw Failure("Grant type does not match its limits")
     }
+    if let browser { try Browser.check(name: browser) }
     switch (created, expires) {
     case (nil, nil): break
     case (let created?, let expires?):
       let seconds = expires.timeIntervalSince(created)
       guard Self.lifetime.contains(seconds), !kind.isShort || seconds <= Self.shortLifetime else {
-        throw Failure("Grants last from 1 hour to 90 days, or 30 days for actions and codes")
+        throw Failure("Grants last from 1 hour to 90 days, or 30 days for actions, codes and sign-ins")
       }
     default: throw Failure("Incomplete grant dates")
     }
@@ -100,10 +107,18 @@ package struct AccessRule: Codable, Hashable {
   package static let lifetime: ClosedRange<TimeInterval> = 3600...(90 * 86400)
   package static let shortLifetime: TimeInterval = 30 * 86400
 
-  /// A credential can have one normal grant, plus any number of differently named actions.
+  /// A credential can have one normal grant, one to sign in, and any number of differently named actions.
   package func conflicts(with other: AccessRule) -> Bool {
     agent == other.agent && workspace == other.workspace && name == other.name
-      && action?.name == other.action?.name
+      && action?.name == other.action?.name && (kind == .signIn) == (other.kind == .signIn)
+  }
+
+  /// The entry that a use of this grant opens.
+  func entry(for request: ServiceRequest) -> String {
+    guard case .use(let use) = request, use.how == .signInCode, let login = Login(password: name) else {
+      return name
+    }
+    return login.code
   }
 }
 
@@ -123,7 +138,7 @@ package enum GrantFormat {
   }
   private static let oldKeys: Set = ["id", "agent", "workspace", "name", "url", "minutes"]
   private static let newKeys = oldKeys.union([
-    "kind", "fields", "action", "created", "expires",
+    "kind", "fields", "action", "browser", "created", "expires",
   ])
 
   package static func encode(_ rule: AccessRule) throws -> Data {

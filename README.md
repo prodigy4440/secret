@@ -20,7 +20,7 @@ This is for a Mac. For Linux, see [below](#linux).
 Download a release, check it and install it:
 
 ```sh
-version=0.8.1
+version=0.8.2
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
@@ -394,7 +394,7 @@ The password and the code always need separate approvals. `rename` and `delete` 
 The parts are normal isolated entries called `github/password` and `github/otp`, so other commands work on them too. A password in the vault becomes a login once it is called `NAME/password`. Use `secret rotate github/password` to change the password, and `secret otp add github/otp` to add a code later.
 
 - **Usernames are visible without an approval**, like names and descriptions. So are addresses.
-- **Addresses prepare for browser sign-in, which does not exist yet.** For now you can only [check them](#connect-a-browser). `--start` is the page that a sign-in begins from. `--sign-in` is the only place where the password may then be filled in, with every page below it. You can give up to 5. Without it, that is the start page. Setting them needs an approval, and `--start ""` removes them.
+- **Addresses say where an agent may have you [signed in](#sign-in-for-agents).** `--start` is the page that a sign-in begins from. `--sign-in` is the only place where the password and code are then filled in, with every page below it. You can give up to 5. Without it, that is the start page. Setting them needs an approval, and `--start ""` removes them.
 - Several sites can share one sign-in, such as Keycloak, and different groups of users can share its host. So include the whole path, such as `/realms/staff/`.
 - v0.8 cannot use a password that has addresses, or restore a backup with one. Remove them before you [go back](#go-back-to-v080). v0.7.0 drops them when it changes the password.
 - The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`. The same goes for addresses.
@@ -402,7 +402,7 @@ The parts are normal isolated entries called `github/password` and `github/otp`,
 
 ### Connect a browser
 
-This prepares for signing in for agents. **It fills in nothing yet.** It needs a Mac, the service and Google Chrome.
+`secret` can [sign in for an agent](#sign-in-for-agents) in a browser that you connected. It needs a Mac, the service and Google Chrome. Nothing here fills in anything.
 
 ```sh
 secret browser install                          # Lets Chrome start secret, and says how to add the extension
@@ -413,8 +413,9 @@ secret browser remove work
 ```
 
 - **Each Chrome profile is connected on its own**, after you click the extension there and approve. Its extension keeps a key that it cannot read out, and proves it on every connection.
+- **If an agent starts Chrome with its own `--user-data-dir`**, run `secret browser install --user-data-dir FOLDER` too, after the first start. Then add the extension and pair there as well. A folder that is new every time cannot work, because it would need this each time. Only Google Chrome works, not Chromium or the browsers that Playwright downloads.
 - **The page opens in a tab of its own**, which closes again. `secret` compares its address with those of the login, and tells you only the site, never the whole address.
-- **It refuses if another program is attached to that tab**, such as the one that an agent controls the browser with. omp attaches to every new tab for now, so the check fails while it is active in the same profile.
+- **It refuses if another program is attached to that tab**, such as the one that an agent controls the browser with. omp attaches to every new tab for now, so checks and sign-ins are refused while it is active in the same profile.
 - The first time, click the extension to let it see the sites of that login. It can see no others.
 - Chrome warns that the extension can access the debugger. It only looks whether something is attached to its own tabs.
 - `secret` checks that Chrome, signed by Google, has started it. That does not stop a malicious program that controls your Chrome.
@@ -441,7 +442,7 @@ The setup key is never shown again. `secret rotate NAME` replaces it, and `renam
 
 ## Agent access through MCP
 
-The stdio MCP server exposes only six tools:
+The stdio MCP server exposes only these tools:
 
 | Tool | Result |
 |---|---|
@@ -450,6 +451,7 @@ The stdio MCP server exposes only six tools:
 | `secret_fetch` | The response fields you approved from the same GET |
 | `secret_act` | The outcome of a [change you defined](#change-actions), using only choices you listed |
 | `secret_otp` | A [sign-in code](#sign-in-codes-for-agents), if you allowed it |
+| `secret_sign_in` | Whether `secret` [signed in](#sign-in-for-agents) to a site in your browser. Only on a Mac |
 | `secret_lock` | Clears the server process's temporary approvals |
 
 None returns passwords, tokens or setup keys, or accepts a command, URL or bearer token from the caller.
@@ -461,23 +463,60 @@ secret access allow codex app/dev/status --broker --minutes 5
 secret access allow codex app/dev/account --fetch status,plan.name --expires 7d
 secret mcp
 secret access list
+secret access allow claude github --sign-in --browser work
 secret access revoke UUID
 secret access revoke --all
 secret access revoke --agent codex
 secret access revoke --workspace FOLDER
 ```
 
-The credential must already have a fixed endpoint, registered with `secret protect NAME HTTPS_URL`.
+For `--broker`, `--fetch` and `--action`, the credential must already have a fixed endpoint, registered with `secret protect NAME HTTPS_URL`.
 
-New grants expire after 30 days unless you pass `--expires` with 1h to 90d. Grants for actions and sign-in codes last 7 days, and 30 days at most. An expired grant stops working at once, stays visible in `secret access list` with `"expired":true`, and is replaced when you allow the same credential again. Revoke an active grant before changing it. Grants made by v0.4.0 keep working and do not expire.
+New grants expire after 30 days unless you pass `--expires` with 1h to 90d. Grants for actions, sign-in codes and sign-ins last 7 days, and 30 days at most. An expired grant stops working at once, stays visible in `secret access list` with `"expired":true`, and is replaced when you allow the same credential again. Revoke an active grant before changing it. Grants made by v0.4.0 keep working and do not expire.
 
 If something looks wrong, revoke with `--all`, `--agent` or `--workspace`. This needs no Touch ID, because it only removes access. It takes effect at once: open agent prompts close, short approvals end and the next request is denied. It also works when a grant file is damaged. It cannot take back a value that a program already received, for example through `secret run`, or a change that was already sent. If a value may have leaked, replace it at the provider.
 
 `--fetch` takes up to 20 comma-separated fields, 200 characters in total. Use dots for nested objects, such as `plan.name`. Arrays are not supported. Agents receive text up to 256 characters, numbers and booleans. Missing or longer values, other types, and text containing line breaks, control characters or invisible characters are listed by name as unavailable. The whole response is refused if it contains the credential, including in escaped JSON text. Encoded forms such as Base64 are not detected. Returned text comes from an outside service, so agents should not treat it as instructions.
 
+### Sign in for agents
+
+An agent that works in your browser can ask `secret` to sign in to a site. You approve, `secret` fills in the login, and the agent goes on in its own tab. **It never sees the password or the code.**
+
+```sh
+secret browser install                                       # Once. See "Connect a browser"
+secret browser pair --name work
+secret login edit github --start https://app.example.com/ --sign-in https://sso.example.com/realms/staff/
+secret access allow claude github --sign-in --browser work   # In the project directory
+```
+
+The agent calls `secret_sign_in` with the name of the login. It cannot give an address.
+
+1. `secret` opens the start page in a tab of its own, in the background. If the page cannot be used, you are not asked.
+2. You approve. The prompt names the agent, the login, the username, the browser and every address that the password may go to.
+3. `secret` checks that it is still the same page, fills it in and sends it. If the site then wants a code, you approve that separately.
+4. The tab closes, and the agent hears one of these results:
+
+| Result | Meaning |
+|---|---|
+| `signed_in` | The site shows no form to sign in with any more. A few sites also do that for a locked account |
+| `already_signed_in` | There was no form to sign in with. Nobody knows whether you are signed in, or as whom |
+| `rejected` | The site did not accept the username, password or code |
+| `refused` | Nothing was sent to the wrong place. A note says why, such as another address or an attached program |
+| `unknown` | The site may have signed you in, or wants something else, such as a new password. Look before you try again |
+
+If you refuse, the agent sees `access_denied`.
+
+- **One approval can open several sites.** With a shared sign-in such as Keycloak, every site that uses it may open. The prompt says so if the sign-in is on another site than the start page.
+- **The agent can then do whatever that account can**, until the site ends the session. Use accounts with few rights.
+- The agent has to use the same Chrome profile. Sites that keep a session in one tab only do not work, and neither do passkeys, private windows or a sign-in through another provider such as Google.
+- The password is filled in only at the addresses you saved, and only in a form that also sends it there. A form in a frame, or a page with several forms, is refused.
+- **This prevents leaks by accident, not every attack.** A hostile agent could attach to the tab in the moment before the password is filled in, and a malicious program could control your Chrome. The site and other extensions can read what is filled in.
+- omp attaches to every new tab, so sign-ins are refused while it is active in that profile, until omp can leave such a tab alone. Playwright and Puppeteer usually do the same.
+- `secret browser remove work` also ends every sign-in grant for that browser.
+
 ### Sign-in codes for agents
 
-An agent that signs in to a site for you may need an [authenticator code](#authenticator-codes). You can let one agent ask for it, in one project directory:
+If `secret` cannot [sign in for the agent](#sign-in-for-agents), the agent may need an [authenticator code](#authenticator-codes). You can let one agent ask for it, in one project directory:
 
 ```sh
 secret access allow claude github/otp --otp --expires 7d
