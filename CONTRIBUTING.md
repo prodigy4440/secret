@@ -45,6 +45,9 @@ Both are safe to run. They never open your Keychain or ask for Touch ID.
 | `Sources/VaultMac` | Keychain, Touch ID, the security chip and the isolated service |
 | `Sources/VaultUnix` | What macOS and Linux do the same way: the terminal, the local history and starting commands |
 | `Sources/VaultLinux` | Refuses everything until Linux has its own service. It lists what the commands need from a system |
+| `Sources/VaultWindows`, `Sources/WindowsCalls` | The service, its connection, files and keys on Windows, and the C functions they need |
+| `Sources/SecretScreen` | The separate screen on Windows, in C |
+| `WindowsPackages` | Makes the installers for Windows and their description for `winget` |
 | `Sources/secret` | The commands and the MCP server. `secret.swift` has the help text. Only `Move.swift` and `Import.swift` are just for a Mac |
 | `Tests/VaultCoreTests` | Unit tests that also run on Linux and Windows |
 | `Tests/VaultUnixTests` | Unit tests for macOS and Linux |
@@ -142,7 +145,7 @@ GitHub checks the title. To check your own commits too, run `git config core.hoo
 
 ### Checks on GitHub
 
-GitHub runs the unit and integration tests on macOS, Linux and Windows, and builds the release archive. It installs, attacks and removes the real service on a disposable Mac, and installs, updates and removes the Linux packages. All of it must pass.
+GitHub runs the unit and integration tests on macOS, Linux and Windows, and builds the release archive. It installs, attacks and removes the real service on a disposable Mac, and installs, updates and removes the packages for Linux and Windows. All of it must pass.
 
 ## Releases
 
@@ -151,7 +154,7 @@ Only the maintainer publishes releases:
 1. In one pull request, update `VERSION`, the version in `Sources/VaultCore/Basics.swift` and `verify-protection.sh`, the version in the README's install steps, and `RELEASE.md`. GitHub refuses to publish if the first line of `RELEASE.md` names another version.
 2. Run `./package.sh`, then `./verify-protection.sh` from the extracted archive in `dist`.
 3. Try the whole release without publishing it: `gh workflow run release.yml --ref BRANCH`. The files are then in the artifact `release` of that run.
-4. Merge it. GitHub tests `main` again, then publishes the files for macOS and Linux, their checksums and attestations, and the tag. If something fails that is not the fault of the change, run the failed jobs of that run again. A run started by hand never publishes.
+4. Merge it. GitHub tests `main` again, then publishes the files for macOS, Linux and Windows, their checksums and attestations, and the tag. If something fails that is not the fault of the change, run the failed jobs of that run again. A run started by hand never publishes.
 
 ## License
 

@@ -1,6 +1,6 @@
 # Linux and Windows
 
-Status: approved by the user on 2026-12-24. Facts come from documentation and source code. Nothing has been tried on a Linux or Windows computer yet. Each uncertain point has a test that comes first in its step, and a decided alternative.
+Status: approved by the user on 2026-12-24. Facts come from documentation and source code. What was tried since then is under "Uncertain points". Each uncertain point has a test that comes first in its step, and a decided alternative.
 
 ## Goal
 
@@ -175,23 +175,15 @@ So on Windows the service **trusts no caller**. It only knows which user is aski
 
 ### Asking the user
 
-**The window for Windows Hello and security keys is weaker than on a Mac.** Windows draws it in the user's own account (`CredentialUIBroker.exe`).
-
-- A program running as the user can read what is being signed there. This was seen on Windows Server 2022: it finds the hash, though not the challenge.
-- **Not verified:** whether such a program can change what is signed, and so forge an approval. Nobody may claim that it cannot.
-- On a Mac, that window is isolated.
-- The screen that shows the request first is separate, and held against the same programs on GitHub's computers. The service takes answers only from its own helper.
-
-The user decided on 2026-12-24 to offer it like this, with these limits in setup, the README and the release notes. Setup shows them before it makes a key.
+**The first release takes only a passphrase.** Windows Hello and security keys are left for later.
 
 1. A small helper, started by the service, shows the request on a separate screen that the user's programs cannot draw on, read or type into, similar to the administrator prompt.
-2. The user confirms with **Windows Hello** (face, fingerprint or PIN) or a security key. It signs the exact request, and the service checks the signature.
-3. Without Hello or a key, the user types the passphrase, only on that separate screen.
+2. The user types the **passphrase** there. The service checks it and binds the approval to exactly the request that it is waiting on.
 
-- Hello through the system's WebAuthn functions and Linux security keys give the same kind of signature. The check is written once in `VaultCore`. This needs Windows 11 22H2 or newer.
-- **Hello works only on the normal screen** (tried on Windows Server 2022 and 2025 and Windows 11). Decided by the user on 2026-12-24: the separate screen shows the request first, the user clicks there, and only then Windows asks for Hello or the security key on the normal screen. What the key signs is new for each request, works once and only briefly, and leaves the service only after the click, for nobody but the small helper and Windows. If Hello fails on a real or virtual computer, it is left out, and security key and passphrase stay. `WindowsHello.isOffered` in the code is the one place for that.
-- **Setting up or changing a way to approve** needs a program with an administrator's rights. It talks to the service over a connection that only administrators can open, and names only the user and the change. The service does the rest on the separate screen: the new key is made, signs once, and the person confirms what will change. So the normal `secret` takes no part, and no key or passphrase passes through any other program.
-- **Hello only from the user's own account**, decided by the user on 2026-12-24. If another administrator's account does the setup, the service offers a security key or a passphrase. It compares the two accounts as Windows reports them.
+- **Why not Hello.** Windows draws its window in the user's own account (`CredentialUIBroker.exe`). A program of the user can read there what is being signed: the hash on Windows Server 2022, and on Windows 11 the challenge too. On a real Windows 11 for ARM, such a program could also change what is signed, and so forge an approval. Hello does not work from the system's account, which draws the separate screen. The user decided to leave it out.
+- **Why not security keys.** Windows asks for them in the same kind of window, and nobody has tried a real key from the system's account.
+- The code for both stays, switched off, and the service refuses to set them up. `Integration/windows-screen.ps1` requires that the weakness is still there. If it goes away in a later Windows, that check fails and somebody looks again.
+- **Setting up or changing a way to approve** needs a program with an administrator's rights. It talks to the service over a connection that only administrators can open, and names only the user and the change. The service does the rest on the separate screen, where the person chooses the passphrase and confirms what will change. So the normal `secret` takes no part, and the passphrase passes through no other program.
 - **Users who are administrators themselves are warned, not refused**, decided by the user on 2026-12-24. Setup, the documentation and `doctor` say that a harmful program in such an account can sometimes become administrator without asking and then get around `secret`, and that a standard account is safer.
 - **A second small service** starts the helper, because only the system's own account can. It has two rights for that, accepts nothing but the user's number from the vault's service, and never sees a text or an answer. The helper itself has no rights left.
 - A program can still imitate the whole screen and learn a passphrase. It cannot use it without the real screen appearing, but it can try to trick the user there again.
@@ -217,15 +209,17 @@ The user decided on 2026-12-24 to offer it like this, with these limits in setup
 
 ### Agent access and allowed programs
 
-- An agent rule names the folder and the credential. As on Linux, prompts say "agent not verified", even if the program is signed.
+- An agent rule names the folder and the credential. As on Linux, prompts say "agent not verified", even if the program is signed, and every use needs an approval. The service asks for it on the separate screen, so there is no `secret approve`.
 - Allowed programs prevent mistakes, not attacks. They are recorded by path and by signature or the hash of their content.
 
 ### Installing
 
-- MSI installers for Intel and ARM, also offered through `winget`.
+- MSI installers for Intel and ARM, made with Windows' own interface for them and no other tool. They are also described for `winget`. Whether Microsoft takes an installer without a signature into its catalogue is open until it is tried.
+- **Microsoft's C++ libraries are not included**, decided by the user. Passing them on would bind everybody who gets them to Microsoft's terms. The installer looks for Microsoft's own package (14.44 or newer), and otherwise stops before it changes anything and says where to get it. `winget` can install it by itself.
+- The installer for Intel refuses on ARM and names the right one.
 - The previous version is kept, and going back works as on a Mac.
 - Without a paid certificate, Windows warns about an unknown publisher. The free signing service for open-source projects is applied for. The README explains the warning and how to check the download.
-- Uninstalling first offers an encrypted backup or an export to Windows Credential Manager, and says that other programs of the user can read it there.
+- `secret service uninstall` first offers an encrypted backup. An export to Windows Credential Manager is not in the first release.
 
 ### What Windows does not stop
 
@@ -237,9 +231,7 @@ The user decided on 2026-12-24 to offer it like this, with these limits in setup
 | It wants the password of a broker-only entry | Blocked. It can still ask for the approved website request |
 | It uses `open` entries | **Possible**, as on a Mac |
 | It uses a `session` entry while the session is open | **Possible** from any program of the user |
-| It imitates the approval screen | **Possible.** It can learn a passphrase, but nothing from Hello |
-| It reads what is signed in Windows' own window | **Possible** |
-| It changes what is signed there, to forge an approval | **Not verified** |
+| It imitates the approval screen | **Possible.** It can learn a passphrase, but not use it without the real screen |
 | It pretends to be Codex or Claude Code | **Possible.** It gets only what the rule allows |
 | An administrator | **Possible** |
 
@@ -249,9 +241,9 @@ The user decided on 2026-12-24 to offer it like this, with these limits in setup
 |---|---|---|---|
 | Vault out of reach of the user's programs | Yes | Yes | Yes |
 | Recognises the real `secret` | Yes | Yes, outside agent sandboxes | No |
-| Best approval | Touch ID | Security key or fingerprint | Windows Hello or security key |
+| Best approval | Touch ID | Security key or fingerprint | Passphrase |
 | Where the passphrase is typed | Protected window | Terminal | Separate screen |
-| Window for the finger, face or key | Isolated | Terminal | In the user's own account. Forging an approval there is not ruled out |
+| Window for the finger, face or key | Isolated | Terminal | None yet. Windows' own one would allow a forged approval |
 | Knows which agent asks | Yes | No | No |
 | `session` entries | Only that terminal | Only that terminal. Asks every time where the screen lock is unknown | Any program of the user can join |
 | Strongest kind of entry | Broker-only | Broker-only | Broker-only, sent by the service |
@@ -263,7 +255,7 @@ The user decided on 2026-12-24 to offer it like this, with these limits in setup
 - Installing, updating, going back and uninstalling run on a fresh system for every pull request.
 - A crash after every step of a save or an update loses no credential.
 - Made-up names, values and passphrases are searched for in every file, log and error.
-- **Live check** by the user in virtual machines on their Mac: Ubuntu, which is free, and Windows for ARM, which needs a licence. Hello can be tried there only with a PIN, if at all. Real chips, security keys and fingerprint readers that nobody has tried are listed as untested.
+- **Live check** by the user in virtual machines on their Mac: Ubuntu, which is free, and Windows for ARM, which needs a licence. Real chips, security keys and fingerprint readers that nobody has tried are listed as untested.
 - An independent review of the security parts before each release.
 
 ## Delivery
@@ -278,10 +270,10 @@ One pull request per step, tests first, each leaving `main` working. Linux and W
 |---|---|---|
 | a | Service, connection and recognising `secret` | Service, connection and recognising the user |
 | b | Files and keys, with and without a chip | Files and keys, with and without a chip |
-| c | Security key, passphrase, fingerprint | Separate screen, Hello, security key, passphrase |
+| c | Security key, passphrase, fingerprint | Separate screen, passphrase |
 | d | Modes, sessions, screen lock and sleep | Modes, sessions, screen lock and sleep |
 | e | `run`, broker, MCP, agents, allowed programs | The same, with website requests sent by the service |
-| f | Packages, update, going back, export, uninstall | MSI, update, going back, export, uninstall |
+| f | Packages, update, going back, export, uninstall | MSI, update, going back, uninstall |
 | g | Attack checks, documentation, independent review | Attack checks, documentation, independent review |
 
 **3. Release** of each after its live check and the user's yes.
@@ -300,33 +292,22 @@ Each is the first test of its step, written against the real code.
 | Linux d | Screen lock on GNOME and KDE | `session` asks every time there |
 | Windows b | Only the service's account can use the key in the chip | The passphrase locks the vault |
 | Windows c | Other programs cannot see, close or type into the separate screen, also with several monitors and a locked computer | **Holds** on GitHub's computers, against another user and against programs of the same user. Several monitors are untested |
-| Windows c | Another program cannot press Hello's buttons or reuse its answer | It can press buttons on the normal screen, but not answer for the person. **Decided:** the separate screen comes first, see "Asking the user" |
-| Windows c | A program that controls the normal `secret` cannot get its own key confirmed during setup | **Stop and ask the user** |
-| Windows c | What a security key signs stays in the protected part | **Does not hold.** A program of the user can read the hash in Windows' own window. **Decided:** offered with a clear warning |
-| Windows c | A program of the user cannot change what is signed there, and so forge an approval | **Not verified.** Said in setup, the README and the release notes |
+| Windows c | What Hello or a security key signs stays in the protected part | **Does not hold.** A program of the user can read it in Windows' own window, and could change it on a real Windows 11. **Decided:** both are left out of the first release |
 | Windows c | Approving over Remote Desktop | **Refused.** The refusal is not tested |
 | Windows c | A program of a user who is an administrator can become one without asking | **Decided:** a warning, no refusal |
-| Windows c | Another administrator's account does the setup | **Decided:** no Hello, only security key or passphrase |
 | Windows b | Replacing a file while an antivirus program has it open | Try again, then report it. The old file stays |
-| Windows f | Swift programs can be packaged for ARM | Intel first. Windows on ARM can run Intel programs, which is then tested |
+| Windows f | Swift programs can be packaged for ARM | **Holds.** They are built and tested on Windows 11 for ARM |
 
-**Not tested.** Windows 11 for ARM does not start in a virtual machine on the Mac used here, and GitHub's computers have no chip, no Hello and no security key. So v0.8.3 marks these as untested, and this is the list for whoever has such a computer:
+**Not tested.** GitHub's computers have no chip, do not lock on Windows 11 and offer no Remote Desktop. So v0.8.3 marks these as untested, unless the live check shows them first:
 
-- Whether a program of the user can change what is signed in Windows' own window, and so forge an approval.
-- Windows Hello with a face, a finger or the PIN.
-- Keys in a real security chip (TPM).
-- Real security keys and fingerprint readers.
-- What is special to Windows 11, and a standard user with UAC.
-- That approvals are refused over Remote Desktop, because GitHub's computers offer no such session.
-- The installer for ARM.
-
-In detail:
-
-- Hello for the helper, which runs in the system's account: whether it answers at all, and where its PIN window appears. If it fails, Hello is left out.
-- Whether Hello offers ES256 without a chip, and what Windows says if it offers only RS256.
-- Whether Windows marks keys that can be copied to other devices.
-- A real chip: keys, a cleared chip, and whether new keys can be made afterwards.
-- A real security key, with and without a PIN.
+- A real coding agent from beginning to end. The checks use a made-up program with the name of one.
+- A real security chip (TPM): keys, a cleared chip, and whether new keys can be made afterwards.
+- A real computer without one, with a new vault.
+- That nobody is asked while a computer with Windows 11 is locked.
+- That `winget` chooses the installer for ARM, and installs Microsoft's C++ package by itself. GitHub's checks never do that, because it means to accept Microsoft's terms.
+- Opening the installer with a double click, the warnings about an unknown publisher, and a standard user with UAC.
+- What happens if Microsoft's C++ package is removed later.
+- Windows 10, and Windows 11 for Intel.
 - Several monitors, high contrast, large text and a keyboard for another language.
 - Remote Desktop: that it is refused, also when somebody signs in like that during a question.
 
