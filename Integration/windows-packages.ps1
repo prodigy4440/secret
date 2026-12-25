@@ -96,6 +96,9 @@ foreach ($one in $libraries | Where-Object { Test-Path "$system\$_" }) {
   Move-Item "$system\$one" "$system\$one.away"
 }
 Result 'they are not here' (-not ($libraries | Where-Object { Test-Path "$system\$_" })) ''
+# From here on only those that secret needs. The last one is about errors on x64, and nothing for ARM uses it. That
+# it is not missed shows below, where secret has to run with just these.
+if ($kind -eq 'arm64') { $libraries = 'msvcp140.dll', 'vcruntime140.dll' }
 Refuses 'it does not install, and says what to do'
 foreach ($one in $libraries) {
   $libraries | Where-Object { $_ -ne $one } | ForEach-Object { Copy-Item "$work\libraries\$_" $system }
@@ -110,10 +113,11 @@ if ($old) {
 } else {
   Write-Output 'unsure  it refuses an old version: this computer has none'
 }
-# So that nothing else was the reason.
+# So that nothing else was the reason, and nothing else is needed.
 $libraries | ForEach-Object { Copy-Item -Force "$work\libraries\$_" $system }
 $exit = Msi "/i $(Package $kind)"
-Result "with version $((Get-Item "$system\msvcp140.dll").VersionInfo.FileVersionRaw) it installs" ($exit -eq 0) "exit $exit"
+$there = @(Get-ChildItem "$system\msvcp140*.dll", "$system\vcruntime140*.dll").Name
+Result "with only $($libraries -join ', ') of version $((Get-Item "$system\msvcp140.dll").VersionInfo.FileVersionRaw) it installs" ($exit -eq 0) "exit $exit; there: $($there -join ', ')"
 Check-Installed
 $exit = Msi "/x $(Package $kind)"
 Result 'and it is removed' ($exit -eq 0 -and (Gone)) "exit $exit"
