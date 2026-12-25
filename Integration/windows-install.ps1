@@ -109,22 +109,6 @@ Result 'nor does it touch that folder' ((Get-Content "$data\theirs.txt" -ErrorAc
 if (Test-Path $data) { Remove-Item -Recurse -Force $data }
 $reply = Msi "/i $(Fails-Late $msi)"
 Result 'nor does it stay when Windows fails after it' ($code -eq 1603 -and (Gone) -and -not (Test-Path $data)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' '), $(Reason)"
-# TEMPORARY: this failed once and nobody knows why.
-$late = $msi -replace '\.msi$', '-late.msi'
-$until = (Get-Date).AddMinutes(7); $round = 0
-while ((Get-Date) -lt $until) {
-  $round++; $start = Get-Date
-  $reply = Msi "/i $late"
-  $left = (Get-ChildItem $place -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($place.Length) }) -join ' '
-  $good = $code -eq 1603 -and (Gone) -and -not (Test-Path $data)
-  Result "round $round" $good "$reply, $left"
-  if (-not $good) {
-    Get-Process | Where-Object { $_.Path -like "$place*" -or $_.Name -like 'secret*' -or $_.Name -in 'MsMpEng', 'SearchIndexer', 'msiexec', 'WerFault' } | ForEach-Object { "    process $($_.Id) $($_.Name) $($_.StartTime) $($_.Path)" }
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SecretVault'; StartTime = $start } -ErrorAction SilentlyContinue | ForEach-Object { "    event $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Properties[0].Value)" }
-    Select-String -Path "$env:TEMP\msi.txt" -Pattern 'return value|package-|Rollback' | Select-Object -Last 25 | ForEach-Object { "    msi $($_.Line)" }
-    "    now: $((Get-ChildItem $place -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) -join ' ')"
-  }
-}
 
 Write-Output '--- Install'
 $reply = Msi "/i $msi"
