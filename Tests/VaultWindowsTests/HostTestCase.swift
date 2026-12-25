@@ -39,14 +39,17 @@ class HostTestCase: XCTestCase {
     try? FileManager.default.removeItem(at: root)
   }
 
-  func start(_ keys: ChipKeys? = nil, hasChip: Bool = true) throws {
+  func start(
+    _ keys: ChipKeys? = nil, hasChip: Bool = true,
+    securityKeys: Set<SecurityKey.Kind> = [.windowsHello, .securityKey]
+  ) throws {
     host?.stop()
     vault = try (keys ?? self.keys).vault(root, files: files)
     let web = Web(
       fetch: { _, _, _ in throw Failure("Tests send no requests") },
       send: { _, _, _, _ in throw Failure("Tests send no requests") })
     let computer = PretendComputer()
-    (computer.usesTouchID, computer.securityKeys) = (false, [.windowsHello, .securityKey])
+    (computer.usesTouchID, computer.securityKeys) = (false, securityKeys)
     computer.hasChip = hasChip
     computer.present = [1000, 1001]
     service = Service(

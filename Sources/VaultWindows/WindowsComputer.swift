@@ -10,6 +10,7 @@ extension Service {
 /// Asks Windows each time.
 package final class WindowsComputer: Computer, @unchecked Sendable {
   private let keys: ChipKeys
+  package let securityKeys: Set<SecurityKey.Kind>
   private let presence: @Sendable (UserID) -> Bool?
   private let lock = NSLock()
   /// Shells that were already the start of a session. Asked about one of these, the answer is itself and
@@ -17,16 +18,17 @@ package final class WindowsComputer: Computer, @unchecked Sendable {
   private var shells: [Int32: Terminal] = [:]
 
   /// `presence` asks the small service that shows the screen, because this one may not look at sessions.
-  package init(keys: ChipKeys, presence: @escaping @Sendable (UserID) -> Bool?) {
+  /// Only the checks of the separate screen offer security keys.
+  package init(
+    keys: ChipKeys, securityKeys: Set<SecurityKey.Kind> = OfferedKeys.all,
+    presence: @escaping @Sendable (UserID) -> Bool?
+  ) {
     self.keys = keys
+    self.securityKeys = securityKeys
     self.presence = presence
   }
 
   package var hasChip: Bool { keys.isAvailable }
-
-  package var securityKeys: Set<SecurityKey.Kind> {
-    WindowsHello.isOffered ? [.securityKey, .windowsHello] : [.securityKey]
-  }
 
   /// The shell that started this process. The service may not open other users' processes, so it cannot
   /// hold on to the shell. A number and a start time together are never used again, which is as good.

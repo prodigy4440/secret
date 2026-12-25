@@ -111,7 +111,7 @@ final class Setup: @unchecked Sendable {
     switch request.change {
     case .show: return hasVault ? try client.send(.request(.ways)) : .ways(touchID: false, passphrase: false)
     case .windowsHello:
-      guard WindowsHello.isOffered else { throw Failure("Windows Hello cannot be used here") }
+      try check(.windowsHello)
       // It would belong to the administrator's account and to that person's face, finger or PIN.
       guard isOwn else {
         throw Denied(
@@ -119,7 +119,9 @@ final class Setup: @unchecked Sendable {
             + "passphrase")
       }
       proposal = try newKey(.windowsHello, start, name, shown)
-    case .securityKey: proposal = try newKey(.securityKey, start, name, shown)
+    case .securityKey:
+      try check(.securityKey)
+      proposal = try newKey(.securityKey, start, name, shown)
     case .passphrase:
       let typed = try shown.passphrase(
         start + """
@@ -142,6 +144,12 @@ final class Setup: @unchecked Sendable {
     }
     if !hasVault { try makeVault(uid, for: proposal) }
     return try confirm(proposal, start, uid, client, shown)
+  }
+
+  private func check(_ kind: SecurityKey.Kind) throws {
+    guard questions.canUse(kind) else {
+      throw Failure("On Windows, only a passphrase can approve requests")
+    }
   }
 
   private func newKey(_ kind: SecurityKey.Kind, _ start: String, _ name: String, _ shown: Shown) throws
@@ -206,6 +214,18 @@ extension ServiceClient {
   package static func setUp(
     _ request: SetupRequest, name: String? = nil, owner: String = ServiceAccount.sid
   ) throws -> ServiceMessage {
+    try administrate(Wire.encode(request), seconds: 900, name, owner)
+  }
+
+  /// How the service is, for all users. Needs an administrator too.
+  package static func health(name: String? = nil, owner: String = ServiceAccount.sid) throws -> ServiceMessage
+  {
+    try administrate(Wire.encode(ClientMessage.status), seconds: 30, name, owner)
+  }
+
+  private static func administrate(_ message: Data, seconds: TimeInterval, _ name: String?, _ owner: String)
+    throws -> ServiceMessage
+  {
     let pipe: Pipe
     do { pipe = try Pipe.connect(name ?? Pipe.setupName, owner: owner, seconds: 10) } catch let error
       as Pipe.Broken
@@ -214,8 +234,8 @@ extension ServiceClient {
         ? Failure("Only an administrator can set up approvals") : Failure("The secret service is not running")
     }
     do {
-      try pipe.send(Wire.encode(request), seconds: 10)
-      return try Wire.decode(ServiceMessage.self, from: pipe.receive(limit: 4 * Wire.limit, seconds: 900))
+      try pipe.send(message, seconds: 10)
+      return try Wire.decode(ServiceMessage.self, from: pipe.receive(limit: 4 * Wire.limit, seconds: seconds))
     } catch { throw Unanswered() }
   }
 }

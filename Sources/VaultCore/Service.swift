@@ -113,7 +113,7 @@ package final class Service: @unchecked Sendable {
   let lock = NSLock()
   var leases = Leases()
   private var sessions = Sessions()
-  let computer: any Computer
+  package let computer: any Computer
   private let presences = Presences()
   /// If the computer takes long to say who is there: what it said, for the work that has the lock now.
   private var answers: [UserID: Bool?] = [:]

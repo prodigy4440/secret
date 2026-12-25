@@ -213,6 +213,25 @@ final class QuestionTests: HostTestCase {
     }
   }
 
+  func testOnlyAPassphraseIsOffered() throws {
+    XCTAssertEqual(WindowsComputer(keys: keys) { _ in nil }.securityKeys, [])
+    try add("app/key")
+    try useKey()
+    approve()
+    try start(securityKeys: OfferedKeys.all)
+    // Not even one that was set up before.
+    guard case .failed(let text, _) = try client().send(read) else { return XCTFail("Accepted") }
+    XCTAssertTrue(text.contains("no way to approve"), text)
+    for change in [SetupRequest.Change.securityKey, .windowsHello] {
+      XCTAssertEqual(
+        try setUp(change), .failed("On Windows, only a passphrase can approve requests", denied: false))
+    }
+    XCTAssertEqual(screen.questions, [])
+    XCTAssertEqual(try setUp(.passphrase), .done)
+    XCTAssertEqual(try setUp(.removeKey), .done)
+    XCTAssertEqual(try client().send(read), .values(["made-up"]))
+  }
+
   func testHelloBelongsToTheUsersOwnAccount() throws {
     approve()
     // Another account of this computer. Windows itself made it.

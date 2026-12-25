@@ -1,11 +1,11 @@
 import Foundation
 import VaultCore
 
-/// Whether Windows Hello is offered. Its PIN window, and whether it accepts the account of the screen, have to
-/// be tried on a computer that has it. If that fails, this is the only place to change: security keys and the
-/// passphrase stay.
-package enum WindowsHello {
-  package static let isOffered = true
+/// The keys that can approve. None: Windows asks for them in a window that the user's own programs can read, and
+/// nobody has verified that they cannot change what is signed there. Only the passphrase stays on the separate
+/// screen from beginning to end.
+package enum OfferedKeys {
+  package static let all: Set<SecurityKey.Kind> = []
 }
 
 /// Asks the user whatever the service wants to know before it answers a request. On a Mac, the client does this.
@@ -27,6 +27,8 @@ final class Questions: @unchecked Sendable {
     self.keys = keys
     self.screen = screen
   }
+
+  func canUse(_ kind: SecurityKey.Kind) -> Bool { service.computer.securityKeys.contains(kind) }
 
   func connected(_ peer: Peer) { state.withLock { connected[peer.connection] = .some(nil) } }
 
@@ -189,10 +191,8 @@ final class Shown {
     _ challenge: Challenge, request: Data, uid: UserID, start: String = "A program wants your approval:\n\n"
   ) throws -> Proof {
     var ways: Question.Ways = []
-    switch challenge.signingKind {
-    case .windowsHello? where WindowsHello.isOffered: ways.insert(.hello)
-    case .securityKey?: ways.insert(.key)
-    default: break
+    if let kind = challenge.signingKind, questions.canUse(kind) {
+      ways.insert(kind == .windowsHello ? .hello : .key)
     }
     if challenge.takesPassphrase { ways.insert(.passphrase) }
     guard !ways.isEmpty else {
