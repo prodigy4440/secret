@@ -33,11 +33,50 @@ final class SystemTests: HostTestCase {
     }
     XCTAssertNoThrow(try service("export"))
     XCTAssertEqual(files, [nil])
-    XCTAssertEqual(text { try service("install") }, "secret service install isn't available on Windows yet")
+    // Only the installer brings a version, and nothing is installed here.
+    XCTAssertTrue(text { try service("install") }.contains("open the installer for Windows"))
+    XCTAssertEqual(text { try service("package-remove") }, "secret is not installed")
+    XCTAssertTrue(text { try service("no-such-word") }.hasPrefix("secret service install | status"))
   }
 
-  func testNoCredentialCanBeLimitedToPrograms() {
-    XCTAssertTrue(text { _ = try ProgramCheck("cmd") }.contains("isn't available on Windows yet"))
+  func testAProgramIsKnownByItsPlaceAndContent() throws {
+    let folder = root.appendingPathComponent("programs")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let tool = folder.appendingPathComponent("tool.exe")
+    try Data("MZ made up".utf8).write(to: tool)
+    try Data("MZ made up".utf8).write(to: folder.appendingPathComponent("other.exe"))
+    try Data("echo made up".utf8).write(to: folder.appendingPathComponent("script.cmd"))
+    let search = native(folder)
+    let check = try ProgramCheck("tool", search: search)
+    XCTAssertTrue(check.program.path.hasSuffix(#"\programs\tool.exe"#), check.program.path)
+    XCTAssertFalse(check.program.survivesUpdates)
+    XCTAssertFalse(check.program.runsOthers)
+    try check.program.check()
+    try check.repeatCheck()
+    XCTAssertNotEqual(try ProgramCheck("other", search: search).program.identity, check.program.identity)
+    XCTAssertTrue(text { _ = try ProgramCheck("script", search: search) }.contains("is a script"))
+    XCTAssertTrue(try ProgramCheck("cmd").program.runsOthers)
+    try Data("MZ changed".utf8).write(to: tool)
+    XCTAssertTrue(text { try check.repeatCheck() }.contains("changed after it was checked"))
+  }
+
+  func testACredentialForOneProgram() throws {
+    try add("app/key")
+    try vault.replaceSigning(
+      screen.key.publicKey, handle: screen.key.credential, kind: screen.key.kind, uid: 1000)
+    screen.answer = { _ in .key }
+    let cmd = try ProgramCheck("cmd").program, ping = try ProgramCheck("ping").program
+    let client = try client()
+    XCTAssertEqual(
+      try client.send(.request(.allowPrograms(name: "app/key", programs: [cmd], only: false))), .done)
+    func run(_ program: Program) throws -> ServiceMessage {
+      let purpose = ServiceRequest.Purpose.run(
+        program: programLabel(program.path), identity: program.identity)
+      return try client.send(.request(.read(names: ["app/key"], purpose: purpose)))
+    }
+    XCTAssertEqual(try run(cmd), .values(["made-up"]))
+    guard case .failed(let text, _) = try run(ping) else { return XCTFail("Another program got it") }
+    XCTAssertTrue(text.contains("cmd.exe") && text.contains("PING.EXE") || text.contains("ping.exe"), text)
   }
 
   /// The service asks while the command waits. Somebody who types a passphrase needs longer than the 30

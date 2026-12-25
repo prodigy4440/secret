@@ -24,23 +24,38 @@ extension Program {
       "ld.so", "nsenter", "pkexec", "runuser", "setarch", "setpriv", "setsid", "snap", "stdbuf", "strace",
       "systemd-run", "taskset", "toybox", "unshare",
     ]
+  #elseif os(Windows)
+    private static let others: Set = [
+      "cmd", "conhost", "cscript", "explorer", "forfiles", "installutil", "msbuild", "mshta", "msiexec",
+      "powershell", "powershell_ise", "py", "pythonw", "regsvr32", "rundll32", "runas", "schtasks", "winget",
+      "wmic", "wscript", "wsl", "wt",
+    ]
   #else
     private static let others: Set<String> = []
   #endif
+
+  private static func fileName(_ path: String) -> String {
+    let name = path.split { pathSeparators.contains($0) }.last.map(String.init) ?? ""
+    #if os(Windows)
+      return name.replacing(#/(?i)\.(exe|com)$/#, with: "")
+    #else
+      return name
+    #endif
+  }
 
   /// False if it is matched by the exact hash of its code.
   package var survivesUpdates: Bool { !["cdhash ", "sha256 "].contains(where: identity.hasPrefix) }
 
   /// Whether it is known to run whatever it is told to. Only for a warning, because no list is complete.
   package var runsOthers: Bool {
-    var names = [String(path.split(separator: "/").last ?? "")]
+    var names = [Self.fileName(path)]
     // It may have another name here.
     if let name = identity.firstMatch(of: #/^identifier "([^"]+)"/#)?.1.split(separator: ".").last {
       names.append(String(name))
     }
-    // On Linux, the file that it leads to.
-    if let file = identity.firstMatch(of: #/^(?:root|sha256 [0-9a-f]{64}) [^ ]+ .*/(.+)$/#)?.1 {
-      names.append(String(file))
+    // Without a signature, the file that it leads to.
+    if let file = identity.firstMatch(of: #/^(?:root|sha256 [0-9a-f]{64}) [^ ]+ (.+)$/#)?.1 {
+      names.append(Self.fileName(String(file)))
     }
     return names.contains { name in
       let word = name.lowercased()
@@ -63,7 +78,7 @@ extension Program {
       text.count <= start + end
         ? escape(text) : escape(text.prefix(start)) + "…" + escape(text.suffix(end))
     }
-    let name = path.lastIndex(of: "/") ?? path.startIndex
+    let name = path.lastIndex { pathSeparators.contains($0) } ?? path.startIndex
     let shown =
       path.unicodeScalars.count > 160
       ? shorten(path[..<name].unicodeScalars, 60, 0) + shorten(path[name...].unicodeScalars, 50, 49)
@@ -72,7 +87,7 @@ extension Program {
   }
 
   package func check() throws {
-    guard path.hasPrefix("/"), path.utf8.count <= 1024, !hasHiddenText(path), !identity.isEmpty,
+    guard isFullPath(path), path.utf8.count <= 1024, !hasHiddenText(path), !identity.isEmpty,
       identity.utf8.count <= 2048, !hasHiddenText(identity)
     else { throw Failure("Unsupported program") }
   }
@@ -252,12 +267,7 @@ extension ServiceRequest {
 
 /// The program's name as the service will show it. Unusual characters become "+" and their code.
 package func programLabel(_ command: String) -> String {
-  #if os(Windows)
-    let separators = "/\\"
-  #else
-    let separators = "/"
-  #endif
-  let name = command.split { separators.contains($0) }.last.map(String.init) ?? "+"
+  let name = command.split { pathSeparators.contains($0) }.last.map(String.init) ?? "+"
   let shown = name.unicodeScalars.map { scalar in
     let plain = scalar.isASCII && String(scalar).wholeMatch(of: #/[A-Za-z0-9._+-]/#) != nil
     return plain ? String(scalar) : "+" + String(format: "%02X", scalar.value)

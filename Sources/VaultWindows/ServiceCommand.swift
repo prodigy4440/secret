@@ -46,10 +46,10 @@ package enum ServiceCommand {
     try needAdministrator()
     // Nothing is taken from another folder, because other programs may be able to change that one.
     guard programFolder()?.windowsPath.lowercased() == here.package.windowsPath.lowercased() else {
+      guard here.isUnfinished else {
+        throw Failure("To install or update secret, open the installer for Windows of the version you want")
+      }
       return try here.alone {
-        guard here.isUnfinished else {
-          throw Failure("To install or update secret, open the installer for Windows of the version you want")
-        }
         try here.recover()
         print(
           here.isInstalled
@@ -151,6 +151,7 @@ package enum ServiceCommand {
 
   private static func uninstall(_ here: Installer, deleting: Bool) throws {
     try needAdministrator()
+    guard here.isInstalled || here.isUnfinished else { throw Failure("secret is not installed") }
     // When only the program goes, a vault that cannot be read must not keep it.
     let vaults = Result { try Installer.savedVaults().filter { $0.entries > 0 } }
     guard deleting else {

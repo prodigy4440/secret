@@ -104,6 +104,14 @@ Ask 'its value needs an approval' '(?m)^\S{32}$' 'get made-up/one' { Person 'que
 Result 'the screen showed what for' ($seen -match 'made-up/one' -and $seen -notmatch 'weaker') $seen
 Ask 'the check of approvals' 'Approving works' 'service check' { Types }
 Ask 'a program gets it' 'length 32' "run --env MADE_UP=made-up/one -- powershell -NoProfile -Command `"'length ' + `$env:MADE_UP.Length`"" { Types }
+Ask 'also with only a few variables' '(?i)length 32, \w:\\Windows' "run --clean-env --env MADE_UP=made-up/one -- powershell -NoProfile -Command `"'length ' + `$env:MADE_UP.Length + ', ' + `$env:SystemRoot`"" { Types }
+$env:NOT_FOR_IT = 'made-up'
+Ask 'and not with the others' '(?m)^nothing else$' "run --clean-env --env MADE_UP=made-up/one -- powershell -NoProfile -Command `"if (`$env:NOT_FOR_IT) { 'more' } else { 'nothing else' }`"" { Types }
+$reply = Run $secret 'edit made-up/one --program ping'
+Result 'a credential can be limited to a program' ($code -eq 0 -and $reply -match '(?i)ping\.exe') $reply
+$reply = Run $secret 'run --env MADE_UP=made-up/one -- whoami'
+Result 'another program does not get it' ($code -eq 1 -and $reply -match 'can be used only by') $reply
+Ask 'that one does' '127.0.0.1' 'run --env MADE_UP=made-up/one -- ping -n 1 127.0.0.1' { Types }
 . Start-Site
 Ask 'a website is registered' '' "protect made-up/site $url/" { Types }
 Ask 'the service asks the website' 'GET' 'broker made-up/site' { Types }
@@ -134,6 +142,9 @@ foreach ($wait in 200, 600, 1200, 2000, 3000, 4500) {
   if ($code -ne 0 -or (Running) -ne 3 -or (Test-Path "$place\changing")) { Result "repaired after $wait ms" $false $reply }
 }
 Result 'a killed installer is repaired by the next one' ($interrupted -gt 0) "$interrupted of 6 in the middle of a change"
+# The vault is locked now. Whoever presses Tab does not want a question.
+$reply = Run $secret '__complete get made-up/'
+Result 'completion asks nothing' ($reply -notmatch 'made-up' -and (Person 'shown') -eq 'Default') $reply
 Ask 'the credential is still there' 'made-up/one' 'list' { Types }
 
 Write-Output '--- Remove'

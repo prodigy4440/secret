@@ -19,6 +19,12 @@ package func production(_ name: String) -> Bool {
   name.lowercased().split(separator: "/").contains { ["prod", "production"].contains($0) }
 }
 
+#if os(Windows)
+  let pathSeparators = "/\\"
+#else
+  let pathSeparators = "/"
+#endif
+
 /// Whether a path means the same in every folder.
 func isFullPath(_ path: String) -> Bool {
   #if os(Windows)

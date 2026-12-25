@@ -97,6 +97,24 @@ final class QuestionTests: HostTestCase {
     XCTAssertEqual(screen.questions, [])
   }
 
+  /// Such as tab completion, or the notes at the end of a command.
+  func testWhoeverDoesNotWantAQuestionGetsNone() throws {
+    try add("app/key")
+    try useKey()
+    approve()
+    let locked = ServiceMessage.failed("The vault is locked", denied: false)
+    let quick = try ServiceClient.installed(name: pipeName, owner: me, seconds: 2)
+    XCTAssertEqual(try quick.send(read), locked)
+    XCTAssertEqual(names(try quick.send(list)), ["app/key"])
+    let other = try ServiceClient.installed(name: pipeName, owner: me)
+    other.asks = false
+    XCTAssertEqual(try other.send(read), locked)
+    XCTAssertEqual(screen.questions, [])
+    XCTAssertTrue(service.pending.isEmpty)
+    other.asks = true
+    XCTAssertEqual(try other.send(read), .values(["made-up"]))
+  }
+
   func testAClosedConnectionEndsItsQuestion() throws {
     try add("app/key")
     try useKey()

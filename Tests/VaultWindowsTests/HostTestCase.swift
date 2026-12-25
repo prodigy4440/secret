@@ -63,7 +63,7 @@ class HostTestCase: XCTestCase {
   }
 
   func client() throws -> ServiceClient {
-    try .installed(name: pipeName, owner: me, seconds: 10)
+    try .installed(name: pipeName, owner: me)
   }
   func raw() throws -> VaultWindows.Pipe { try .connect(pipeName, owner: me, seconds: 5) }
   func names(_ reply: ServiceMessage) -> [String]? {

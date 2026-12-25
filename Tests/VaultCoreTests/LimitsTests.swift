@@ -55,6 +55,16 @@ final class ProgramTextTests: XCTestCase {
     for name in ["terraform", "gh", "shasum", "nodes", "ls"] {
       XCTAssertFalse(Program(path: "/a/" + name, identity: hash).runsOthers, name)
     }
+    #if os(Windows)
+      for name in ["cmd.exe", "PowerShell.EXE", "python3.12.exe", "node.exe", "wsl.exe"] {
+        XCTAssertTrue(Program(path: "C:\\a\\" + name, identity: "a").runsOthers, name)
+      }
+      XCTAssertFalse(Program(path: #"C:\cmd\gh.exe"#, identity: "a").runsOthers)
+      let real = "sha256 " + String(repeating: "0", count: 64) + #" tool.exe C:\a b\cmd.exe"#
+      XCTAssertTrue(Program(path: #"C:\a\tool.exe"#, identity: real).runsOthers)
+      XCTAssertNoThrow(try Program(path: #"C:\a\tool.exe"#, identity: real).check())
+      XCTAssertThrowsError(try Program(path: "/a/tool.exe", identity: real).check())
+    #endif
     // Under another name.
     XCTAssertTrue(
       Program(path: "/a/tool", identity: "identifier \"com.apple.sh\" and anchor apple").runsOthers)

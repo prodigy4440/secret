@@ -278,6 +278,8 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
   /// A client may only ask for something. On a Mac it also proves approvals, opens the vault and sets up keys,
   /// but here another program could do that in its place.
   private func answer(_ message: Data, from peer: Peer, _ reply: @escaping (Data) -> Void) {
+    let mayAsk = message.first != PipeConnection.quiet
+    let message = mayAsk ? message : Data(message.dropFirst())
     let request: ServiceRequest?
     switch try? Wire.decode(ClientMessage.self, from: message) {
     case .request(let asked): request = asked
@@ -292,6 +294,12 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
         work.end()
         return reply(first)
       }
+      guard mayAsk else {
+        // Nobody will answer what the service prepared.
+        if let cancel = try? Wire.encode(ClientMessage.cancel) { _ = service.handle(cancel, from: peer) }
+        work.end()
+        return reply(Self.quiet)
+      }
       // This can take minutes, so nothing else may wait for it.
       thread { [self] in
         let answer = questions.finish(first, to: request, from: peer, sid: sid)
@@ -301,6 +309,8 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
     }
   }
 
+  private static let quiet =
+    (try? Wire.encode(ServiceMessage.failed("The vault is locked", denied: false))) ?? Data()
   private static let unsupported =
     (try? Wire.encode(ServiceMessage.failed("Unsupported message", denied: false))) ?? Data()
 }

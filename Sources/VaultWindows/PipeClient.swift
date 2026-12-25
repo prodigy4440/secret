@@ -3,12 +3,15 @@ import VaultCore
 import WindowsCalls
 
 /// The connection of a command to the service. Passes on one message at a time.
-private final class PipeConnection {
+final class PipeConnection {
   private let pipe: Pipe
   /// After a missing answer, the next one could belong to the wrong message.
   private var isBroken = false
 
   init(_ pipe: Pipe) { self.pipe = pipe }
+
+  /// The service brings no question to the screen for a message that starts like this.
+  static let quiet: UInt8 = 0
 
   func exchange(_ message: Data, seconds: TimeInterval) throws -> Data {
     guard !isBroken else { throw Unanswered() }
@@ -41,14 +44,22 @@ extension ServiceClient {
       }
     }
     let connection = PipeConnection(pipe)
+    final class Later { weak var client: ServiceClient? }
+    let later = Later()
     let client = ServiceClient(
       clock: Service.clock,
       // The service does both itself, because this program could be controlled by another one.
       openVault: { _ in throw Failure(ChipKeys.failed) },
       askPassphrase: { _ in throw Denied(ServiceClient.noDesktop) },
-      exchange: { try connection.exchange($0, seconds: Platform.patience($1)) })
+      exchange: { message, seconds in
+        // Tab completion, and what a command adds at its end, must not bring up the screen.
+        let mayAsk = seconds >= Platform.longEnough && later.client?.asks ?? true
+        return try connection.exchange(
+          mayAsk ? message : Data([PipeConnection.quiet]) + message,
+          seconds: mayAsk ? Platform.patience(seconds) : seconds)
+      })
+    later.client = client
     client.seconds = seconds
-    client.asks = false
     return client
   }
 }

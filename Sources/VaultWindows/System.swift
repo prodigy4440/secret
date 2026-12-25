@@ -29,7 +29,10 @@ package enum Platform {
 
   /// How long to wait for an answer. The service asks the user before it answers, so a command that has time
   /// for a question waits longer than any question.
-  static func patience(_ seconds: TimeInterval) -> TimeInterval { seconds < 30 ? seconds : max(seconds, 300) }
+  static func patience(_ seconds: TimeInterval) -> TimeInterval {
+    seconds < longEnough ? seconds : max(seconds, 300)
+  }
+  static let longEnough: TimeInterval = 30
 
   private static let notHere = Failure(
     "secret asks for your approval on its own separate screen, and never in a terminal")
@@ -60,16 +63,6 @@ package enum Platform {
 
 extension Client {
   package func verifyExecutable(_ url: URL) throws { throw Denied("found, but not verified") }
-}
-
-/// Which program a command starts. The service cannot limit a credential to programs of Windows yet, so
-/// nothing gets a credential that has such a limit.
-package struct ProgramCheck {
-  package let program: Program
-  package init(_ command: String) throws {
-    throw Failure("Limiting a credential to certain programs isn't available on Windows yet")
-  }
-  package func repeatCheck() throws {}
 }
 
 /// Windows has no keyring that programs of a desktop share, as Linux does.

@@ -85,7 +85,7 @@ func mappings(_ options: [String], config: () throws -> String) throws -> [Strin
   var result = [String: String]()
   func add(_ key: String, _ name: String) throws {
     try validate(name)
-    guard CleanRun.isVariable(key), result[key] == nil
+    guard CleanRun.isVariable(key), !result.keys.map(CleanRun.same).contains(CleanRun.same(key))
     else { throw Failure("Invalid or duplicate variable") }
     result[key] = name
   }
