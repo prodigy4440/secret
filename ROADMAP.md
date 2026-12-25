@@ -132,7 +132,7 @@ Mac and Chromium browsers first. Built in parallel with v0.8.2 to v0.8.4, withou
 
 - [ ] Check first, in each way agents control a browser, what an agent can read after a fill, and whether the extension can notice an attached debugger and refuse. Decide from this whether to fill and submit in one step. If an agent can always read a filled password, stop and decide before building more
 - [ ] Update the isolated-service design and protocol for a browser extension bridge while keeping the extension UI narrow and local
-- [ ] Add website addresses to the logins from v0.7.0
+- [x] Add website addresses to the logins from v0.7.0
 - [ ] Let an agent ask for a fill through MCP by the name of a login the user allowed, for one agent and project directory. It cannot supply an address
 - [ ] Ask for approval of every fill, showing the agent, the login and the website. Password and code need separate approvals
 - [ ] Authenticate the native messaging host, supported browser and installed extension; do not trust a caller-supplied origin or extension ID by itself

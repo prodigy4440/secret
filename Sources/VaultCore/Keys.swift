@@ -61,6 +61,8 @@ package struct StoredEntry: Codable, Equatable {
     package var rule: String
     /// Only for a password. Left out of the file if there is none, as in v0.6.0.
     package var username: String?
+    /// Only for a password. New in v0.9.0. v0.8 refuses an entry that has them, and v0.7.0 ignores them.
+    package var sites: Sites?
     /// Whole milliseconds since 1970.
     package let created: Int
     package var modified: Int

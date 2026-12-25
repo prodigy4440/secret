@@ -315,8 +315,9 @@ extension ServiceRequest {
   /// new one cannot be used before someone decides whether it reports a decoy.
   var asksForEntries: Bool {
     switch self {
-    case .read, .code, .delete, .rename, .describe, .rotate, .setUsername, .renameLogin, .deleteLogin,
-      .protect, .finishMove, .reopen, .verify, .compare, .export, .exportValue, .allow, .broker, .use,
+    case .read, .code, .delete, .rename, .describe, .rotate, .setUsername, .setSites, .renameLogin,
+      .deleteLogin, .protect, .finishMove, .reopen, .verify, .compare, .export, .exportValue, .allow, .broker,
+      .use,
       .limit, .allowPrograms, .expire, .moveIn:
       return true
     // A new entry under a name that is taken touches nothing. The content of a damaged one is not known.

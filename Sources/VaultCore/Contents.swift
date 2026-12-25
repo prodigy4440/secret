@@ -131,6 +131,9 @@ enum Unknown {
     if let uses = json["uses"] as? [String: Any], !Set(uses.keys).isSubset(of: Uses.fields) {
       throw NeedsNewerVersion()
     }
+    if let sites = json["sites"] as? [String: Any], !Set(sites.keys).isSubset(of: Sites.fields) {
+      throw NeedsNewerVersion()
+    }
   }
 }
 
@@ -147,7 +150,8 @@ extension StoredEntry {
     let kind = Kind(rule: details.rule)
     guard details.uid == uid, (try? validate(details.name)) != nil,
       details.kind == nil || details.kind == kind || (details.kind == .decoy && kind != .code),
-      (try? details.limits.check()) != nil
+      (try? details.limits.check()) != nil,
+      details.sites == nil || (kind == .password && (try? details.sites?.check()) != nil)
     else { throw Damaged() }
     return (entry, details)
   }
@@ -156,7 +160,7 @@ extension StoredEntry {
 extension StoredEntry.Details {
   static let fields: Set = [
     "created", "description", "kind", "minutes", "mode", "modified", "name", "programs", "revision",
-    "rule", "uid", "username",
+    "rule", "sites", "uid", "username",
   ]
 
   /// The kind depends on the rule, which can change.

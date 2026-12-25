@@ -31,6 +31,33 @@ extension Places {
     return found
   }
 
+  func show(_ sites: Sites?) {
+    guard let sites else { return }
+    print("Starts at", sites.start)
+    for address in sites.signIn { print("Filled in only at", address) }
+  }
+
+  /// The options after `secret login edit NAME`. An empty start removes the addresses.
+  private func sites(_ options: [String]) throws -> Sites? {
+    var start: String?
+    var signIn: [String] = []
+    var rest = options[...]
+    while let option = rest.popFirst() {
+      guard let value = rest.popFirst() else { throw Failure(usage) }
+      switch option {
+      case "--start" where start == nil: start = value
+      case "--sign-in": signIn.append(value)
+      default: throw Failure(usage)
+      }
+    }
+    guard let start else { throw Failure("Add --start with the address that a sign-in starts from") }
+    guard !start.isEmpty else {
+      guard signIn.isEmpty else { throw Failure(usage) }
+      return nil
+    }
+    return try Sites(start: start, signIn: signIn)
+  }
+
   /// Runs `secret login`.
   func login(_ args: [String]) throws {
     let name = args.count > 1 ? args[1] : ""
@@ -49,6 +76,10 @@ extension Places {
     case ("edit", 4) where args[2] == "--username":
       try Service.check(username: args[3])
       try change(.setUsername(name: login(name).login.password, username: args[3]))
+      print("Updated \(name)")
+    case ("edit", 4...) where ["--start", "--sign-in"].contains(args[2]):
+      let sites = try sites(Array(args.dropFirst(2)))
+      try change(.setSites(name: login(name).login.password, sites: sites))
       print("Updated \(name)")
     case ("rename", 3):
       let (login, _, hasCode) = try login(name)
@@ -77,6 +108,7 @@ extension Places {
       let (login, username, hasCode) = try login(name)
       print("Login", name)
       print("Username", username ?? "none")
+      show(try entry(login.password)?.sites)
       print("Password", login.password)
       print("Code", try hasCode ? login.code : "none. " + codeHint(login))
     case (let name?, 2) where args[1] == "--password":

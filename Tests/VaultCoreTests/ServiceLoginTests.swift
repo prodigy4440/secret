@@ -167,6 +167,122 @@ class ServiceLoginTests: ServiceTestCase {
     XCTAssertTrue(found.allSatisfy { $0.username == long })
   }
 
+  // MARK: Addresses
+
+  private let staff = "https://sso.example.com/realms/staff/"
+  private func sites(_ signIn: String...) throws -> Sites {
+    try Sites(start: "https://app.example.com/", signIn: signIn.isEmpty ? [staff] : signIn)
+  }
+  private func sites(of name: String) throws -> Sites? { try entries()[name]?.sites }
+
+  func testAddressesNeedAnApprovalThatNamesThem() throws {
+    try addLogin("site", code: false)
+    let set = ServiceRequest.setSites(name: "site/password", sites: try sites())
+    guard sealing else { return assertFailed(try send(.request(set))) }
+    // Whatever the mode, because it decides where the password can go.
+    XCTAssertEqual(try approve(.limit(name: "site/password", to: Limits(mode: .open))), .done)
+    let text = "let site/password be filled in only at \(staff), starting from https://app.example.com/"
+    let asked = try challenge(set)
+    XCTAssertEqual(asked.text, text)
+    XCTAssertNil(try sites(of: "site/password"))
+    XCTAssertEqual(try send(.proof(proof(asked, set))), .done)
+    XCTAssertEqual(try sites(of: "site/password"), try sites())
+    let remove = ServiceRequest.setSites(name: "site/password", sites: nil)
+    let removal = try challenge(remove)
+    XCTAssertEqual(removal.text, "remove the addresses of site/password")
+    XCTAssertEqual(try send(.proof(proof(removal, remove))), .done)
+    XCTAssertNil(try sites(of: "site/password"))
+    let history = try vault.history(uid: alice.uid)
+    XCTAssertFalse(String(decoding: history, as: UTF8.self).contains("example.com"))
+  }
+
+  func testAddressesSurviveEveryOtherChange() throws {
+    guard sealing else { return }
+    try addLogin("site")
+    try approve(.setSites(name: "site/password", sites: sites()))
+    try approve(.setUsername(name: "site/password", username: "other"))
+    try approve(.rotate(name: "site/password", value: "value-two"))
+    try approve(.describe(name: "site/password", text: "other"))
+    try approve(.limit(name: "site/password", to: Limits(mode: .session, minutes: 5)))
+    try approve(.renameLogin(from: "site", to: "work", code: true))
+    try restart()
+    XCTAssertEqual(try sites(of: "work/password"), try sites())
+    XCTAssertEqual(try username("work/password"), "other")
+    XCTAssertEqual(try approve(read("work/password")), .values(["value-two"]))
+  }
+
+  func testOnlyPasswordsOfLoginsHaveAddresses() throws {
+    guard sealing else { return }
+    try addLogin("site")
+    try add("token")
+    try add("web/password", "tok_1", rule: "https://api.example.com/me")
+    for name in ["site/otp", "token", "web/password", "missing/password"] {
+      assertFailed(try send(.request(.setSites(name: name, sites: sites()))))
+      assertFailed(try send(.request(.setSites(name: name, sites: nil))))
+    }
+    for rule in ["https://api.example.com/me", "otp"] {
+      let value = rule == "otp" ? stored : "tok_1"
+      assertFailed(
+        try send(
+          .request(.add(name: "new/password", value: value, description: "", rule: rule, sites: sites()))),
+        "addresses")
+    }
+    XCTAssertEqual(try names(), ["site/otp", "site/password", "token", "web/password"])
+  }
+
+  /// A program can send the service anything.
+  func testTheServiceChecksAddressesItself() throws {
+    guard sealing else { return }
+    try addLogin("site", code: false)
+    let good = try JSONEncoder().encode(sites())
+    let text = String(decoding: good, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+    for (old, new) in [
+      ("https://sso", "http://sso"), ("realms/staff/", "realms/staff"), ("realms/staff/", "realms/%2e%2e/"),
+      ("sso.example.com", "sso.example.com@evil.example"), ("app.example.com/", "app.example.com"),
+    ] {
+      let changed = text.replacingOccurrences(of: old, with: new)
+      XCTAssertNotEqual(changed, text)
+      let bad = try JSONDecoder().decode(Sites.self, from: Data(changed.utf8))
+      assertFailed(try send(.request(.setSites(name: "site/password", sites: bad))))
+      assertFailed(
+        try send(
+          .request(.add(name: "b/password", value: "v", description: "", rule: "touch", sites: bad))))
+    }
+    XCTAssertEqual(try names(), ["site/password"])
+  }
+
+  func testAddressesAreNeverLostByLeaving() throws {
+    guard sealing else { return }
+    try add("site/password")
+    try approve(.setSites(name: "site/password", sites: sites()))
+    assertDenied(try send(.request(.read(names: ["site/password"], purpose: .move))), "--start \"\"")
+    assertDenied(
+      try send(.request(.protect(name: "site/password", rule: "https://api.example.com/me"))),
+      "--start \"\"")
+    try approve(.rename(name: "site/password", to: "loose"))
+    XCTAssertEqual(try sites(of: "loose"), try sites())
+    assertDenied(try send(.request(.read(names: ["loose"], purpose: .move))), "ends in /password")
+  }
+
+  func testRecordsWithLaterAddressFieldsAreLeftAlone() throws {
+    let details = { (sites: String) in
+      let sites = sites.isEmpty ? "" : #""sites":\#(sites),"#
+      return try StoredEntry.Details.decodeForTest(
+        #"{"uid":501,"name":"a/password","description":"","rule":"touch",\#(sites)"created":1,"modified":1,"#
+          + #""revision":"1544995E-EC78-4EE5-8E7C-05DDF49CB1AC"}"#)
+    }
+    XCTAssertNil(try details("").sites)
+    XCTAssertEqual(
+      try details(#"{"start":"https://a.example/","signIn":["https://a.example/"]}"#).sites?.start,
+      "https://a.example/")
+    XCTAssertThrowsError(
+      try details(#"{"start":"https://a.example/","signIn":["https://a.example/"],"new":1}"#)
+    ) { XCTAssertTrue($0 is NeedsNewerVersion, "\($0)") }
+    for bad in [#"{"start":"https://a.example/","signIn":[]}"#, #"{"start":"http://a.example/"}"#] {
+      XCTAssertThrowsError(try details(bad)) { XCTAssertTrue($0 is Damaged, "\($0)") }
+    }
+  }
+
   // MARK: Whole logins
 
   func testRenamingALogin() throws {
@@ -360,5 +476,15 @@ class ServiceLoginTests: ServiceTestCase {
     ] { XCTAssertTrue(text.contains(" \(line) success"), line) }
     XCTAssertFalse(text.contains("secret-user"))
     XCTAssertFalse(text.contains("me@example.com"))
+  }
+}
+
+extension StoredEntry.Details {
+  /// As a record with these details would be read.
+  fileprivate static func decodeForTest(_ text: String) throws -> StoredEntry.Details {
+    let entry: [String: Any] = [
+      "version": 1, "details": Data(text.utf8).base64EncodedString(), "lock": "", "box": "",
+    ]
+    return try StoredEntry.decode(JSONSerialization.data(withJSONObject: entry), uid: 501).details
   }
 }

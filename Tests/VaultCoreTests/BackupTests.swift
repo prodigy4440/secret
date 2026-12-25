@@ -10,6 +10,9 @@ import XCTest
 @testable import VaultCore
 
 final class BackupTests: XCTestCase {
+  private static let sites: [String: Any] = [
+    "start": "https://a.example/", "signIn": ["https://sso.example/realms/staff/"],
+  ]
   static let passphrase = "correct horse battery"
   static let entries = [
     BackupEntry(name: "app/dev/key", value: "plain-välue", description: "", rule: ""),
@@ -357,14 +360,14 @@ final class BackupTests: XCTestCase {
       [:], ["mode": "session", "minutes": 15], ["mode": "open"], ["expires": "2027-03-01"], login,
       ["username": "me"], ["programs": [program]], ["programs": Array(repeating: program, count: 20)],
       ["kind": "decoy"], ["kind": "decoy", "mode": "open", "username": "me", "programs": [program]],
-      ["kind": "decoy", "rule": "https://a.example/me", "value": "token"],
+      ["kind": "decoy", "rule": "https://a.example/me", "value": "token"], ["sites": Self.sites],
     ] {
       XCTAssertEqual(try opened(change), "accepted", "\(change)")
     }
     // Known to a later version, or to none yet. Never left out without a word.
     for change: [String: Any?] in [
       ["programs": [program.merging(["hash": "b"]) { $1 }]], ["kind": "ssh-key"],
-      ["mode": "never"], ["sites": ["a.example"]],
+      ["mode": "never"], ["color": "red"], ["sites": Self.sites.merging(["other": "x"]) { $1 }],
     ] {
       XCTAssertEqual(try opened(change), "app/a needs a newer version of secret", "\(change)")
     }
@@ -386,6 +389,12 @@ final class BackupTests: XCTestCase {
       ["programs": [["path": "/bin/\u{202E}a", "identity": "a"]]],
       ["programs": [["path": "/" + String(repeating: "a", count: 1024), "identity": "a"]]],
       ["programs": [["path": "/bin/a", "identity": String(repeating: "a", count: 2049)]]],
+      ["sites": ["a.example"]], ["sites": ["start": "https://a.example/"]],
+      login.merging(["sites": Self.sites]) { $1 },
+      ["sites": Self.sites.merging(["signIn": [String]()]) { $1 }],
+      ["sites": Self.sites.merging(["signIn": ["http://a.example/"]]) { $1 }],
+      ["sites": Self.sites, "kind": "code", "rule": "otp", "value": Self.stored],
+      ["sites": Self.sites, "kind": "broker", "rule": "https://a.example/me", "value": "token"],
     ] {
       let text = try opened(change)
       XCTAssertFalse(text == "accepted" || text.contains("newer"), "\(change): \(text)")

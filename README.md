@@ -228,7 +228,7 @@ If the new version does not start or cannot read your credentials, the old one i
 
 ### Go back to v0.8.0
 
-Run `./install.sh` from the v0.8.0 release. Nothing is lost, because both versions store everything in the same way.
+Run `./install.sh` from the v0.8.0 release. Nothing is lost, because both versions store everything in the same way. The exception is a login with [addresses](#logins): v0.8 cannot use its password. Remove them first with `secret login edit NAME --start ""`.
 
 ### Go back to v0.7.0
 
@@ -384,6 +384,7 @@ secret login github                        # What is saved
 secret login github --password             # Approve, then it copies the password
 secret login github --otp                  # Approve, then it copies the code
 secret login edit github --username NAME
+secret login edit github --start https://app.example.com/ --sign-in https://sso.example.com/realms/staff/
 secret login rename github work/github
 secret login delete github --yes
 ```
@@ -392,8 +393,11 @@ The password and the code always need separate approvals. `rename` and `delete` 
 
 The parts are normal isolated entries called `github/password` and `github/otp`, so other commands work on them too. A password in the vault becomes a login once it is called `NAME/password`. Use `secret rotate github/password` to change the password, and `secret otp add github/otp` to add a code later.
 
-- **Usernames are visible without an approval**, like names and descriptions.
-- The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`.
+- **Usernames are visible without an approval**, like names and descriptions. So are addresses.
+- **Addresses prepare for browser sign-in, which does not exist yet.** For now they are only saved. `--start` is the page that a sign-in begins from. `--sign-in` is the only place where the password may then be filled in, with every page below it. You can give up to 5. Without it, that is the start page. Setting them needs an approval, and `--start ""` removes them.
+- Several sites can share one sign-in, such as Keycloak, and different groups of users can share its host. So include the whole path, such as `/realms/staff/`.
+- v0.8 cannot use a password that has addresses, or restore a backup with one. Remove them before you [go back](#go-back-to-v080). v0.7.0 drops them when it changes the password.
+- The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`. The same goes for addresses.
 - "Login Keychain" is the name macOS gives its own store, and has nothing to do with these logins. The options `--keychain` and `--to keychain` mean that store. Their old names, `--login` and `--to login`, still work.
 
 ## Authenticator codes
