@@ -88,7 +88,7 @@ $path = Saved-Path
 
 $reply = Run "$Program\secret.exe" 'service install'
 Result 'it does not install from any other folder' ($code -eq 1 -and $reply -match 'open the installer') $reply
-$null = As-User "mkdir $data&echo made-up>$data\theirs.txt"
+$null = As-User "mkdir $data&(echo made-up>$data\theirs.txt)&ver"
 Result 'somebody made the folder of the vault first' (Test-Path $data) ''
 $reply = Msi "/i $msi"
 Result 'then it does not install' ($code -eq 1603 -and (Reason) -match 'is there already, and others can use it.*was not installed') "$reply, $(Reason)"
