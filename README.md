@@ -20,7 +20,7 @@ This is for a Mac. For Linux and Windows, see below: [Linux](#linux), [Windows](
 Download a release, check it and install it:
 
 ```sh
-version=0.8.2
+version=0.8.3
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
@@ -54,7 +54,7 @@ It needs systemd 250 or later and is tested on Ubuntu 24.04, Debian 13 and Fedor
 Choose one file:
 
 ```sh
-version=0.8.2
+version=0.8.3
 file=secret_${version}_$(dpkg --print-architecture).deb    # Debian and Ubuntu
 file=secret-$version-1.$(uname -m).rpm                      # Fedora
 file=secret-$version-linux-$(uname -m).tar.gz               # The portable archive
@@ -146,7 +146,7 @@ Other programs cannot read the vault, change `secret` or fake an approval. These
 
 ## Windows
 
-**Not released yet.** Windows comes with v0.8.3. Most commands work as on a Mac, and this section says what differs. **It protects less than a Mac**, so read [what Windows does not stop](#what-windows-does-not-stop) first.
+Windows is new in v0.8.3. Most commands work as on a Mac, and this section says what differs. **It protects less than a Mac**, so read [what Windows does not stop](#what-windows-does-not-stop) first.
 
 ### Install on Windows
 
