@@ -17,15 +17,9 @@ func log(_ text: String) {
 
 /// `owner` gets a vault without a way to approve. Everybody else has none, and nor has `nobody`.
 func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
-  let root = WindowsService.data
-  let files = try WindowsFiles()
-  try files.checkFolder(root)
-  let accounts = try Accounts(root: root, files: files)
-  let vault = try keys.vault(root, files: files)
-  vault.prepare()
-  let service = Service(
-    vault: vault, web: .helper(), clock: Service.clock, date: Date.init, maximumEntries: 2000,
-    computer: WindowsComputer(keys: keys) { accounts.sid(of: $0).flatMap(InstalledScreen().isPresent) })
+  // Only windows-screen.ps1 uses keys, which the installed service does not offer.
+  let (host, vault, accounts) = try PipeHost.installed(
+    keys: keys, securityKeys: [.securityKey, .windowsHello])
   if owner != "nobody", case let uid = try accounts.number(for: owner), !vault.isEnrolled(uid: uid) {
     Thread {
       do {
@@ -44,7 +38,7 @@ func makeHost(keys: ChipKeys, owner: String) throws -> PipeHost {
       } catch { log("\(error)") }
     }.start()
   }
-  return PipeHost(service: service, vault: vault, accounts: accounts, keys: keys)
+  return host
 }
 
 /// Crashes with made-up text in the usual memory, on the stack and in registers. The text here is written

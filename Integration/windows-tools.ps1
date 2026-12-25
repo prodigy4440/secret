@@ -101,3 +101,82 @@ function New-User([string]$name) {
   Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name
   New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
 }
+
+# --- The person at the computer, who answers on the separate screen ---
+$folder = 'C:\SecretPerson'
+$out = 'C:\SecretOutput'
+function Install-Person([string]$program) {
+  New-Item -ItemType Directory $folder, $out | Out-Null
+  & icacls.exe $folder /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  Copy-Item $program "$folder\person.exe"
+  & sc.exe create SecretPerson binPath= "\`"$folder\person.exe\`" service" obj= LocalSystem | Out-Null
+  & sc.exe start SecretPerson | Out-Null
+}
+$script:number = 0
+function Person([string]$command, [int]$seconds = 60) {
+  $script:number++
+  [IO.File]::WriteAllText("$folder\new", $command)
+  Move-Item "$folder\new" "$folder\$($script:number).do"
+  Until { Test-Path "$folder\$($script:number).done" } $seconds
+  ([IO.File]::ReadAllText("$folder\$($script:number).done")).Trim()
+}
+function Key-Does([string]$mode) { [IO.File]::WriteAllText("$folder\key.txt", $mode) }
+function Key-Log { if (Test-Path "$folder\key-log.txt") { (Get-Content "$folder\key-log.txt") -join '; ' } }
+function Picture([string]$name) {
+  Person 'picture' | Out-Null
+  Add-Type -AssemblyName System.Drawing
+  $picture = [Drawing.Image]::FromFile("$folder\picture.bmp")
+  $picture.Save("$Pictures\$name.png", [Drawing.Imaging.ImageFormat]::Png)
+  $picture.Dispose()
+}
+# --- Programs of the person ---
+$script:started = 0
+function Start-One([string]$file, [string]$words) {
+  $script:started++
+  $one = Start-Process $file $words -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($script:started).txt" `
+    -RedirectStandardError "$out\$($script:started)-errors.txt"
+  $null = $one.Handle
+  $one | Add-Member Output "$out\$($script:started).txt" -PassThru
+}
+function Finish($one, [int]$seconds = 60) {
+  if (-not $one.WaitForExit($seconds * 1000)) { $one.Kill(); return 'did not end' }
+  ((Get-Content $one.Output) -join "`n")
+}
+
+# --- A website with an authority of its own ---
+$site = "$env:ProgramData\SecretSite"
+# Sets $url and $ports for the caller, who runs it with a dot.
+function Start-Site {
+  New-Item -ItemType Directory $site | Out-Null
+  $openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
+  # An authority of its own, with a list of withdrawn certificates that Windows has to read.
+  $list1 = 8089
+  Set-Content -Encoding ASCII "$site\ca.cnf" "[ca]`ndefault_ca=d`n[d]`ndatabase=$($site -replace '\\', '/')/index`ndefault_md=sha256`n[req]`ndistinguished_name=n`n[n]`n"
+  New-Item "$site\index" | Out-Null
+  $new = 'req -x509 -newkey rsa:2048 -nodes -days 1'
+  $name = "-CA $site\ca.crt -CAkey $site\ca.key -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE"
+  foreach ($words in "$new -subj /CN=SecretCheck -keyout $site\ca.key -out $site\ca.crt",
+    "$new $name -keyout $site\bare.key -out $site\bare.crt",
+    "$new $name -addext crlDistributionPoints=URI:http://127.0.0.1:$list1/ca.crl -keyout $site\site.key -out $site\site.crt",
+    "ca -config $site\ca.cnf -gencrl -crldays 1 -keyfile $site\ca.key -cert $site\ca.crt -out $site\ca.pem",
+    "crl -in $site\ca.pem -outform DER -out $site\ca.crl") {
+    & cmd /c "`"$openssl`" $words >nul 2>nul"
+    if ($LASTEXITCODE -ne 0) { throw "openssl $words" }
+  }
+  $authority = Import-Certificate "$site\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+  $servers = @(Start-Process python "-I -m http.server $list1 --bind 127.0.0.1 --directory $site" -PassThru -NoNewWindow `
+      -RedirectStandardOutput "$site\list-log" -RedirectStandardError "$site\list-errors")
+  $ports = @{}
+  foreach ($one in 'site', 'bare') {
+    $servers += Start-Process python "-I $PSScriptRoot\linux\website.py $site\$one.crt $site\$one.key" -PassThru -NoNewWindow `
+      -RedirectStandardOutput "$site\$one-log" -RedirectStandardError "$site\$one-errors"
+    Until { (Get-Content "$site\$one-log" -Raw) -match 'port \d+' }
+    $ports[$one] = [regex]::Match((Get-Content "$site\$one-log" -Raw), 'port (\d+)').Groups[1].Value
+  }
+  $url = "https://localhost:$($ports.site)"
+}
+function Stop-Site {
+  $servers | Stop-Process -Force
+  Remove-Item "Cert:\LocalMachine\Root\$($authority.Thumbprint)"
+  Remove-Item -Recurse -Force $site
+}

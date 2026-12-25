@@ -1,0 +1,157 @@
+# Installs secret on a disposable Windows computer as its installer will, uses it as a person would, and then
+# interrupts, repairs and removes it. Nothing here stands in for a part of secret. All entries are made up.
+# Program is the folder with what was built, and Person the program that answers on the separate screen.
+param([string]$Program, [string]$Person)
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\windows-tools.ps1"
+if (-not $env:CI) { throw 'This changes the computer. Run it only on a disposable one' }
+$place = "$env:ProgramFiles\secret"
+$secret = "$place\bin\secret.exe"
+$services = 'SecretScreen', 'SecretWeb', 'SecretVault'
+$use = 109; $confirm = 110; $cancel = 2
+$words = 'made-up words for tests'
+$environment = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+
+# What a command says, with its errors. `$answer` is what somebody types.
+function Run([string]$file, [string]$arguments, [string]$answer = '') {
+  $ErrorActionPreference = 'Continue'
+  $reply = ($answer | & $file ($arguments -split ' ') 2>&1 | ForEach-Object { "$_" }) -join "`n"
+  $script:code = $LASTEXITCODE
+  $reply
+}
+function Installer([string]$arguments, [string]$answer = '') { Run "$place\package\secret.exe" "service $arguments" $answer }
+function Running { @($services | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -eq 'Running' }).Count }
+function Saved-Path { (Get-Item $environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+# A command that asks on the separate screen, where the person does something.
+function Ask([string]$name, [string]$expected, [string]$arguments, [scriptblock]$person) {
+  $one = Start-One $secret $arguments
+  $script:seen = (& $person) -join "`n"
+  $reply = Finish $one 120
+  $reply += "`n" + ((Get-Content ($one.Output -replace '\.txt$', '-errors.txt')) -join "`n")
+  # The value itself stays out of the log.
+  Result $name ($reply -match $expected) ($reply -replace '(?m)^\S{32}$', '(a value)').Trim()
+}
+function Types { $null = Person 'question'; $null = Person "type $words"; $null = Person 'press 13' }
+
+Write-Output '--- Before'
+Install-Person $Person
+$user = 'secret-other'
+$credential = New-User $user
+$log1 = "$env:PUBLIC\secret-other.txt"
+function As-User([string]$command) {
+  $one = Start-Process cmd.exe "/s /c `"$command > $log1 2>&1`"" -Credential $credential -WorkingDirectory $env:PUBLIC -PassThru
+  $null = $one.Handle
+  if (-not $one.WaitForExit(60000)) { $one.Kill(); return 'did not end' }
+  (Get-Content $log1) -join "`n"
+}
+New-Item -ItemType Directory "$place\package" | Out-Null
+Copy-Item "$Program\secret.exe", "$Program\secret-screen.exe" "$place\package"
+Copy-Item "$(Split-Path (Get-Command swiftCore.dll).Source)\*.dll" "$place\package"
+$path = Saved-Path
+
+$reply = Run "$Program\secret.exe" 'service install'
+Result 'it does not install from any other folder' ($code -eq 1 -and $reply -match 'open the installer') $reply
+$reply = As-User "`"$place\package\secret.exe`" service install"
+Result 'nor for a normal user' ($reply -match 'Only an administrator') $reply
+$null = As-User "mkdir $data"
+Result 'somebody made the folder of the vault first' (Test-Path $data) ''
+$reply = Installer 'install'
+Result 'then it does not install' ($code -eq 1 -and $reply -match 'is there already, and others can use it.*was not installed') $reply
+Result 'and leaves nothing' ((Running) -eq 0 -and -not (Test-Path "$place\bin") -and -not (Get-Service SecretVault -ErrorAction SilentlyContinue) -and (Saved-Path) -eq $path) ''
+Remove-Item -Recurse -Force $data
+
+Write-Output '--- Install'
+$reply = Installer 'install'
+Result 'it installs' ($code -eq 0 -and $reply -match 'is installed') $reply
+Result 'the services run' ((Running) -eq 3) "$(Running)"
+foreach ($one in Get-CimInstance Win32_Service | Where-Object Name -in $services) {
+  $account = if ($one.Name -eq 'SecretScreen') { 'LocalSystem' } else { "NT SERVICE\$($one.Name)" }
+  Result "$($one.Name) starts with Windows, as $account" ($one.StartMode -eq 'Auto' -and $one.StartName -eq $account -and $one.PathName -like "`"$place\bin\*.exe`" service*") "$($one.StartName), $($one.PathName)"
+}
+Result 'every console finds it' ((Saved-Path) -eq "$($path.TrimEnd(';'));$place\bin") ''
+$reply = Run $secret 'service status'
+Result 'nobody is set up yet' ($code -eq 0 -and $reply -match 'The service is running' -and $reply -match 'not set up for you yet') $reply
+$reply = As-User "`"$secret`" service status"
+Result 'a normal user reaches it' ($reply -match 'The service is running') $reply
+foreach ($command in "sc.exe stop SecretVault", "sc.exe stop SecretScreen", "sc.exe config SecretVault start= disabled",
+  "copy /y nul `"$secret`"", "copy /y nul `"$place\bin\new.dll`"", "mkdir $data\more", "`"$secret`" service enroll $user") {
+  $reply = As-User $command
+  Result "a normal user cannot: $command" ($reply -match 'denied|FAILED 5|Only an administrator') $reply
+}
+
+Write-Output '--- Set up and use'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$reply = Run $secret 'service enroll nobody-is-called-this'
+Result 'nobody is set up who is not there' ($reply -match 'no such user') $reply
+$check = "$Program\windows-check.exe"
+foreach ($change in 'security-key', 'windows-hello') {
+  $reply = Run $check "setup $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $change"
+  Result "$change is not offered" ($reply -match 'only a passphrase can approve') $reply
+}
+Ask 'a user is set up' 'secret is ready for' "service enroll $me" {
+  Person 'question'
+  $null = Person "type $words"; $null = Person 'press 9'; $null = Person "type $words"; $null = Person 'press 13'
+  Person 'question'
+  $null = Person "click $confirm"
+}
+Result 'the screen said for whom' ($seen -match [regex]::Escape($me) -and $seen -match 'is an administrator') $seen
+$reply = Run $secret 'generate made-up/one'
+Result 'a credential is saved' ($code -eq 0) $reply
+$null = Run $secret 'generate made-up/site'
+$reply = Run $secret 'doctor'
+Result 'only the passphrase can approve' ($reply -match 'Approving with: passphrase\s*(\n|$)') $reply
+Ask 'its value needs an approval' '(?m)^\S{32}$' 'get made-up/one' { Person 'question'; Types }
+Result 'the screen showed what for' ($seen -match 'made-up/one' -and $seen -notmatch 'weaker') $seen
+Ask 'the check of approvals' 'Approving works' 'service check' { Types }
+Ask 'a program gets it' 'length 32' "run --env MADE_UP=made-up/one -- powershell -NoProfile -Command `"'length ' + `$env:MADE_UP.Length`"" { Types }
+. Start-Site
+Ask 'a website is registered' '' "protect made-up/site $url/" { Types }
+Ask 'the service asks the website' 'GET' 'broker made-up/site' { Types }
+Stop-Site
+Ask 'a refusal' 'Cancelled' 'get made-up/one' { $null = Person 'question'; Person "click $cancel" }
+Start-Sleep 61
+
+Write-Output '--- Update, repair and go back'
+$reply = Run $secret 'service update'
+Result 'an update needs the installer' ($code -eq 1 -and $reply -match 'open the installer') $reply
+Remove-Item "$place\bin\record.json"
+$reply = Installer 'install'
+Result 'installing again repairs it' ($code -eq 0 -and (Running) -eq 3) $reply
+$reply = Run $secret 'service downgrade'
+Result 'there is nothing to go back to' ($code -eq 1 -and $reply -match 'no earlier version') $reply
+# The same program, with a record that says something else. So another version answers than expected.
+Copy-Item -Recurse "$place\bin" "$place\previous"
+Set-Content -Encoding ASCII "$place\previous\record.json" '{"version":"0.0.1"}'
+$reply = Run $secret 'service downgrade' 'yes'
+Result 'a version that does not work is taken back' ($code -eq 1 -and $reply -match 'Another version answered.*is running again' -and (Running) -eq 3) $reply
+$interrupted = 0
+foreach ($wait in 200, 600, 1200, 2000, 3000, 4500) {
+  $one = Start-Process "$place\package\secret.exe" 'service install' -PassThru -WindowStyle Hidden
+  Start-Sleep -Milliseconds $wait
+  if (-not $one.HasExited) { $one.Kill(); $one.WaitForExit() }
+  if (Test-Path "$place\changing") { $interrupted++ }
+  $reply = Installer 'install'
+  if ($code -ne 0 -or (Running) -ne 3 -or (Test-Path "$place\changing")) { Result "repaired after $wait ms" $false $reply }
+}
+Result 'a killed installer is repaired by the next one' ($interrupted -gt 0) "$interrupted of 6 in the middle of a change"
+Ask 'the credential is still there' 'made-up/one' 'list' { Types }
+
+Write-Output '--- Remove'
+$reply = Run $secret 'service uninstall' '2'
+Result 'a user is told what to do' ($code -eq 0 -and $reply -match 'You have 2 credentials' -and $reply -match 'Installed apps') $reply
+$reply = Installer 'package-remove'
+Result 'it is removed' ($code -eq 0 -and $reply -match 'What stays in') $reply
+$left = @(Get-Service $services -ErrorAction SilentlyContinue).Count
+Result 'no service, program or setting stays' ($left -eq 0 -and -not (Test-Path "$place\bin") -and (Saved-Path).TrimEnd(';') -eq $path.TrimEnd(';') -and -not (Test-Path $log)) "$left services, $((Get-ChildItem $place).Name -join ' ')"
+Result 'the credentials do' (Test-Path "$data\users\1000") ''
+$reply = Installer 'install'
+Result 'a new installation' ($code -eq 0) $reply
+Ask 'finds them' 'made-up/one' 'list' { Types }
+$reply = Installer 'uninstall --delete-credentials' 'no'
+Result 'nothing is deleted by mistake' ($code -eq 1 -and $reply -match 'Nothing was changed' -and (Running) -eq 3) $reply
+$reply = Installer 'uninstall --delete-credentials' 'delete 2 credentials'
+Result 'on request, all is deleted' ($code -eq 0 -and $reply -match 'All credentials were deleted' -and $reply -notmatch 'still in the security chip') $reply
+$left = @(Get-Service $services -ErrorAction SilentlyContinue).Count
+Result 'for ever' (-not (Test-Path $data) -and $left -eq 0 -and -not (Test-Path "$place\bin")) "$left services"
+if ($script:failures) { throw "$($script:failures) checks failed" }
+Write-Output 'All checks passed.'

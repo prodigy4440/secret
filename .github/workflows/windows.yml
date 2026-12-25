@@ -45,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         # The shared part takes long, because each file is really put on the disk.
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen"]' || '["service", "screen", "vault"]') }}
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen", "install"]' || '["service", "screen", "install", "vault"]') }}
     runs-on: windows-2022
     timeout-minutes: 35
     defaults:
@@ -78,7 +78,7 @@ jobs:
         run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
         timeout-minutes: 15
       - name: Build what stands in for the person, the key and the attacker
-        if: matrix.part == 'screen'
+        if: matrix.part == 'screen' || matrix.part == 'install'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
@@ -95,6 +95,11 @@ jobs:
         run: |
           $built = swift build -c release --show-bin-path
           Integration/windows-screen.ps1 -Program "$built\windows-check.exe" -Screen "$built\secret-screen.exe" -Programs "$PWD\programs" -Pictures "$PWD\pictures"
+        timeout-minutes: 20
+      - name: Install, use, repair and remove the real program
+        if: matrix.part == 'install'
+        shell: powershell
+        run: Integration/windows-install.ps1 -Program "$(swift build -c release --show-bin-path)" -Person "$PWD\programs\person.exe"
         timeout-minutes: 20
       # Made-up questions only.
       - if: always() && matrix.part == 'screen'

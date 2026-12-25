@@ -5,44 +5,10 @@ param([string]$Program, [string]$Screen, [string]$Programs, [string]$Pictures)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\windows-tools.ps1"
 if (-not $env:CI) { throw 'This changes the computer. Run it only on a disposable one' }
-$folder = 'C:\SecretPerson'
 $small = 'SecretScreen'
-$out = 'C:\SecretOutput'
 $check = "$installed\windows-check.exe"
-$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $key = 108; $hello = 107; $use = 109; $confirm = 110; $cancel = 2
-
-# --- The person at the computer ---
-$script:number = 0
-function Person([string]$command, [int]$seconds = 60) {
-  $script:number++
-  [IO.File]::WriteAllText("$folder\new", $command)
-  Move-Item "$folder\new" "$folder\$($script:number).do"
-  Until { Test-Path "$folder\$($script:number).done" } $seconds
-  ([IO.File]::ReadAllText("$folder\$($script:number).done")).Trim()
-}
-function Key-Does([string]$mode) { [IO.File]::WriteAllText("$folder\key.txt", $mode) }
-function Key-Log { if (Test-Path "$folder\key-log.txt") { (Get-Content "$folder\key-log.txt") -join '; ' } }
-function Picture([string]$name) {
-  Person 'picture' | Out-Null
-  Add-Type -AssemblyName System.Drawing
-  $picture = [Drawing.Image]::FromFile("$folder\picture.bmp")
-  $picture.Save("$Pictures\$name.png", [Drawing.Imaging.ImageFormat]::Png)
-  $picture.Dispose()
-}
-# --- Programs of the person ---
-$script:started = 0
-function Start-One([string]$file, [string]$words) {
-  $script:started++
-  $one = Start-Process $file $words -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($script:started).txt" `
-    -RedirectStandardError "$out\$($script:started)-errors.txt"
-  $null = $one.Handle
-  $one | Add-Member Output "$out\$($script:started).txt" -PassThru
-}
-function Finish($one, [int]$seconds = 60) {
-  if (-not $one.WaitForExit($seconds * 1000)) { $one.Kill(); return 'did not end' }
-  ((Get-Content $one.Output) -join "`n")
-}
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Request([string]$words = 'read') { Start-One $check $words }
 function Setup([string]$change, [string]$user = $me) { Request "setup $user $change" }
 # Asks, lets the person do something, and compares the answer.
@@ -56,16 +22,13 @@ function Ask([string]$name, [string]$expected, [scriptblock]$person, [string]$wo
 function Screens { @(Get-Process secret-screen -ErrorAction SilentlyContinue).Count }
 
 Write-Output '--- Install'
-New-Item -ItemType Directory $folder, $out | Out-Null
-& icacls.exe $folder /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-Install-Files $Program "$Programs\person.exe" "$Programs\attack.exe" "$Programs\secret-stand-in.dll"
+Install-Files $Program "$Programs\attack.exe" "$Programs\secret-stand-in.dll"
 Copy-Item "$Programs\secret-screen-test.exe" "$installed\secret-screen.exe"
 Install-Service 'service software nobody'
 & sc.exe create $small binPath= "\`"$installed\secret-screen.exe\`" service" obj= LocalSystem | Write-Output
 $rights = 'SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeChangeNotifyPrivilege'
 & sc.exe privs $small $rights | Write-Output
-& sc.exe create SecretPerson binPath= "\`"$installed\person.exe\`" service" obj= LocalSystem | Out-Null
-& sc.exe start SecretPerson | Out-Null
+Install-Person "$Programs\person.exe"
 $user = 'secret-other'
 $credential = New-User $user
 $other = (New-Object Security.Principal.NTAccount($user)).Translate([Security.Principal.SecurityIdentifier]).Value

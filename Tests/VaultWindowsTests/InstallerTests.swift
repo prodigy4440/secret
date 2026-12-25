@@ -1,0 +1,196 @@
+import Foundation
+import XCTest
+
+@testable import VaultCore
+@testable import VaultWindows
+
+/// Changing versions, with files that only say which version they are and services that only look at them.
+final class InstallerTests: XCTestCase {
+  /// What runs is the version whose file was there at the start.
+  private final class PretendServices: Services {
+    let bin: URL
+    var running: String?
+    var isRegistered = false
+    /// Versions that do not start, and what each can read.
+    var broken: Set<String> = []
+    var readable: [String: Int] = [:]
+    init(_ bin: URL) { self.bin = bin }
+
+    func register() throws { isRegistered = true }
+    func start() throws {
+      guard isRegistered else { throw Failure("No service") }
+      let version = try String(contentsOf: bin.appendingPathComponent("secret.exe"), encoding: .utf8)
+      guard !broken.contains(version) else { throw Failure("It crashed") }
+      running = version
+    }
+    func stop() throws { running = nil }
+    func remove() throws { isRegistered = false }
+    func health() throws -> (version: String, readable: Int) {
+      guard let running else { throw Failure("Not running") }
+      return (running, readable[running] ?? 5)
+    }
+  }
+
+  private var folder: URL!
+  private var services: PretendServices!
+  private var here: Installer!
+
+  override func setUpWithError() throws {
+    folder = temporaryFolder()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    services = PretendServices(folder.appendingPathComponent("bin"))
+    here = Installer(folder: folder, services: services) { [(user: 1000, entries: 4)] }
+    here.seconds = 0
+  }
+  override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+  /// What the installer for Windows does. Each version also has a file of its own.
+  private func bring(_ version: String) throws {
+    try? FileManager.default.removeItem(at: here.package)
+    try FileManager.default.createDirectory(at: here.package, withIntermediateDirectories: true)
+    for name in ["secret.exe", "only-\(version).dll"] {
+      try Data(version.utf8).write(to: here.package.appendingPathComponent(name))
+    }
+  }
+  private func install(_ version: String) throws {
+    try bring(version)
+    try here.alone { try here.change(to: here.package, InstallRecord(version: version)) }
+  }
+  private func names(_ part: String = "") throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(part).path).sorted()
+  }
+  private func check(_ version: String, line: UInt = #line) throws {
+    XCTAssertEqual(services.running, version, line: line)
+    XCTAssertEqual(try InstallRecord.read(here.bin).version, version, line: line)
+    XCTAssertEqual(try names("bin"), ["only-\(version).dll", "record.json", "secret.exe"], line: line)
+    XCTAssertFalse(here.isUnfinished, line: line)
+  }
+
+  func testInstallUpdateAndGoBack() throws {
+    try install("1")
+    try check("1")
+    XCTAssertEqual(try names(), ["bin", "package"])
+    XCTAssertNil(here.earlier)
+    XCTAssertThrowsError(try here.goBack())
+    try install("2")
+    try check("2")
+    XCTAssertEqual(try names(), ["bin", "package", "previous"])
+    XCTAssertEqual(here.earlier?.version, "1")
+    try here.goBack()
+    try check("1")
+    XCTAssertEqual(here.earlier?.version, "2")
+    try here.goBack()
+    try check("2")
+    // The same version again repairs it, and going back stays possible.
+    try FileManager.default.removeItem(at: here.bin.appendingPathComponent("only-2.dll"))
+    try install("2")
+    try check("2")
+    XCTAssertEqual(here.earlier?.version, "1")
+  }
+
+  func testAVersionThatDoesNotWorkIsTakenBack() throws {
+    services.broken = ["bad"]
+    XCTAssertThrowsError(try install("bad")) {
+      XCTAssertEqual("\($0)", "It crashed. secret was not installed")
+    }
+    XCTAssertEqual(try names(), ["package"])
+    XCTAssertFalse(services.isRegistered)
+    try install("1")
+    XCTAssertThrowsError(try install("bad")) {
+      XCTAssertEqual("\($0)", "It crashed. Version 1 is running again")
+    }
+    try check("1")
+    // It starts, but one credential is missing.
+    services.readable = ["blind": 4]
+    XCTAssertThrowsError(try install("blind")) {
+      XCTAssertTrue("\($0)".contains("cannot read all credentials"), "\($0)")
+    }
+    try check("1")
+    XCTAssertNil(here.earlier)
+  }
+
+  func testAnInterruptionAnywhereCanBeRepaired() throws {
+    for stage in Installer.Stage.allCases {
+      try install("1")
+      here.reached = { if $0 == stage { throw Installer.Interrupted() } }
+      XCTAssertThrowsError(try install("2")) { XCTAssertTrue($0 is Installer.Interrupted) }
+      here.reached = { _ in }
+      try here.recover()
+      try check(stage == .finished ? "2" : "1")
+      try install("2")
+      try check("2")
+      XCTAssertEqual(here.earlier?.version, "1", "\(stage)")
+
+      // Also for the first one.
+      try here.uninstall()
+      XCTAssertEqual(try names(), ["package"], "\(stage)")
+      here.reached = { if $0 == stage { throw Installer.Interrupted() } }
+      XCTAssertThrowsError(try install("1"))
+      here.reached = { _ in }
+      try install("1")
+      try check("1")
+      try here.uninstall()
+    }
+  }
+
+  /// Windows does not let a running program go, but lets it have another name.
+  func testAProgramThatRunsDoesNotStopAnUpdate() throws {
+    try install("1")
+    let program = here.bin.appendingPathComponent("tool.exe")
+    try FileManager.default.copyItem(
+      at: URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe"), to: program)
+    let running = Process()
+    running.executableURL = program
+    running.arguments = ["/c", "ping -n 60 127.0.0.1 >nul"]
+    running.standardOutput = FileHandle.nullDevice
+    try running.run()
+    defer { running.terminate() }
+    try install("2")
+    try check("2")
+    XCTAssertTrue(running.isRunning)
+    XCTAssertEqual(try names(), ["bin", "package", "previous", "trash"])
+    running.terminate()
+    running.waitUntilExit()
+    XCTAssertTrue(
+      eventually { (try? self.here.recover()) != nil && (try? self.names().contains("trash")) == false })
+  }
+
+  func testOneChangeAtATime() throws {
+    try here.alone { XCTAssertThrowsError(try here.alone {}) }
+    try here.alone {}
+    XCTAssertEqual(try names(), [])
+  }
+
+  func testTheSearchPathKeepsEverythingElse() {
+    let own = "C:\\Program Files\\secret\\bin"
+    func changed(_ list: String, _ isThere: Bool) -> String? {
+      SearchPath.changed(list, folder: own, isThere: isThere)
+    }
+    XCTAssertEqual(changed("%SystemRoot%;;C:\\a b", true), "%SystemRoot%;;C:\\a b;" + own)
+    XCTAssertEqual(changed("C:\\a;", true), "C:\\a;" + own)
+    XCTAssertEqual(changed("", true), own)
+    for list in ["C:\\a;\(own)", "\(own.uppercased())\\;C:\\a", "\"\(own)\""] {
+      XCTAssertNil(changed(list, true))
+    }
+    XCTAssertEqual(changed("C:\\a;\(own)\\;;C:\\b", false), "C:\\a;;C:\\b")
+    XCTAssertNil(changed("C:\\a;\(own)2", false))
+  }
+}
+
+extension QuestionTests {
+  func testAnAdministratorSeesHowTheServiceIs() throws {
+    try add("app/key")
+    try add("app/other")
+    guard
+      case .status(let version, _, let count) = try ServiceClient.health(name: pipeName + "Setup", owner: me)
+    else { return XCTFail("No status") }
+    XCTAssertEqual(version, VaultCore.version)
+    let before = count
+    // It counts what it can read, which is less once something is damaged.
+    try Data("junk".utf8).write(to: records()[0])
+    guard case .status(_, _, let after) = try ServiceClient.health(name: pipeName + "Setup", owner: me) else {
+      return XCTFail("No status")
+    }
+    XCTAssertEqual(after, before - 1)
+  }
+}

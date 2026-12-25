@@ -185,5 +185,6 @@ uint32_t win_service_run(win_text name, uint32_t (*start)(void), void (*stop)(vo
 void win_log_error(win_text name, win_text text);
 
 #include "Commands.h"
+#include "Services.h"
 
 #endif

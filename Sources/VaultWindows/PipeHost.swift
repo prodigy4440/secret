@@ -53,6 +53,25 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
     answers.host = self
   }
 
+  /// The real one, with its files.
+  package static func installed(keys: ChipKeys, securityKeys: Set<SecurityKey.Kind> = OfferedKeys.all) throws
+    -> (host: PipeHost, vault: Vault, accounts: Accounts)
+  {
+    let root = WindowsService.data
+    let files = try WindowsFiles()
+    try files.checkFolder(root)
+    let accounts = try Accounts(root: root, files: files)
+    let vault = try keys.vault(root, files: files)
+    vault.prepare()
+    let computer = WindowsComputer(keys: keys, securityKeys: securityKeys) {
+      accounts.sid(of: $0).flatMap(InstalledScreen().isPresent)
+    }
+    let service = Service(
+      vault: vault, web: .helper(), clock: Service.clock, date: Date.init, maximumEntries: 2000,
+      computer: computer)
+    return (PipeHost(service: service, vault: vault, accounts: accounts, keys: keys), vault, accounts)
+  }
+
   /// The connections exist before the host does.
   private final class Answers: @unchecked Sendable { weak var host: PipeHost? }
 
@@ -230,6 +249,11 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
       let reply: ServiceMessage
       if let request = try? Wire.decode(SetupRequest.self, from: first) {
         reply = setup.carryOut(request, caller: caller.sid, peer: peer)
+      } else if case .status? = try? Wire.decode(ClientMessage.self, from: first) {
+        // Counts what the service can read of what all users have. The installer compares it.
+        reply =
+          (try? Wire.decode(ServiceMessage.self, from: service.handle(first, from: peer)))
+          ?? .failed("The service could not finish this", denied: false)
       } else {
         reply = .failed("Unsupported message", denied: false)
       }

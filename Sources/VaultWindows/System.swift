@@ -14,7 +14,11 @@ package enum Platform {
   package static var hasChip: Bool { ChipKeys().isAvailable }
 
   /// Comes before anything else, because values are in this program's memory later.
-  package static func prepare() throws { try WindowsService.protectProcess() }
+  /// Does not return in the programs that the service consists of.
+  package static func prepare() throws {
+    try WindowsService.protectProcess()
+    try ServiceProgram.run(Array(CommandLine.arguments.dropFirst()))
+  }
 
   /// Fails without the service, because credentials are nowhere else.
   package static func connect(seconds: TimeInterval) throws -> ServiceClient? {

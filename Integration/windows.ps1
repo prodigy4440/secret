@@ -530,34 +530,7 @@ Set-Service-Words "service early-key $me"
 Refuses-To-Start 'a key is not made while the service starts' 1064 'cannot keep a key'
 
 Write-Output '--- Websites'
-$site = "$env:ProgramData\SecretSite"
-New-Item -ItemType Directory $site | Out-Null
-$openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
-# An authority of its own, with a list of withdrawn certificates that Windows has to read.
-$list1 = 8089
-Set-Content -Encoding ASCII "$site\ca.cnf" "[ca]`ndefault_ca=d`n[d]`ndatabase=$($site -replace '\\', '/')/index`ndefault_md=sha256`n[req]`ndistinguished_name=n`n[n]`n"
-New-Item "$site\index" | Out-Null
-$new = 'req -x509 -newkey rsa:2048 -nodes -days 1'
-$name = "-CA $site\ca.crt -CAkey $site\ca.key -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE"
-foreach ($words in "$new -subj /CN=SecretCheck -keyout $site\ca.key -out $site\ca.crt",
-  "$new $name -keyout $site\bare.key -out $site\bare.crt",
-  "$new $name -addext crlDistributionPoints=URI:http://127.0.0.1:$list1/ca.crl -keyout $site\site.key -out $site\site.crt",
-  "ca -config $site\ca.cnf -gencrl -crldays 1 -keyfile $site\ca.key -cert $site\ca.crt -out $site\ca.pem",
-  "crl -in $site\ca.pem -outform DER -out $site\ca.crl") {
-  & cmd /c "`"$openssl`" $words >nul 2>nul"
-  if ($LASTEXITCODE -ne 0) { throw "openssl $words" }
-}
-$authority = Import-Certificate "$site\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
-$servers = @(Start-Process python "-I -m http.server $list1 --bind 127.0.0.1 --directory $site" -PassThru -NoNewWindow `
-    -RedirectStandardOutput "$site\list-log" -RedirectStandardError "$site\list-errors")
-$ports = @{}
-foreach ($one in 'site', 'bare') {
-  $servers += Start-Process python "-I $PSScriptRoot\linux\website.py $site\$one.crt $site\$one.key" -PassThru -NoNewWindow `
-    -RedirectStandardOutput "$site\$one-log" -RedirectStandardError "$site\$one-errors"
-  Until { (Get-Content "$site\$one-log" -Raw) -match 'port \d+' }
-  $ports[$one] = [regex]::Match((Get-Content "$site\$one-log" -Raw), 'port (\d+)').Groups[1].Value
-}
-$url = "https://localhost:$($ports.site)"
+. Start-Site
 function Expect([string]$name, [string]$expected, [string]$words) {
   $reply = As-Service "web $words"
   Result $name ($reply -match $expected) $reply
@@ -619,8 +592,7 @@ Stop-Service $web
 & sc.exe privs $web SeChangeNotifyPrivilege/SeImpersonatePrivilege | Out-Null
 Result 'it does not start with more rights' (-not (Web-Starts)) ''
 & sc.exe delete $web | Out-Null
-$servers | Stop-Process -Force
-Remove-Item "Cert:\LocalMachine\Root\$($authority.Thumbprint)"
+Stop-Site
 Set-Service-Words "service software $me"
 
 Write-Output '--- Stopped during a change'
@@ -769,6 +741,6 @@ Result 'doctor notices that the service does not run' ($LASTEXITCODE -eq 1 -and 
 Write-Output '--- Remove'
 & sc.exe delete $service | Out-Null
 Remove-LocalUser $user
-Remove-Item -Recurse -Force $data, $shared, $installed, $log, $site
+Remove-Item -Recurse -Force $data, $shared, $installed, $log
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'

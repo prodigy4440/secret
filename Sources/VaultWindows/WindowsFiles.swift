@@ -12,6 +12,8 @@ package struct WindowsFiles: Files {
   var tries = 40
 
   package init() throws { owner = try ServiceAccount.current() }
+  /// For an administrator, who may read the files of the service.
+  init(owner: String) { self.owner = owner }
 
   /// Nobody else gets any access, whatever the folder above allows. Files inherit it from a folder.
   private var folderAccess: String {
