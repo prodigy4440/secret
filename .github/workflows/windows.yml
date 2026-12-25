@@ -38,9 +38,24 @@ jobs:
         if: always()
         shell: powershell
         run: Integration/trials/hello-attack.ps1
+  msi:
+    if: contains(github.event.head_commit.message, '[msi]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make, install, update, break and remove an installer
+        shell: powershell
+        run: Integration/trials/msi.ps1
   windows:
     # Not while a trial is being worked on.
-    if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[trial]') && !contains(github.event.head_commit.message, '[msi]') }}
     strategy:
       fail-fast: false
       matrix:
