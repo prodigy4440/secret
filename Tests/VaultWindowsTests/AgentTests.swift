@@ -13,11 +13,11 @@ final class AgentTests: HostTestCase {
 
   override func setUpWithError() throws {
     try super.setUpWithError()
-    try vault.replaceSigning(
-      screen.key.publicKey, handle: screen.key.credential, kind: screen.key.kind, uid: 1000)
     XCTAssertEqual(
       try client().send(.request(.add(name: "app/site", value: "made-up", description: "", rule: site))),
       .done)
+    try vault.replaceSigning(
+      screen.key.publicKey, handle: screen.key.credential, kind: screen.key.kind, uid: 1000)
   }
 
   private func rule(_ kind: AccessRule.Kind = .check, minutes: Int = 0, action: Action? = nil) -> AccessRule {

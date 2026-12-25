@@ -296,15 +296,14 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
         work.end()
         return reply(first)
       }
-      guard mayAsk else {
-        // Nobody will answer what the service prepared.
-        if let cancel = try? Wire.encode(ClientMessage.cancel) { _ = service.handle(cancel, from: peer) }
-        work.end()
-        return reply(Self.quiet)
-      }
       // This can take minutes, so nothing else may wait for it.
       thread { [self] in
-        let answer = isAgent ? .notYet : questions.finish(first, to: request, from: peer, sid: sid)
+        var answer =
+          isAgent ? .notYet : questions.finish(first, to: request, from: peer, sid: sid, mayAsk: mayAsk)
+        if answer == .notYet, !mayAsk {
+          if let cancel = try? Wire.encode(ClientMessage.cancel) { _ = service.handle(cancel, from: peer) }
+          answer = .failed("This needs an approval", denied: false)
+        }
         reply((try? Wire.encode(answer)) ?? Data())
         if case .use = request, answer == .notYet { questions.decide(request, of: peer, sid: sid) }
         work.end()
@@ -312,8 +311,6 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
     }
   }
 
-  private static let quiet =
-    (try? Wire.encode(ServiceMessage.failed("The vault is locked", denied: false))) ?? Data()
   private static let unsupported =
     (try? Wire.encode(ServiceMessage.failed("Unsupported message", denied: false))) ?? Data()
 }

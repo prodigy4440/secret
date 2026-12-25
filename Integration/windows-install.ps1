@@ -26,8 +26,16 @@ function Saved-Path { (Get-Item $environment).GetValue('Path', '', 'DoNotExpandE
 function Ask([string]$name, [string]$expected, [string]$arguments, [scriptblock]$person) {
   $one = Start-One $secret $arguments
   $script:seen = (& $person) -join "`n"
-  $reply = Finish $one 120
-  if ($reply -eq 'did not end') { try { $reply += ', and the screen shows: ' + (Person 'question' 5) } catch { $reply += ', without a question' } }
+  $debugger = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+  if (-not $one.WaitForExit(60000)) {
+    Write-Output "--- $name does not end. It wrote: $(Get-Content $one.Output)"
+    if (Test-Path $debugger) { & $debugger -p $one.Id -c '~*k 30; qd' 2>&1 | Select-String -NotMatch 'ModLoad' | Select-Object -Last 150 }
+    $second = Start-One $secret 'exists made-up/one'
+    Write-Output "--- another command meanwhile: $(Finish $second 15), $($second.ExitCode)"
+    Get-WinEvent -MaxEvents 5 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SecretVault', 'Application Error' } | ForEach-Object { "--- $($_.TimeCreated) $($_.Message)" }
+  }
+  $reply = Finish $one 5
+  if ($reply -eq 'did not end') { try { $reply += ', and the screen shows: ' + (Person 'question 2' 10) } catch { $reply += ', without a question' } }
   $reply += "`n" + ((Get-Content ($one.Output -replace '\.txt$', '-errors.txt')) -join "`n")
   # The value itself stays out of the log.
   Result $name ($reply -match $expected) ($reply -replace '(?m)^\S{32}$', '(a value)').Trim()

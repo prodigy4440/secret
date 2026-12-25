@@ -12,7 +12,7 @@ package enum OfferedKeys {
 /// Here a client could be controlled by another program, so it never sees a question, and only waits.
 final class Questions: @unchecked Sendable {
   private let service: Service
-  fileprivate let keys: ChipKeys
+  private let keys: ChipKeys
   private let screen: any Screen
   private let state = NSCondition()
   /// There is one screen, for one request at a time.
@@ -52,19 +52,23 @@ final class Questions: @unchecked Sendable {
   }
 
   /// Goes on after `reply`, the service's first answer to `request`, until there is one for the client.
-  func finish(_ reply: Data, to request: ServiceRequest, from peer: Peer, sid: String) -> ServiceMessage {
+  /// Without `mayAsk`, it only does what needs no question, such as opening the vault with the chip.
+  func finish(
+    _ reply: Data, to request: ServiceRequest, from peer: Peer, sid: String, mayAsk: Bool = true
+  ) -> ServiceMessage {
     var first: Data? = reply
-    let shown = Shown(self, peer, sid)
+    let shown = Shown(self, peer, sid, mayAsk: mayAsk)
     defer { shown.close() }
     return answer(shown) { [service] message, _ in
       defer { first = nil }
       return first ?? service.handle(message, from: peer)
     } work: { client in
+      client.asks = mayAsk
       // An agent goes on by itself after `decide`.
       if case .use = request { return try client.send(.request(request)) }
       return try client.perform(
         request, prove: { try shown.prove($0, request: $1, uid: peer.uid, of: request) },
-        unlock: { [keys] in try keys.unlock($0, handle: $1) })
+        unlock: { _, _ in Data() })
     }
   }
 
@@ -204,20 +208,21 @@ final class Questions: @unchecked Sendable {
 /// The screen of one request, which appears with its first question.
 final class Shown {
   private let questions: Questions
-  private let keys: ChipKeys
   private let peer: Peer
   private let sid: String
+  private let mayAsk: Bool
   private var screen: (any OpenScreen)?
 
-  init(_ questions: Questions, _ peer: Peer, _ sid: String) {
+  init(_ questions: Questions, _ peer: Peer, _ sid: String, mayAsk: Bool = true) {
+    self.mayAsk = mayAsk
     self.questions = questions
-    keys = questions.keys
     self.peer = peer
     self.sid = sid
   }
 
   private func current() throws -> any OpenScreen {
     if let screen { return screen }
+    guard mayAsk else { throw Failure("This needs an approval") }
     let new = try questions.open(peer, sid)
     screen = new
     return new
@@ -295,8 +300,8 @@ final class Shown {
       proof = (signed.signature, signed.authenticatorData)
     case .confirmed: throw Denied("Cancelled")
     }
-    // Only now, so that nothing is unlocked for a request that nobody approves. The service still checks it.
-    let unlocked = try challenge.locks.map { try keys.unlock($0, handle: challenge.unlockingHandle) }
+    // The service opens the entries itself, with the chip or with what the passphrase opened.
+    let unlocked = challenge.locks.map { _ in Data() }
     guard let proof else { return Proof(id: challenge.id, passphrase: typed, keys: unlocked) }
     return Proof(
       id: challenge.id, signature: proof.signature, authenticatorData: proof.authenticatorData,

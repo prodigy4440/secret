@@ -103,7 +103,9 @@ final class QuestionTests: HostTestCase {
     try add("app/key")
     try useKey()
     approve()
-    let locked = ServiceMessage.failed("The vault is locked", denied: false)
+    let locked = ServiceMessage.failed("This needs an approval", denied: false)
+    // The chip opens the vault again without any question.
+    try start()
     let quick = try ServiceClient.installed(name: pipeName, owner: me, seconds: 2)
     XCTAssertEqual(try quick.send(read), locked)
     XCTAssertEqual(names(try quick.send(list)), ["app/key"])
@@ -295,6 +297,43 @@ final class QuestionTests: HostTestCase {
     let asked = screen.questions.count
     XCTAssertEqual(try setUp(.show, for: guest), .ways(touchID: false, passphrase: true))
     XCTAssertTrue(screen.questions[asked].text.contains("Your vault is locked"))
+  }
+
+  /// Everything a command does with a vault that only a passphrase opens, also after a restart.
+  func testAPassphraseVaultAfterARestart() throws {
+    let none = ChipKeys(provider: "No Such Provider")
+    // Not the vault of `setUpWithError`, which a chip locks.
+    host.stop()
+    try FileManager.default.removeItem(at: root.appendingPathComponent("users/1000"))
+    try start(none, hasChip: false, securityKeys: [])
+    approve()
+    XCTAssertEqual(try setUp(.passphrase), .done)
+    try add("app/key")
+    XCTAssertEqual(try client().send(read), .values(["made-up"]))
+    for message in [list, read] {
+      try start(none, hasChip: false, securityKeys: [])
+      let quick = try ServiceClient.installed(name: pipeName, owner: me, seconds: 2)
+      let before = screen.questions.count
+      XCTAssertEqual(try quick.send(message), .failed("The vault is locked", denied: false))
+      XCTAssertEqual(screen.questions.count, before)
+      // Not on this thread, so that a command that never ends does not stop all tests.
+      let answer = Answer(), client = try client()
+      Thread { answer.set(Result { try client.send(message) }) }.start()
+      XCTAssertTrue(eventually { answer.get() != nil }, "\(message) never ended")
+      guard let reply = try answer.get()?.get() else { return }
+      if message == list {
+        XCTAssertEqual(names(reply), ["app/key"])
+      } else {
+        XCTAssertEqual(reply, .values(["made-up"]))
+      }
+      XCTAssertTrue(screen.questions[before].text.contains("Your vault is locked"))
+    }
+  }
+  private final class Answer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Result<ServiceMessage, any Error>?
+    func set(_ new: Result<ServiceMessage, any Error>) { lock.withLock { value = new } }
+    func get() -> Result<ServiceMessage, any Error>? { lock.withLock { value } }
   }
 
   func testAWrongPassphraseIsAskedAgain() throws {
