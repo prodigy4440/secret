@@ -22,8 +22,9 @@ function Run([string]$file, [string]$arguments, [string]$answer = '') {
 }
 function Installer([string]$arguments, [string]$answer = '') { Run "$place\package\secret.exe" "service $arguments" $answer }
 $msi, $newer = @(Get-ChildItem "$Packages\*.msi" | Sort-Object Name).FullName
-$old = (Split-Path -Leaf $msi).Split('-')[1]
-$new = (Split-Path -Leaf $newer).Split('-')[1]
+# Not `$new`, for the same reason as above.
+$first = (Split-Path -Leaf $msi).Split('-')[1]
+$later = (Split-Path -Leaf $newer).Split('-')[1]
 # What Windows' installer says. It shows nothing of what the commands of secret say.
 function Msi([string]$arguments) {
   $one = Start-Process msiexec.exe "$arguments /qn /norestart /l*v $env:TEMP\msi.txt" -PassThru -Wait
@@ -101,7 +102,7 @@ Result 'nor does it stay when Windows fails after it' ($code -eq 1603 -and (Gone
 
 Write-Output '--- Install'
 $reply = Msi "/i $msi"
-Result 'it installs' ($code -eq 0 -and (Shown) -eq $old -and (In-Use) -eq $old) "$reply, shown $(Shown), in use $(In-Use), $(if ($code) { Reason })"
+Result 'it installs' ($code -eq 0 -and (Shown) -eq $first -and (In-Use) -eq $first) "$reply, shown $(Shown), in use $(In-Use), $(if ($code) { Reason })"
 Result 'the services run' ((Running) -eq 3) "$(Running)"
 $reply = As-User "`"$place\package\secret.exe`" service install"
 Result 'a normal user cannot do the same' ($reply -match 'Only an administrator') $reply
@@ -280,19 +281,19 @@ foreach ($wait in 0, 50, 150, 400, 800, 1500) {
 }
 Result 'a killed change is repaired by the installer' ($interrupted -gt 2) "$interrupted of 6 in the middle of a change"
 $reply = Msi "/i $(Fails-Late $newer)"
-Result 'an update that Windows cannot finish is taken back' ($code -eq 1603 -and (Shown) -eq $old -and (In-Use) -eq $old -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use)"
+Result 'an update that Windows cannot finish is taken back' ($code -eq 1603 -and (Shown) -eq $first -and (In-Use) -eq $first -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use)"
 $reply = Run "$place\package\secret.exe" '--version'
-Result 'with its files' ($reply -eq "secret $old") $reply
+Result 'with its files' ($reply -eq "secret $first") $reply
 $reply = Msi "/i $newer"
-Result 'an update' ($code -eq 0 -and (Shown) -eq $new -and (In-Use) -eq $new -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use), $(if ($code) { Reason })"
+Result 'an update' ($code -eq 0 -and (Shown) -eq $later -and (In-Use) -eq $later -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use), $(if ($code) { Reason })"
 $reply = Msi "/i $msi"
-Result 'the installer of the earlier version is refused' ($code -eq 1603 -and (In-Use) -eq $new) "$reply, in use $(In-Use)"
+Result 'the installer of the earlier version is refused' ($code -eq 1603 -and (In-Use) -eq $later) "$reply, in use $(In-Use)"
 Ask 'it finds the credentials' 'made-up/one' 'list' { Types }
 $reply = Run $secret 'service downgrade' 'yes'
-Result 'going back' ($code -eq 0 -and (In-Use) -eq $old) "$reply, in use $(In-Use)"
+Result 'going back' ($code -eq 0 -and (In-Use) -eq $first) "$reply, in use $(In-Use)"
 Ask 'that one does too' 'made-up/one' 'list' { Types }
 $reply = Run $secret 'service downgrade' 'yes'
-Result 'and forward again' ($code -eq 0 -and (In-Use) -eq $new) "$reply, in use $(In-Use)"
+Result 'and forward again' ($code -eq 0 -and (In-Use) -eq $later) "$reply, in use $(In-Use)"
 # The vault is locked now. Whoever presses Tab does not want a question.
 $reply = Run $secret '__complete get made-up/'
 Result 'completion asks nothing' ($reply -notmatch 'made-up' -and (Person 'shown') -eq 'Default') $reply
@@ -303,7 +304,7 @@ $reply = Run $secret 'service uninstall' '2'
 Result 'a user is told what to do' ($code -eq 0 -and $reply -match 'You have 3 credentials' -and $reply -match 'Installed apps') $reply
 $reply = Msi "/x $newer"
 Result 'it is removed, and nothing else stays' ($code -eq 0 -and (Gone)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ') $(if ($code) { Reason })"
-Result 'the credentials do' (Test-Path "$data\users\1000") ''
+Result 'the credentials do' (@(Get-ChildItem "$data\users" -Directory).Count -eq 1) "$((Get-ChildItem "$data\users").Name -join ', ')"
 $reply = Msi "/i $newer"
 Result 'a new installation' ($code -eq 0) $reply
 Ask 'finds them' 'made-up/one' 'list' { Types }

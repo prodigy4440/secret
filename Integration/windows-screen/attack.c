@@ -484,7 +484,10 @@ static int search(int is_same_level) {
   ProcessIdToSessionId(GetCurrentProcessId(), &session);
   who_am_i();
   if (!WTSEnumerateProcessesW(NULL, 0, 1, &all, &count)) return 1;
-  for (DWORD i = 0; i < count; i++) {
+  // First Windows' own window, which does not stay open for ever.
+  for (DWORD n = 0; n < 2 * count; n++) {
+    DWORD i = n % count;
+    if ((n < count) != (wcsstr(all[i].pProcessName, L"Cred") != NULL)) continue;
     if (all[i].SessionId != session || all[i].ProcessId == GetCurrentProcessId()) continue;
     HANDLE process = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, all[i].ProcessId);
     // Which program shows Windows' own window, and whether this one can read it.

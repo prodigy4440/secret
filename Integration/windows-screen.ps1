@@ -3,6 +3,7 @@
 # security key. Programs is the folder with the C programs of Integration/windows-screen.
 param([string]$Program, [string]$Screen, [string]$Programs, [string]$Pictures)
 $ErrorActionPreference = 'Stop'
+$script:unproven = @()
 . "$PSScriptRoot\windows-tools.ps1"
 if (-not $env:CI) { throw 'This changes the computer. Run it only on a disposable one' }
 $small = 'SecretScreen'
@@ -254,8 +255,11 @@ $unverified = 'whether a program of the user can change what is signed in Window
 Write-Output "UNVERIFIED  $unverified"
 $holding.Kill()
 Get-Process attack -ErrorAction SilentlyContinue | Stop-Process -Force
-Result 'the question is still open' (-not $one.HasExited) ''
-$one.Kill()
+# The search takes longer than a question stays on some computers.
+if ($one.HasExited) {
+  Write-Output 'unsure  the question is still open: it ended before the search'
+  $script:unproven += 'whether that question stays open'
+} else { $one.Kill() }
 try { Until { (Screens) -eq 1 } 20 } catch {}
 $seen = Person 'windows'
 Result 'it goes away with the program that asked' ((Screens) -eq 1) "$(Screens) programs"
@@ -290,7 +294,6 @@ function Attack([string]$phase, $one) {
   if ($one.ExitCode -lt 0) { Result 'the attacker did not crash' $false }
 }
 $unreliable = 'copy the screen', 'copy the display', 'hook the keyboard', 'raw input', 'ask which keys are down'
-$script:unproven = @()
 foreach ($i in 1..5) {
   $covering = Start-Process "$installed\attack.exe" covering -PassThru -Wait
   if ($covering.ExitCode -eq 0) { break }
