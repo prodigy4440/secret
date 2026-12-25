@@ -27,13 +27,14 @@ function Ask([string]$name, [string]$expected, [string]$arguments, [scriptblock]
   $one = Start-One $secret $arguments
   $script:seen = (& $person) -join "`n"
   $reply = Finish $one 120
+  if ($reply -eq 'did not end') { try { $reply += ', and the screen shows: ' + (Person 'question' 5) } catch { $reply += ', without a question' } }
   $reply += "`n" + ((Get-Content ($one.Output -replace '\.txt$', '-errors.txt')) -join "`n")
   # The value itself stays out of the log.
   Result $name ($reply -match $expected) ($reply -replace '(?m)^\S{32}$', '(a value)').Trim()
 }
-function Types { $null = Person 'question'; $null = Person "type $words"; $null = Person 'press 13' }
+function Types { Person 'question'; $null = Person "type $words"; $null = Person 'press 13' }
 
-Write-Output '--- Before'
+Write-Output "--- Before (input: $([Console]::InputEncoding.WebName), $([Console]::InputEncoding.GetPreamble().Count) bytes before it)"
 Install-Person $Person
 $user = 'secret-other'
 $credential = New-User $user
@@ -96,12 +97,13 @@ Ask 'a user is set up' 'secret is ready for' "service enroll $me" {
   $null = Person "click $confirm"
 }
 Result 'the screen said for whom' ($seen -match [regex]::Escape($me) -and $seen -match 'is an administrator') $seen
-$reply = Run $secret 'generate made-up/one'
-Result 'a credential is saved' ($code -eq 0) $reply
-$null = Run $secret 'generate made-up/site'
+Ask 'the first use opens the vault' 'Saved|made-up/one' 'generate made-up/one' { Types }
+Result 'and the screen says why' ($seen -match 'vault is locked') $seen
+$reply = Run $secret 'generate made-up/site'
+Result 'then a credential is saved without a question' ($code -eq 0) $reply
 $reply = Run $secret 'doctor'
 Result 'only the passphrase can approve' ($reply -match 'Approving with: passphrase\s*(\n|$)') $reply
-Ask 'its value needs an approval' '(?m)^\S{32}$' 'get made-up/one' { Person 'question'; Types }
+Ask 'its value needs an approval' '(?m)^\S{32}$' 'get made-up/one' { Types }
 Result 'the screen showed what for' ($seen -match 'made-up/one' -and $seen -notmatch 'weaker') $seen
 Ask 'the check of approvals' 'Approving works' 'service check' { Types }
 Ask 'a program gets it' 'length 32' "run --env MADE_UP=made-up/one -- powershell -NoProfile -Command `"'length ' + `$env:MADE_UP.Length`"" { Types }
@@ -148,7 +150,7 @@ function Calls($agent, [string]$tool, [string]$name = '') {
 Push-Location $project
 $reply = Run $secret 'access allow claude made-up/site --broker --minutes 5'
 Result 'an agent gets nothing for a while' ($code -eq 1 -and $reply -match 'every use by an agent') $reply
-Ask 'an agent may check one credential' 'Allowed' 'access allow claude made-up/site --broker' { Person 'question'; Types }
+Ask 'an agent may check one credential' 'Allowed' 'access allow claude made-up/site --broker' { Types }
 Result 'the screen said who, and that nobody checked it' ($seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site') $seen
 Set-Content -Encoding ASCII change.json "{`"name`":`"restart`",`"method`":`"POST`",`"url`":`"$url/restart`",`"body`":{`"made`":`"up`"}}"
 Ask 'a change can be refused' 'Cancelled' 'access allow claude made-up/site --action change.json' { Person 'question'; $null = Person "click $cancel" }
@@ -159,7 +161,7 @@ $reply = Hears $agent
 Result 'it sees the name' ($reply -match 'made-up/site' -and $reply -notmatch 'made-up/one') $reply
 Calls $agent 'secret_check' 'made-up/site'
 $seen = Person 'question'
-Types
+$null = Types
 $reply = Hears $agent
 Result 'a use is approved on the separate screen' ($reply -match 'HTTP 2xx') $reply
 Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
@@ -181,7 +183,7 @@ $null = Person "click $cancel"
 $reply = Hears $agent
 Result 'a refusal' ($reply -match 'access_denied.*separate screen') $reply
 $one = Start-One $secret 'get made-up/site'
-Types
+$null = Types
 $value = (Finish $one 120).Trim()
 Result 'no agent ever got the value' ($value.Length -eq 32 -and -not $heard.Contains($value)) ''
 foreach ($one in $agent, $other) { $one.StandardInput.Close(); if (-not $one.WaitForExit(20000)) { Result 'its server ends' $false '' } }

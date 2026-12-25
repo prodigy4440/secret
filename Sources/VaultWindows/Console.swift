@@ -114,7 +114,11 @@ package func moreTextFollows() -> Bool {
 
 /// Takes the place of Swift's own, which gets every sign outside plain English wrong in a Windows console.
 package func readLine() -> String? {
-  guard Console.takesInput else { return Swift.readLine() }
+  guard Console.takesInput else {
+    guard let line = Swift.readLine() else { return nil }
+    // PowerShell can put this sign before the text that it sends.
+    return line.first == "\u{feff}" ? String(line.dropFirst()) : line
+  }
   var units = [UInt16](repeating: 0, count: 8192), count: UInt32 = 0
   // Ctrl-Z at the start of a line ends the input.
   guard win_read_line(&units, UInt32(units.count), &count) == 0, count > 0, units[0] != 26 else { return nil }
