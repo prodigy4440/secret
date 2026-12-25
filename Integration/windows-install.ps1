@@ -108,7 +108,7 @@ Result 'and leaves nothing' (Gone) "$((Get-ChildItem $place -ErrorAction Silentl
 Result 'nor does it touch that folder' ((Get-Content "$data\theirs.txt" -ErrorAction SilentlyContinue) -eq 'made-up') ''
 if (Test-Path $data) { Remove-Item -Recurse -Force $data }
 $reply = Msi "/i $(Fails-Late $msi)"
-Result 'nor does it stay when Windows fails after it' ($code -eq 1603 -and (Gone) -and -not (Test-Path $data)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
+Result 'nor does it stay when Windows fails after it' ($code -eq 1603 -and (Gone) -and -not (Test-Path $data)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' '), $(Reason)"
 
 Write-Output '--- Install'
 $reply = Msi "/i $msi"
