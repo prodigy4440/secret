@@ -31,7 +31,10 @@ function Msi([string]$arguments) {
   "exit $($script:code)"
 }
 # The one that an administrator finds in Windows' log.
-function Reason { (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SecretVault' } -MaxEvents 1 -ErrorAction SilentlyContinue).Message }
+function Reason {
+  $one = Get-WinEvent -LogName Application -MaxEvents 100 | Where-Object ProviderName -eq 'SecretVault' | Select-Object -First 1
+  if ($one) { $one.Properties[0].Value }
+}
 function Shown { @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'secret' | ForEach-Object { $_.DisplayVersion }) -join ', ' }
 # Nothing at all of an installation, except the credentials.
 function Gone {

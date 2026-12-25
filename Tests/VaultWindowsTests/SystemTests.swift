@@ -35,7 +35,9 @@ final class SystemTests: HostTestCase {
     XCTAssertEqual(files, [nil])
     // Only the installer brings a version, and nothing is installed here.
     XCTAssertTrue(text { try service("install") }.contains("open the installer for Windows"))
-    XCTAssertEqual(text { try service("package-remove") }, "secret is not installed")
+    XCTAssertEqual(text { try service("uninstall", "--delete-credentials") }, "secret is not installed")
+    // Otherwise Windows could never remove the rest after that.
+    XCTAssertNoThrow(try service("package-remove"))
     XCTAssertTrue(text { try service("no-such-word") }.hasPrefix("secret service install | status"))
   }
 
