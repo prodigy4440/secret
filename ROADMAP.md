@@ -107,10 +107,10 @@ Design: `docs/superpowers/specs/2026-12-23-vault-design.md`.
 
 Design for v0.8.2 and v0.8.3, which are built in parallel: `docs/superpowers/specs/2026-12-24-linux-windows-design.md`.
 
-- [ ] Design and check how the service recognises the approved program, holds its keys and asks the user, and state what it cannot stop
-- [ ] Add the service, installer, approvals and agent checks, with attack checks and a live check
-- [ ] Keep credentials only in the vault. Before an uninstall, offer an encrypted backup or an export to the Secret Service, such as GNOME Keyring or KWallet
-- [ ] Publish a Linux release
+- [x] Design and check how the service recognises the approved program, holds its keys and asks the user, and state what it cannot stop
+- [x] Add the service, installer, approvals and agent checks, with attack checks and a live check
+- [x] Keep credentials only in the vault. Before an uninstall, offer an encrypted backup or an export to the Secret Service, such as GNOME Keyring or KWallet
+- [x] Publish a Linux release
 
 ## v0.8.3 — Windows
 
