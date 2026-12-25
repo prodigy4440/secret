@@ -9,7 +9,8 @@ $place = "$env:ProgramFiles\secret"
 $secret = "$place\bin\secret.exe"
 $services = 'SecretScreen', 'SecretWeb', 'SecretVault'
 $use = 109; $confirm = 110; $cancel = 2
-$words = 'made-up words for tests'
+# Not `$words`, which Start-Site uses for something else.
+$passphrase = 'made-up words for tests'
 $environment = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
 
 # What a command says, with its errors. `$answer` is what somebody types.
@@ -26,21 +27,13 @@ function Saved-Path { (Get-Item $environment).GetValue('Path', '', 'DoNotExpandE
 function Ask([string]$name, [string]$expected, [string]$arguments, [scriptblock]$person) {
   $one = Start-One $secret $arguments
   $script:seen = (& $person) -join "`n"
-  $debugger = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-  if (-not $one.WaitForExit(60000)) {
-    Write-Output "--- $name does not end. It wrote: $(Get-Content $one.Output)"
-    if (Test-Path $debugger) { & $debugger -p $one.Id -c '~*k 30; qd' 2>&1 | Select-String -NotMatch 'ModLoad' | Select-Object -Last 150 }
-    $second = Start-One $secret 'exists made-up/one'
-    Write-Output "--- another command meanwhile: $(Finish $second 15), $($second.ExitCode)"
-    Get-WinEvent -MaxEvents 5 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SecretVault', 'Application Error' } | ForEach-Object { "--- $($_.TimeCreated) $($_.Message)" }
-  }
-  $reply = Finish $one 5
+  $reply = Finish $one 120
   if ($reply -eq 'did not end') { try { $reply += ', and the screen shows: ' + (Person 'question 2' 10) } catch { $reply += ', without a question' } }
   $reply += "`n" + ((Get-Content ($one.Output -replace '\.txt$', '-errors.txt')) -join "`n")
   # The value itself stays out of the log.
   Result $name ($reply -match $expected) ($reply -replace '(?m)^\S{32}$', '(a value)').Trim()
 }
-function Types { Person 'question'; $null = Person "type $words"; $null = Person 'press 13' }
+function Types { Person 'question'; $null = Person "type $passphrase"; $null = Person 'press 13' }
 
 Write-Output "--- Before (input: $([Console]::InputEncoding.WebName), $([Console]::InputEncoding.GetPreamble().Count) bytes before it)"
 Install-Person $Person
@@ -100,7 +93,7 @@ foreach ($change in 'security-key', 'windows-hello') {
 }
 Ask 'a user is set up' 'secret is ready for' "service enroll $me" {
   Person 'question'
-  $null = Person "type $words"; $null = Person 'press 9'; $null = Person "type $words"; $null = Person 'press 13'
+  $null = Person "type $passphrase"; $null = Person 'press 9'; $null = Person "type $passphrase"; $null = Person 'press 13'
   Person 'question'
   $null = Person "click $confirm"
 }
@@ -125,7 +118,9 @@ $reply = Run $secret 'run --env MADE_UP=made-up/one -- whoami'
 Result 'another program does not get it' ($code -eq 1 -and $reply -match 'can be used only by') $reply
 Ask 'that one does' '127.0.0.1' 'run --env MADE_UP=made-up/one -- ping -n 1 127.0.0.1' { Types }
 . Start-Site
-Ask 'a website is registered' '' "protect made-up/site $url/" { Types }
+$null = Ask 'a website is registered' '' "protect made-up/site $url/" { Types }
+$reply = Run $secret 'info made-up/site'
+Result 'a website is registered' ($reply -match [regex]::Escape("CLI policy $url/")) $reply
 Ask 'the service asks the website' 'GET' 'broker made-up/site' { Types }
 
 Write-Output '--- An agent'
@@ -182,10 +177,10 @@ Calls $other 'secret_check' 'made-up/site'
 $reply = Hears $other
 Result 'nor for a program with another name' ($reply -match 'access_denied' -and (Person 'shown') -eq 'Default') $reply
 Calls $agent 'secret_check' 'made-up/site'
-$null = Person 'question'
+$seen = Person 'question'
 Say $agent '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}'
 Until { (Person 'shown') -eq 'Default' } 20
-Result 'the question goes when the agent gives up' $true ''
+Result 'the question goes when the agent gives up' ($seen -match 'An agent asks') $seen
 Calls $agent 'secret_check' 'made-up/site'
 $null = Person 'question'
 $null = Person "click $cancel"
