@@ -33,7 +33,7 @@ They are not in this release. Windows asks for them in a window of your own acco
 
 **Good to know**
 
-- **If an installation fails**, Windows shows only a general message. The reason is in the Event Viewer, under Windows Logs > Application, from the source SecretVault.
+- **If an installation fails**, Windows shows only a general message. The reason is in the Event Viewer, under Windows Logs > Application, from the source SecretVault. Then run the installer again. In rare cases, some files stay in `Program Files\secret` after a failure, and a new installation clears them.
 - **A save that is cut off** because the service stops at that moment can report an error although the credential was saved. Look with `secret list` before you save it again.
 - You cannot approve anything over Remote Desktop or SSH, or while the computer is locked.
 - There is no export to Windows Credential Manager. Use `secret backup`.
