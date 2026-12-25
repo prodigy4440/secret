@@ -118,7 +118,7 @@ Design for v0.8.2 and v0.8.3, which are built in parallel: `docs/superpowers/spe
 - [x] Add the service, installer, approvals and agent checks, with attack checks
 - [ ] Do a live check, also with a real agent, with and without a security chip
 - [x] Keep credentials only in the vault. Before an uninstall, offer an encrypted backup
-- [ ] Publish a Windows release
+- [x] Publish a Windows release
 
 Later: approve with Windows Hello or a security key, once no other program can change what is being approved, and export to Windows Credential Manager.
 
