@@ -39,7 +39,10 @@ $contents = @{
 }
 $null = New-Item -ItemType Directory -Force $Output
 foreach ($one in $contents.Keys) {
+  # winget wants to be told which rules a file follows.
+  $kind = if ($contents[$one] -match 'ManifestType: (\w+)') { $Matches[1] }
+  $text = "# yaml-language-server: `$schema=https://aka.ms/winget-manifest.$kind.1.10.0.schema.json`n`n" +
+    $contents[$one].Replace("`r", '') + "ManifestVersion: 1.10.0`n"
   # Without a mark at the beginning, which PowerShell would write.
-  $text = $contents[$one].Replace("`r", '') + "ManifestVersion: 1.10.0`n"
   [IO.File]::WriteAllText("$((Resolve-Path $Output).Path)\prodigy4440.secret$one.yaml", $text)
 }
