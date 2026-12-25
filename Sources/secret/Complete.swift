@@ -85,6 +85,7 @@ struct Completion {
     case ("notices", 0): return ["--clear"]
     case ("decoy", 0): return ["add", "clear", "list"]
     case ("browser", 0) where hasLoginKeychain: return ["check", "install", "list", "pair", "remove"]
+    case ("browser", 1) where args == ["install"]: return ["--user-data-dir"]
     case ("browser", 1) where args == ["pair"]: return ["--name"]
     case ("browser", 1) where args == ["remove"]: return ["--all"]
     case ("browser", 1) where args == ["check"]: return try Self.safe(logins())

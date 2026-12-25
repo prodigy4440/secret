@@ -93,6 +93,7 @@ This change is written and tested but not yet part of omp. Until it is, sign-in 
 
 ```sh
 secret browser install                     # Adds the helper that Chrome starts, and says how to add the extension
+secret browser install --user-data-dir FOLDER   # The same for a Chrome that was started with its own folder
 secret browser pair --name work            # Connects one Chrome profile, with an approval
 secret browser list
 secret browser remove work

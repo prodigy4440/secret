@@ -157,6 +157,21 @@ final class BrowserHelperTests: XCTestCase {
     let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON)
     XCTAssertEqual(json["path"] as? String, Installer.program)
     XCTAssertEqual(json["allowed_origins"] as? [String], ["chrome-extension://\(extensionID)/"])
+
+    // A Chrome with its own folder gets the same there, and only if it is such a folder.
+    let own = home.appendingPathComponent("my agent")
+    try FileManager.default.createDirectory(
+      at: own.appendingPathComponent("Default"), withIntermediateDirectories: true)
+    XCTAssertThrowsError(try BrowserHelper.install(home: home, userData: own))
+    try Data("{}".utf8).write(to: own.appendingPathComponent("Local State"))
+    XCTAssertThrowsError(
+      try BrowserHelper.install(home: home, userData: own.appendingPathComponent("Default")))
+    try FileManager.default.removeItem(at: file)
+    try BrowserHelper.install(home: home, userData: own)
+    let other = own.appendingPathComponent("NativeMessagingHosts/local.secret.browser.json")
+    let same = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: other)) as? NSDictionary)
+    XCTAssertEqual(same, json as NSDictionary)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
   }
 
   func testDescriptions() {

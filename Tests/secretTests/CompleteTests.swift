@@ -26,6 +26,8 @@ final class CompleteTests: XCTestCase {
 
   func testBrowsers() {
     XCTAssertEqual(complete("browser "), ["check", "install", "list", "pair", "remove"])
+    XCTAssertEqual(complete("browser install "), ["--user-data-dir"])
+    XCTAssertEqual(complete("browser install --user-data-dir "), [])
     XCTAssertEqual(complete("browser pair "), ["--name"])
     XCTAssertEqual(complete("browser remove "), ["--all"])
     XCTAssertEqual(complete("browser check "), ["github"])

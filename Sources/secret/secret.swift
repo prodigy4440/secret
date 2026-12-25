@@ -60,7 +60,8 @@ let usage = """
   secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
   secret login edit NAME --start HTTPS_URL [--sign-in HTTPS_URL]...
                                          Where the password may be filled in. --start "" removes it
-  \(mac("secret browser install                 Let Chrome start secret, and say how to add the extension"))\
+  \(mac("secret browser install [--user-data-dir FOLDER]"))\
+  \(mac("                                       Let Chrome start secret, and say how to add the extension"))\
   \(mac("secret browser pair --name NAME        Connect one browser profile, after you click the extension there"))\
   \(mac("secret browser list | remove NAME | remove --all"))\
   \(mac("secret browser check LOGIN --browser NAME"))\

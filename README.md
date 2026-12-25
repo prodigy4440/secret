@@ -413,6 +413,7 @@ secret browser remove work
 ```
 
 - **Each Chrome profile is connected on its own**, after you click the extension there and approve. Its extension keeps a key that it cannot read out, and proves it on every connection.
+- **If an agent starts Chrome with its own `--user-data-dir`**, run `secret browser install --user-data-dir FOLDER` too, after the first start. Then add the extension and pair there as well. A folder that is new every time cannot work, because it would need this each time. Only Google Chrome works, not Chromium or the browsers that Playwright downloads.
 - **The page opens in a tab of its own**, which closes again. `secret` compares its address with those of the login, and tells you only the site, never the whole address.
 - **It refuses if another program is attached to that tab**, such as the one that an agent controls the browser with. omp attaches to every new tab for now, so checks and sign-ins are refused while it is active in the same profile.
 - The first time, click the extension to let it see the sites of that login. It can see no others.
