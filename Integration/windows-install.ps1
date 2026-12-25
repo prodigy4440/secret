@@ -101,8 +101,13 @@ Result 'the screen said for whom' ($seen -match [regex]::Escape($me) -and $seen 
 Result 'without a security chip, so the passphrase is all that opens the vault' ($seen -match 'has no security chip') ''
 Ask 'the first use opens the vault' 'Saved|made-up/one' 'generate made-up/one' { Types }
 Result 'and the screen says why' ($seen -match 'vault is locked') $seen
-$reply = Run $secret 'generate made-up/site'
+$reply = Run $secret 'generate made-up/wrong'
 Result 'then a credential is saved without a question' ($code -eq 0) $reply
+# The only value that the website of these checks accepts.
+$token = 'made-up-token'
+Set-Content -Encoding ASCII "$env:TEMP\made-up.env" "site=$token"
+$reply = Run $secret "import $env:TEMP\made-up.env made-up --apply"
+Result 'also from a file' ($code -eq 0 -and $reply -notmatch $token) $reply
 $reply = Run $secret 'doctor'
 Result 'only the passphrase can approve' ($reply -match 'Approving with: passphrase\s*(\n|$)') $reply
 Ask 'its value needs an approval' '(?m)^\S{32}$' 'get made-up/one' { Types }
@@ -121,7 +126,14 @@ Ask 'that one does' '127.0.0.1' 'run --env MADE_UP=made-up/one -- ping -n 1 127.
 $null = Ask 'a website is registered' '' "protect made-up/site $url/" { Types }
 $reply = Run $secret 'info made-up/site'
 Result 'a website is registered' ($reply -match [regex]::Escape("CLI policy $url/")) $reply
-Ask 'the service asks the website' 'GET' 'broker made-up/site' { Types }
+function Asked([string]$what) { @(Get-Content "$site\site-log" | Where-Object { $_ -eq $what }).Count }
+Ask 'the service asks the website' '"GET"' 'broker made-up/site' { Types }
+Result 'which was asked once' ((Asked 'GET /') -eq 1) "$(Asked 'GET /')"
+$null = Ask 'another one is registered' '' "protect made-up/wrong $url/" { Types }
+Ask 'a wrong value is of no use' 'its response was rejected' 'broker made-up/wrong' { Types }
+Result 'because the website said so' ((Asked 'GET /') -eq 2) "$(Asked 'GET /')"
+$reply = Run $secret 'get made-up/site'
+Result 'nobody gets the value for a website' ($code -eq 1 -and $reply -match 'Broker-only entry') $reply
 
 Write-Output '--- An agent'
 # Its server is a program below one with the name of an agent. That is all that can be told on Windows.
@@ -147,8 +159,8 @@ function Hears($agent) {
   $script:heard += "$($line.Result)`n"
   $line.Result
 }
-function Calls($agent, [string]$tool, [string]$name = '') {
-  $words = if ($name) { "{`"name`":`"$name`"}" } else { '{}' }
+function Calls($agent, [string]$tool, [string]$name = '', [string]$more = '') {
+  $words = if ($name) { "{`"name`":`"$name`"$more}" } else { '{}' }
   Say $agent "{`"jsonrpc`":`"2.0`",`"id`":2,`"method`":`"tools/call`",`"params`":{`"name`":`"$tool`",`"arguments`":$words}}"
 }
 Push-Location $project
@@ -162,12 +174,12 @@ Result 'after all of it was shown' ($seen -match 'Action: restart' -and $seen -m
 $agent = Start-Agent 'claude'
 Calls $agent 'secret_list'
 $reply = Hears $agent
-Result 'it sees the name' ($reply -match 'made-up/site' -and $reply -notmatch 'made-up/one') $reply
+Result 'it sees the name' ($reply -match 'made-up[\\/]+site' -and $reply -notmatch 'made-up[\\/]+(one|wrong)') $reply
 Calls $agent 'secret_check' 'made-up/site'
 $seen = Person 'question'
 $null = Types
 $reply = Hears $agent
-Result 'a use is approved on the separate screen' ($reply -match 'HTTP 2xx') $reply
+Result 'a use is approved on the separate screen' ($reply -match 'HTTP 2xx' -and (Asked 'GET /') -eq 3) $reply
 Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
 Calls $agent 'secret_check' 'made-up/one'
 $reply = Hears $agent
@@ -186,16 +198,23 @@ $null = Person 'question'
 $null = Person "click $cancel"
 $reply = Hears $agent
 Result 'a refusal' ($reply -match 'access_denied.*separate screen') $reply
-$one = Start-One $secret 'get made-up/site'
+Ask 'an agent may make one change' 'Allowed' 'access allow claude made-up/site --action change.json' { Types }
+Calls $agent 'secret_act' 'made-up/site' ',"action":"restart"'
+$seen = Person 'question'
+$before = Asked 'POST /restart'
 $null = Types
-$value = (Finish $one 120).Trim()
-Result 'no agent ever got the value' ($value.Length -eq 32 -and -not $heard.Contains($value)) ''
+$reply = Hears $agent
+Result 'a change is approved on the separate screen' ($reply -match 'succeeded' -and $before -eq 0 -and (Asked 'POST /restart') -eq 1) $reply
+Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'POST https://localhost:\d+/restart') $seen
+Result 'no question that was cancelled or refused reached the website' ((Asked 'GET /') -eq 3) "$(Asked 'GET /')"
+# The website accepted the value above, so this looks for the right one.
+Result 'no agent ever got the value' ($heard -match 'HTTP 2xx' -and -not $heard.Contains($token)) ''
 foreach ($one in $agent, $other) { $one.StandardInput.Close(); if (-not $one.WaitForExit(20000)) { Result 'its server ends' $false '' } }
 $reply = Run $secret 'agents install claude'
 Result 'the guide for agents' ($code -eq 0 -and (Test-Path "$HOME\.claude\skills\secret\SKILL.md")) $reply
 Pop-Location
 Stop-Site
-Ask 'a refusal' 'Cancelled' 'get made-up/one' { $null = Person 'question'; Person "click $cancel" }
+Ask 'a refusal' 'Cancelled' 'broker made-up/site' { $null = Person 'question'; Person "click $cancel" }
 Start-Sleep 61
 
 Write-Output '--- Update, repair and go back'
@@ -228,7 +247,7 @@ Ask 'the credential is still there' 'made-up/one' 'list' { Types }
 
 Write-Output '--- Remove'
 $reply = Run $secret 'service uninstall' '2'
-Result 'a user is told what to do' ($code -eq 0 -and $reply -match 'You have 2 credentials' -and $reply -match 'Installed apps') $reply
+Result 'a user is told what to do' ($code -eq 0 -and $reply -match 'You have 3 credentials' -and $reply -match 'Installed apps') $reply
 $reply = Installer 'package-remove'
 Result 'it is removed' ($code -eq 0 -and $reply -match 'What stays in') $reply
 $left = @(Get-Service $services -ErrorAction SilentlyContinue).Count
@@ -239,7 +258,7 @@ Result 'a new installation' ($code -eq 0) $reply
 Ask 'finds them' 'made-up/one' 'list' { Types }
 $reply = Installer 'uninstall --delete-credentials' 'no'
 Result 'nothing is deleted by mistake' ($code -eq 1 -and $reply -match 'Nothing was changed' -and (Running) -eq 3) $reply
-$reply = Installer 'uninstall --delete-credentials' 'delete 2 credentials'
+$reply = Installer 'uninstall --delete-credentials' 'delete 3 credentials'
 Result 'on request, all is deleted' ($code -eq 0 -and $reply -match 'All credentials were deleted' -and $reply -notmatch 'still in the security chip') $reply
 $left = @(Get-Service $services -ErrorAction SilentlyContinue).Count
 Result 'for ever' (-not (Test-Path $data) -and $left -eq 0 -and -not (Test-Path "$place\bin")) "$left services"
