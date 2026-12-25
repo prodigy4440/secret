@@ -596,8 +596,17 @@ Stop-Site
 Set-Service-Words "service software $me"
 
 Write-Output '--- Stopped during a change'
-$lost = 0
-$saved = 0
+# A list that fails says nothing about what is there, so it must not look like a loss, or like none.
+function Listed {
+  $reply = Client 'list'
+  if ($reply -notmatch '^entries: ') { throw "The list failed: $reply" }
+  ($reply -replace '^entries: ') -split ' '
+}
+$null = Service-Starts
+$before = @(Listed)
+Stop-It
+$saved = @()
+$lost = @()
 foreach ($round in 1..6) {
   $null = Service-Starts
   $adding = Start-Process "$installed\windows-check.exe" "add-many round$round" -PassThru -NoNewWindow `
@@ -608,12 +617,18 @@ foreach ($round in 1..6) {
   $null = $adding.WaitForExit(60000)
   $names = @(Get-Content "$shared-many.txt" | Where-Object { $_ -match "^round$round/" })
   $null = Service-Starts
-  $all = (Client 'list') -split ' '
-  $saved += $names.Count
-  $lost += @($names | Where-Object { $_ -notin $all }).Count
+  $all = @(Listed)
+  $saved += $names
+  $lost += $names | Where-Object { $_ -notin $all }
   Stop-It
 }
-Result 'everything that was reported as saved is there' ($saved -gt 12 -and $lost -eq 0) "$lost of $saved lost"
+Result 'everything that was reported as saved is there' ($saved.Count -gt 12 -and $lost.Count -eq 0) "$($lost.Count) of $($saved.Count) lost: $lost"
+# Once more at the end, after every stop, together with what was there before.
+$null = Service-Starts
+$all = @(Listed)
+$missing = @($before + $saved | Where-Object { $_ -notin $all })
+Result 'and all of it at the end' ($missing.Count -eq 0) "$($before.Count) from before and $($saved.Count) reported as saved, $($all.Count) listed, $($missing.Count) missing: $missing"
+Stop-It
 
 Write-Output '--- Programs that it starts'
 function Pings { @(Get-Process ping -ErrorAction SilentlyContinue).Count }

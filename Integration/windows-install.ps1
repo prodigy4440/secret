@@ -105,6 +105,7 @@ Ask 'a user is set up' 'secret is ready for' "service enroll $me" {
   $null = Person "click $confirm"
 }
 Result 'the screen said for whom' ($seen -match [regex]::Escape($me) -and $seen -match 'is an administrator') $seen
+Result 'without a security chip, so the passphrase is all that opens the vault' ($seen -match 'has no security chip') ''
 Ask 'the first use opens the vault' 'Saved|made-up/one' 'generate made-up/one' { Types }
 Result 'and the screen says why' ($seen -match 'vault is locked') $seen
 $reply = Run $secret 'generate made-up/site'
