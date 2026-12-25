@@ -628,6 +628,12 @@ $null = Service-Starts
 $all = @(Listed)
 $missing = @($before + $saved | Where-Object { $_ -notin $all })
 Result 'and all of it at the end' ($missing.Count -eq 0) "$($before.Count) from before and $($saved.Count) reported as saved, $($all.Count) listed, $($missing.Count) missing: $missing"
+# A stop can come after an entry was saved and before its answer arrived. The names count up, so that can only
+# be the next one after the last answer in each round.
+$cut = @(1..6 | ForEach-Object { $round = $_; "round$round/$(@($saved | Where-Object { $_ -like "round$round/*" }).Count)" })
+$extra = @($all | Where-Object { $_ -notin ($before + $saved) })
+Result 'more is there only if a stop cut off its answer' (@($extra | Where-Object { $_ -notin $cut }).Count -eq 0) "more: $extra; cut off: $cut"
+Result 'and nothing twice' (@($all | Sort-Object -Unique).Count -eq $all.Count) "$($all.Count) listed"
 Stop-It
 
 Write-Output '--- Programs that it starts'

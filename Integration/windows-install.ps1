@@ -205,7 +205,7 @@ $before = Asked 'POST /restart'
 $null = Types
 $reply = Hears $agent
 Result 'a change is approved on the separate screen' ($reply -match 'succeeded' -and $before -eq 0 -and (Asked 'POST /restart') -eq 1) $reply
-Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'POST https://localhost:\d+/restart') $seen
+Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'Run restart: POST localhost:\d+/restart using made-up/site for claude \(agent not verified\)') $seen
 Result 'no question that was cancelled or refused reached the website' ((Asked 'GET /') -eq 3) "$(Asked 'GET /')"
 # The website accepted the value above, so this looks for the right one.
 Result 'no agent ever got the value' ($heard -match 'HTTP 2xx' -and -not $heard.Contains($token)) ''
