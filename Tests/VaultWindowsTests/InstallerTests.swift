@@ -201,6 +201,7 @@ final class InstallerTests: XCTestCase {
     try install("1")
     let program = here.bin.appendingPathComponent("secret.exe")
     let handle = try hold(program, sharing: 3)
+    here.tries = 3
     XCTAssertThrowsError(try install("2")) {
       XCTAssertTrue("\($0)".contains("Win32Error(code: 32)"), "\($0)")
       XCTAssertTrue("\($0)".contains("The earlier state is not back yet"), "\($0)")

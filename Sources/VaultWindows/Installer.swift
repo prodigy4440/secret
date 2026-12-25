@@ -37,6 +37,8 @@ package struct Installer {
   /// Everybody with a vault, and how many credentials are in it.
   let vaults: () throws -> [(user: UserID, entries: Int)]
   var seconds: TimeInterval = 30
+  /// For a file that another program has open. 50 milliseconds lie between two tries.
+  var tries = 100
   var reached: (Stage) throws -> Void = { _ in }
 
   private let files = FileManager.default
@@ -159,7 +161,7 @@ package struct Installer {
     if exists(old) {
       if let kept = try? InstallRecord.read(old), isInstalled, try kept != InstallRecord.read(bin) {
         try remove(previous)
-        try files.moveItem(at: old, to: previous)
+        try again { try files.moveItem(at: old, to: previous) }
       } else {
         try remove(old)
       }
@@ -204,11 +206,29 @@ package struct Installer {
   /// Also works while the file is a running program.
   private func discard(_ folder: URL, _ name: String) throws {
     if !exists(trash) { try files.createDirectory(at: trash, withIntermediateDirectories: false) }
-    try files.moveItem(
-      at: folder.appendingPathComponent(name), to: trash.appendingPathComponent("\(UUID())-\(name)"))
+    let new = trash.appendingPathComponent("\(UUID())-\(name)")
+    try again { try files.moveItem(at: folder.appendingPathComponent(name), to: new) }
   }
 
-  private func remove(_ url: URL) throws { if exists(url) { try files.removeItem(at: url) } }
+  private func remove(_ url: URL) throws { try again { if exists(url) { try files.removeItem(at: url) } } }
+
+  /// Another program, such as an antivirus program, can have a file open for a moment. Then it stays where it
+  /// is, and a change that stops there can leave the service stopped.
+  private func again(_ work: () throws -> Void) throws {
+    for _ in 1..<tries {
+      do { return try work() } catch {
+        guard Self.isInUse(error) else { throw error }
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+    }
+    try work()
+  }
+
+  /// Foundation has Windows' own number only in an error that it does not publish.
+  private static func isInUse(_ error: Error) -> Bool {
+    guard let inner = (error as? CocoaError)?.userInfo[NSUnderlyingErrorKey] else { return false }
+    return Mirror(reflecting: inner).descendant("code") as? UInt32 == UInt32(win_in_use)
+  }
 
   private func write(_ data: Data, to file: URL) throws {
     guard files.createFile(atPath: file.path, contents: data) else {
