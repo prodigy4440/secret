@@ -63,8 +63,13 @@ final class ProgramTextTests: XCTestCase {
       let real = "sha256 " + String(repeating: "0", count: 64) + #" tool.exe C:\a b\cmd.exe"#
       XCTAssertTrue(Program(path: #"C:\a\tool.exe"#, identity: real).runsOthers)
       XCTAssertNoThrow(try Program(path: #"C:\a\tool.exe"#, identity: real).check())
-      XCTAssertThrowsError(try Program(path: "/a/tool.exe", identity: real).check())
     #endif
+    for path in ["/a/tool", #"C:\a\tool.exe"#, #"\\server\a\tool.exe"#] {
+      XCTAssertNoThrow(try Program(path: path, identity: hash).check(), path)
+    }
+    for path in ["tool", #"a\tool.exe"#, "C:tool.exe", ""] {
+      XCTAssertThrowsError(try Program(path: path, identity: hash).check(), path)
+    }
     // Under another name.
     XCTAssertTrue(
       Program(path: "/a/tool", identity: "identifier \"com.apple.sh\" and anchor apple").runsOthers)

@@ -87,7 +87,9 @@ extension Program {
   }
 
   package func check() throws {
-    guard isFullPath(path), path.utf8.count <= 1024, !hasHiddenText(path), !identity.isEmpty,
+    // A backup can come from another system. Such a program is kept, but matches nothing here.
+    guard path.hasPrefix("/") || path.starts(with: #/(?:[A-Za-z]:|\\)\\/#), path.utf8.count <= 1024,
+      !hasHiddenText(path), !identity.isEmpty,
       identity.utf8.count <= 2048, !hasHiddenText(identity)
     else { throw Failure("Unsupported program") }
   }
