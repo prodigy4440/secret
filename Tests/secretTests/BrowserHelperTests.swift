@@ -27,16 +27,24 @@ final class BrowserHelperTests: XCTestCase {
   }
 
   func testPassesMessagesOn() throws {
-    let task = BrowserTask(
-      id: UUID(), sites: try Sites(start: "https://a.example/", signIn: ["https://b.example/x/"]))
+    let sites = try Sites(start: "https://a.example/", signIn: ["https://b.example/x/"])
+    let id = UUID()
+    let fill = BrowserFill(
+      address: "https://b.example/x/", target: "https://b.example/x/go",
+      values: [BrowserFill.Value(field: .password, text: "pä\"ss")])
+    let steps = [
+      BrowserTask(id: id, step: .open(sites, keeps: true)), BrowserTask(id: id, step: .fill(fill)),
+      BrowserTask(id: id, step: .close),
+    ]
     var heard: [ClientMessage] = []
     try say(["type": "hello", "version": 1, "key": Data([1]).base64EncodedString(), "offers": true])
     try say(["type": "proof", "signature": Data([2]).base64EncodedString()])
     try say([
-      "type": "report", "id": task.id.uuidString, "address": "https://b.example/x/", "forms": 1,
-      "fields": ["username", "other"],
+      "type": "report", "id": id.uuidString, "address": "https://b.example/x/", "forms": 1,
+      "fields": ["username", "other"], "target": "https://b.example/x/go",
     ])
-    try say(["type": "report", "id": task.id.uuidString, "problem": "debugger"])
+    try say(["type": "report", "id": id.uuidString, "problem": "debugger", "submitted": true])
+    try say(["type": "report", "id": id.uuidString, "closed": true])
     try input.fileHandleForWriting.close()
     var waits = 0
     try helper {
@@ -45,7 +53,7 @@ final class BrowserHelperTests: XCTestCase {
       case .browser(.hello): return .nonce(Data([9]))
       case .browser(.wait):
         waits += 1
-        return waits == 1 ? .notYet : .browserTask(task)
+        return waits == 1 ? .notYet : .browserTask(steps[min(waits, 4) - 2])
       // Whoever asked has given up.
       case .browser(.report): return .failed("late", denied: false)
       default: return .done
@@ -56,17 +64,30 @@ final class BrowserHelperTests: XCTestCase {
       [
         .browser(.hello(key: Data([1]), offers: true)), .browser(.prove(Data([2]))), .browser(.wait),
         .browser(.wait),
-        .browser(.report(task.id, .page(address: "https://b.example/x/", forms: 1, fields: [.username]))),
-        .browser(.wait), .browser(.report(task.id, .problem(.debugger))), .browser(.wait),
+        .browser(
+          .report(
+            id,
+            .page(
+              address: "https://b.example/x/", forms: 1, fields: [.username], target: "https://b.example/x/go"
+            ))),
+        .browser(.wait), .browser(.report(id, .problem(.debugger, submitted: true))), .browser(.wait),
+        .browser(.report(id, .closed)), .browser(.wait),
       ])
     XCTAssertEqual(try hear() as NSDictionary, ["type": "nonce", "nonce": "CQ=="])
     XCTAssertEqual(try hear() as NSDictionary, ["type": "ready"])
     XCTAssertEqual(
       try hear() as NSDictionary,
       [
-        "type": "open", "id": task.id.uuidString, "start": "https://a.example/",
-        "signIn": ["https://b.example/x/"],
+        "type": "open", "id": id.uuidString, "start": "https://a.example/",
+        "signIn": ["https://b.example/x/"], "keep": true,
       ])
+    XCTAssertEqual(
+      try hear() as NSDictionary,
+      [
+        "type": "fill", "id": id.uuidString, "address": "https://b.example/x/",
+        "target": "https://b.example/x/go", "values": [["field": "password", "text": "pä\"ss"]],
+      ])
+    XCTAssertEqual(try hear() as NSDictionary, ["type": "close", "id": id.uuidString])
   }
 
   func testRefusesWhatItDoesNotKnow() throws {

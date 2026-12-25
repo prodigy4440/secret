@@ -147,4 +147,27 @@ final class AllowTests: XCTestCase {
       XCTAssertThrowsError(try request.rule(workspace: folder, policy: policy), policy)
     }
   }
+
+  func testSignIns() throws {
+    let request = try parse("claude github --sign-in --browser work")
+    XCTAssertEqual(request.name, "github/password")
+    XCTAssertEqual([request.browser], ["work"])
+    XCTAssertEqual(request.lifetime, 7 * day)
+    for text in [
+      "claude github --sign-in", "claude github --browser work", "claude github --otp --browser work",
+      "claude github --sign-in --otp --browser work", "claude github --sign-in --browser a/b",
+      "claude github --sign-in --browser work --minutes 5",
+      "claude github --sign-in --browser work --expires 31d",
+    ] { XCTAssertThrowsError(try parse(text), text) }
+    let folder = Workspace(path: "/w", device: 1, inode: 1)
+    let rule = try request.rule(workspace: folder, policy: "touch")
+    XCTAssertEqual(try GrantFormat.decode(GrantFormat.encode(rule)), rule)
+    XCTAssertThrowsError(try request.rule(workspace: folder, policy: "otp"))
+    // Earlier versions refuse it because of its kind, and because of a setting they do not know.
+    let text = String(decoding: try GrantFormat.encode(rule), as: UTF8.self)
+    XCTAssertTrue(text.contains("\"kind\":\"sign-in\"") && text.contains("\"browser\":\"work\""), text)
+    let other = try parse("claude github/password").rule(workspace: folder, policy: "touch")
+    XCTAssertFalse(rule.conflicts(with: other))
+    XCTAssertTrue(rule.conflicts(with: rule))
+  }
 }

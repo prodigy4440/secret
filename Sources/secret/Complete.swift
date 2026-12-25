@@ -34,7 +34,9 @@ struct Completion {
       return ["--all", "--agent", "--workspace"] + ((try? grants()) ?? [])
     case ("access", 2) where args == ["revoke", "--agent"]: return agents
     case ("access", 1) where args[0] == "allow": return agents
-    case ("access", 2) where args[0] == "allow": return try safeNames()
+    case ("access", 2) where args[0] == "allow":
+      // `--sign-in` takes the name of a login.
+      return try safeNames() + ((try? Self.safe(logins())) ?? [])
     case ("access", 3...) where args[0] == "allow":
       return grantOptions(Array(args.dropFirst(3))).filter { $0 != "--minutes" || !Platform.agentsWait }
     case ("agents", 0): return ["install", "list", "verify"]
@@ -139,14 +141,17 @@ struct Completion {
   }
 
   private func grantOptions(_ used: [String]) -> [String] {
-    if let last = used.last, ["--fetch", "--action", "--minutes", "--expires"].contains(last) {
+    if let last = used.last, ["--fetch", "--action", "--browser", "--minutes", "--expires"].contains(last) {
       return []
     }
-    var options = Set(["--broker", "--fetch", "--action", "--otp", "--minutes", "--expires"])
-    let scopes: Set = ["--broker", "--fetch", "--action", "--otp"]
+    var options: Set = ["--minutes", "--expires"]
+    var scopes: Set = ["--broker", "--fetch", "--action", "--otp"]
+    if hasLoginKeychain { scopes.insert("--sign-in") }
+    if used.contains("--sign-in") { return ["--browser", "--expires"].filter { !used.contains($0) } }
+    options.formUnion(scopes)
     if !scopes.isDisjoint(with: used) { options.subtract(scopes) }
     if used.contains("--action") || used.contains("--otp") { options.remove("--minutes") }
-    if used.contains("--minutes") { options.subtract(["--action", "--otp"]) }
+    if used.contains("--minutes") { options.subtract(["--action", "--otp", "--sign-in"]) }
     return Array(options.subtracting(used))
   }
 

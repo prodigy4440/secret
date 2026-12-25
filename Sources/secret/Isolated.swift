@@ -85,6 +85,9 @@ final class Places {
     let usual = client.seconds
     if request.usesWeb { client.seconds = max(usual, 45) }
     if case .openInBrowser = request { client.seconds = max(usual, Service.pageSeconds + 10) }
+    if case .use(let use) = request, use.how == .signIn || use.how == .signInCode {
+      client.seconds = max(usual, Service.signInSeconds + 10)
+    }
     defer { client.seconds = usual }
     return try client.perform(
       request,
@@ -334,7 +337,9 @@ final class Places {
       _ = try local.get()
       return true
     case "allow" where args.count >= 3:
-      guard try isIsolated(args[2]), let entry = try entry(args[2]) else { return false }
+      // An agent signs in to a login, which is not the name of an entry.
+      let name = args.contains("--sign-in") ? Login(name: args[2]).password : args[2]
+      guard try isIsolated(name), let entry = try entry(name) else { return false }
       let request = try parseAllow(Array(args.dropFirst()))
       let workspace = try Workspace.current()
       guard entry.kind != .code || request.kind == .metadata || request.kind == .otp else {

@@ -9,7 +9,7 @@ skill="$HOME/.local/share/secret/skills/secret"
 mkdir -p "$skill"
 install -m 644 skills/secret/SKILL.md "$skill/SKILL.md"
 mkdir -p "$HOME/.local/share/secret/extension"
-install -m 644 extension/manifest.json extension/background.js "$HOME/.local/share/secret/extension/"
+install -m 644 extension/*.js* "$HOME/.local/share/secret/extension/"
 if [ -e "/Library/Application Support/Secret/approved.json" ]; then
   # Also converts what is stored, and keeps ~/.local/bin/secret a link to the approved version.
   .build/release/secret service update

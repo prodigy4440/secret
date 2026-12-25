@@ -12,6 +12,8 @@ let usage = """
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
                       \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
+  \(mac("secret access allow AGENT LOGIN --sign-in --browser NAME [--expires 1h..30d]"))\
+  \(mac("                                       Let an agent ask you to sign in to a site for it"))\
   \(notMac("secret approve                         Read what an agent asks for, and approve or refuse this one use"))\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\

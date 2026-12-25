@@ -53,7 +53,26 @@ What this shows:
 - Each Chrome profile is separate. A sign-in in one does nothing for an agent in another.
 - Other extensions also act on login pages. iCloud Passwords disconnected omp, and Malwarebytes blocked the login page because it used HTTP.
 
-Not measured yet: HTTPS, codes, a username and password on separate pages, the changed omp in the user's own Chrome, and other agent tools.
+### With the finished code
+
+The real extension, helper, service and MCP server, with one service shared by the test programs and software keys instead of Touch ID. A Chromium for testing, Keycloak 26.4 over HTTPS, and small sites for other forms.
+
+| Case | Result |
+|---|---|
+| Keycloak with a password, and with a password and a code | `signed_in`. Two apps then worked in the agent's tab |
+| Username and password on two pages, or a form that a script sends | `signed_in` |
+| Wrong password, also in a form that a script sends | `rejected` |
+| Keycloak wants a new password | `unknown` |
+| An existing session of another user | `already_signed_in` |
+| Look-alike site, another realm on the same host, a form for another site, two forms | `refused`, without a prompt |
+| A form that would put the password in an address | `refused`, nothing sent |
+| A debugger on every new tab, or attached during the approval | `refused` |
+| Page changed or tab closed during the approval | `refused` |
+| A form in a frame of another site | `already_signed_in`, nothing filled in. The note says that there was no form |
+
+The recorder in the agent's tab found the password only in the control, where it was typed in that tab.
+
+Not measured yet: the changed omp and Touch ID in the user's own Chrome, and other agent tools.
 
 ## Approaches
 
@@ -105,10 +124,10 @@ Checking the page before asking means that the user is not asked to approve some
 | Result | Meaning |
 |---|---|
 | `signed_in` | The site left the sign-in page and reached the start address's site |
-| `already_signed_in` | No form was shown. **The account is not known** and may be a different one |
+| `already_signed_in` | No form was shown. **The account is not known** and may be a different one. The user may also not be signed in, if the site shows no form on that page |
 | `rejected` | The site refused the username, password or code |
-| `refused` | With a reason: wrong address, debugger attached, no single login form, not approved |
-| `unknown` | The page did not finish in time. The sign-in may have worked, so the agent must not repeat it without asking |
+| `refused` | With a reason: wrong address, debugger attached, no single login form. If the user refuses, the agent sees `access_denied`, as with the other tools |
+| `unknown` | The page did not finish in time, or the site wants something else, such as a new password. The sign-in may have worked, so the agent must not repeat it without asking |
 
 ### Submitting
 

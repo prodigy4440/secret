@@ -248,7 +248,8 @@ user removes all of them.
 
 ### `grant`
 
-`credential` is the ID of its credential. `grant` is Data: the JSON of a grant as v0.7.0 writes it,
+`credential` is the ID of its credential. `grant` is Data: the JSON of a grant as v0.7.0 writes it. Since v0.9.0 its
+`kind` can also be `sign-in`, with the name of a browser in `browser`. Earlier versions refuse such a grant,
 with its dates in seconds since 2001. A grant ends when its credential is
 deleted or gets another name.
 

@@ -61,7 +61,7 @@ extension Places {
 
   static func describe(_ page: PageFound) -> String {
     let fields = page.fields.map {
-      ["username": "username", "password": "password", "code": "code"][$0.rawValue]!
+      $0.rawValue
     }
     .joined(separator: ", ")
     switch (page.place, page.forms) {
@@ -154,9 +154,7 @@ extension Places {
       try write(["type": "ready"])
       while true {
         guard case .browserTask(let task) = try ask(.wait) else { continue }
-        try write([
-          "type": "open", "id": task.id.uuidString, "start": task.sites.start, "signIn": task.sites.signIn,
-        ])
+        try write(Self.message(task))
         guard let report = try next("report") else { return }
         guard report["id"] as? String == task.id.uuidString else { throw Self.unexpected }
         // Whoever asked may have given up by now, which is no reason to stop.
@@ -164,14 +162,31 @@ extension Places {
       }
     }
 
+    static func message(_ task: BrowserTask) -> JSON {
+      var message: JSON = ["id": task.id.uuidString]
+      switch task.step {
+      case .open(let sites, let keeps):
+        message.merge(["type": "open", "start": sites.start, "signIn": sites.signIn, "keep": keeps]) { $1 }
+      case .fill(let fill):
+        let values = fill.values.map { ["field": $0.field.rawValue, "text": $0.text] }
+        message.merge(["type": "fill", "address": fill.address, "target": fill.target, "values": values]) {
+          $1
+        }
+      case .close: message["type"] = "close"
+      }
+      return message
+    }
+
     static func report(_ message: JSON) throws -> BrowserReport {
+      if message["closed"] as? Bool == true { return .closed }
       if let problem = (message["problem"] as? String).flatMap(BrowserReport.Problem.init) {
-        return .problem(problem)
+        return .problem(problem, submitted: message["submitted"] as? Bool ?? false)
       }
       guard let address = message["address"] as? String, let forms = message["forms"] as? Int,
-        let fields = message["fields"] as? [String]
+        let fields = message["fields"] as? [String], let target = message["target"] as? String
       else { throw unexpected }
-      return .page(address: address, forms: forms, fields: fields.compactMap(BrowserReport.Field.init))
+      return .page(
+        address: address, forms: forms, fields: fields.compactMap(BrowserReport.Field.init), target: target)
     }
 
     private static let unexpected = Failure("Unexpected message from the browser")

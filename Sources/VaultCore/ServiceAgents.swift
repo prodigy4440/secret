@@ -38,7 +38,13 @@ extension Service {
     guard rule.kind != .otp || EntryKind(rule: entry.rule) == .code else {
       throw Failure("\(rule.name) is not an authenticator code")
     }
-    if let action = rule.action {
+    if rule.kind == .signIn {
+      guard computer.usesTouchID else { throw Failure("Browsers can only be connected on a Mac for now") }
+      guard entry.sites != nil else { throw Failure(Sites.missing(rule.login)) }
+      guard try vault.browsers(uid: uid).contains(where: { $0.name == rule.browser }) else {
+        throw Failure("There is no browser called \(rule.browser ?? "")")
+      }
+    } else if let action = rule.action {
       try checkHost(of: action.url, matches: entry.rule)
     } else if let url = rule.url {
       guard try endpoint(entry.rule).absoluteString == url else {
@@ -75,7 +81,10 @@ extension Service {
     var kept = all.damaged.count
     var problem: Error?
     func remove(_ id: String, _ action: String, _ name: String) {
-      if let id = UUID(uuidString: id) { leases.end(grant: id) }
+      if let id = UUID(uuidString: id) {
+        leases.end(grant: id)
+        endVisits(of: id)
+      }
       do {
         try vault.deleteGrant(id, uid: uid)
         count += 1
@@ -132,6 +141,11 @@ extension Service {
     case .code:
       guard grant.kind == .otp else { throw Denied("No matching permission") }
       guard EntryKind(rule: rule) == .code else { throw Denied("Policy changed") }
+    case .signIn, .signInCode:
+      guard grant.kind == .signIn else { throw Denied("No matching permission") }
+      guard EntryKind(rule: rule) == (use.how == .signIn ? .password : .code) else {
+        throw Denied("Policy changed")
+      }
     }
   }
 

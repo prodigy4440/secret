@@ -125,6 +125,9 @@ struct AccessFile {
     guard request.kind != .otp else {
       throw Failure("No isolated authenticator code is called \(name). Run secret otp add \(name)")
     }
+    guard request.kind != .signIn else {
+      throw Failure("No login is called \(Login(password: name)?.name ?? name). Run secret login list")
+    }
     let policy = try store.policy(name)
     let rule = try request.rule(workspace: workspace, policy: policy)
     guard try !rules().contains(where: { $0.conflicts(with: rule) && $0.active(at: Date()) }) else {
@@ -154,7 +157,7 @@ extension AccessRule {
   /// What allows the same again, for as long. Nil if this has already ended.
   var command: String? {
     guard active(at: Date()) else { return nil }
-    var words = ["secret access allow", agent.rawValue, name]
+    var words = ["secret access allow", agent.rawValue, kind == .signIn ? login : name]
     switch kind {
     case .metadata: break
     case .check: words.append("--broker")
@@ -162,6 +165,7 @@ extension AccessRule {
     // The definition was in a file of the user.
     case .action: words.append("--action FILE")
     case .otp: words.append("--otp")
+    case .signIn: words.append("--sign-in --browser \(browser ?? "")")
     }
     if minutes > 0 { words.append("--minutes \(minutes)") }
     if let created, let expires {
