@@ -268,6 +268,13 @@ final class PipeTests: HostTestCase {
     XCTAssertThrowsError(try keys.unlock(entry.lock, handle: Data(chip.handle.dropLast())))
   }
 
+  func testAChipIsFoundThatRefusesToBeAskedSilently() throws {
+    var isFound = false
+    let asked = try StrictProvider.run { isFound = keys.isAvailable }
+    XCTAssertEqual(asked, 1, "or this shows nothing")
+    XCTAssertTrue(isFound)
+  }
+
   func testTheChipsKeyStaysInTheChip() throws {
     let name = try XCTUnwrap(keys.names().first)
     let text = try windows(

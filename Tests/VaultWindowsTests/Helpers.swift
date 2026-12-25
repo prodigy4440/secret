@@ -36,6 +36,7 @@ func eventually(_ seconds: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
 
 #if os(Windows)
   import WinSDK
+  import WindowsCalls
 
   /// Another program that has a file open. `sharing` is what it still lets others do.
   func hold(_ file: URL, sharing: Int32 = 0) throws -> HANDLE {
@@ -45,6 +46,73 @@ func eventually(_ seconds: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
     return handle
   }
   func letGo(_ handle: HANDLE) { CloseHandle(handle) }
+
+  /// Windows' question whether a provider can use RSA, answered as the provider of real security chips does
+  /// (seen on Windows 11 for ARM): it refuses NCRYPT_SILENT_FLAG there with NTE_BAD_FLAGS. The software
+  /// provider, which the tests use in place of a chip, accepts it and would hide such a mistake.
+  enum StrictProvider {
+    private typealias Ask = @convention(c) (UInt, UnsafePointer<UInt16>?, UInt32) -> Int32
+    private static var windows: Ask?
+    private static var asked = 0
+
+    /// Returns how often `work` asked.
+    static func run(_ work: () throws -> Void) throws -> Int {
+      let place = try imported("NCryptIsAlgSupported", from: "ncrypt.dll", by: win_key_available)
+      let former = place.pointee
+      windows = unsafeBitCast(former, to: Ask.self)
+      asked = 0
+      let strict: Ask = { provider, algorithm, flags in
+        StrictProvider.asked += 1
+        let silent: UInt32 = 0x40
+        return flags & silent != 0
+          ? Int32(bitPattern: 0x8009_0009) : StrictProvider.windows!(provider, algorithm, flags)
+      }
+      try write(unsafeBitCast(strict, to: UInt.self), to: place)
+      defer { try? write(former, to: place) }
+      try work()
+      return asked
+    }
+
+    private static func write(_ value: UInt, to place: UnsafeMutablePointer<UInt>) throws {
+      var old: DWORD = 0
+      guard VirtualProtect(place, 8, DWORD(PAGE_READWRITE), &old) else { throw Failure("Cannot change it") }
+      place.pointee = value
+      VirtualProtect(place, 8, old, &old)
+    }
+
+    /// Where the program that contains `code` keeps the address of a function from another library.
+    private static func imported(
+      _ name: String, from library: String, by code: @convention(c) (UnsafePointer<UInt16>?) -> UInt32
+    ) throws -> UnsafeMutablePointer<UInt> {
+      var module: HMODULE?
+      let fromAddress: DWORD = 4, unchanged: DWORD = 2
+      let address = unsafeBitCast(code, to: UnsafePointer<UInt16>.self)
+      guard GetModuleHandleExW(fromAddress | unchanged, address, &module), let module else {
+        throw Failure("No program has this code")
+      }
+      let base = UnsafeMutableRawPointer(module)
+      func number(_ offset: Int) -> Int { Int(base.load(fromByteOffset: offset, as: UInt32.self)) }
+      func text(_ offset: Int) -> String {
+        String(cString: (base + offset).assumingMemoryBound(to: CChar.self))
+      }
+      // The list of libraries, as documented for the PE format of 64-bit programs.
+      var entry = number(number(0x3c) + 24 + 120)
+      while number(entry + 12) != 0 {
+        defer { entry += 20 }
+        guard text(number(entry + 12)).lowercased() == library else { continue }
+        let names = number(entry), addresses = number(entry + 16)
+        var index = 0
+        while case let one = base.load(fromByteOffset: names + index * 8, as: UInt64.self), one != 0 {
+          // The highest bit means that it has a number and no name.
+          if one >> 63 == 0, text(Int(one) + 2) == name {
+            return (base + addresses + index * 8).assumingMemoryBound(to: UInt.self)
+          }
+          index += 1
+        }
+      }
+      throw Failure("\(name) is not used")
+    }
+  }
 
   /// A connection of a program that does not use this one's code.
   func openPipe(_ name: String) throws -> HANDLE {
