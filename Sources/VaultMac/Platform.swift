@@ -26,6 +26,12 @@ package enum Platform {
     hasChip && LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
   }
 
+  /// What a browser starts as its helper.
+  package static let browserHelper = Installer.program
+
+  /// Fails unless a supported browser, with the signature of its maker, has started this program.
+  package static func checkBrowser() throws { try BrowserProgram.check(getppid()) }
+
   static let web = Web()
   package static let computer: any Computer = MacComputer()
 

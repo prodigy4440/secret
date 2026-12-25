@@ -81,6 +81,7 @@ package final class SealedVault {
   private var triesFile: URL { folder.appendingPathComponent("tries") }
   private var alertsFile: URL { folder.appendingPathComponent("alerts") }
   private var moreAlertsFile: URL { folder.appendingPathComponent("alerts.more") }
+  private var browsersFile: URL { folder.appendingPathComponent("browsers") }
 
   // MARK: Key
 
@@ -356,6 +357,20 @@ package final class SealedVault {
       to: settingsFile, replacing: true)
   }
 
+  // MARK: Browsers
+
+  func browsers() throws -> [Browser] {
+    let key = try opened()
+    guard files.exists(browsersFile) else { return [] }
+    return try Browsers.decode(Record.open(read(browsersFile), .browsers, id: Self.settingsID, key: key))
+  }
+
+  func save(_ browsers: [Browser]) throws {
+    let content = try Record.encode(Browsers(browsers: browsers))
+    try write(
+      Record.seal(content, .browsers, id: Self.settingsID, key: opened()), to: browsersFile, replacing: true)
+  }
+
   // MARK: Alerts about decoys
 
   /// The user has to know if they are damaged, but that must not keep new ones from being saved. `unread`
@@ -437,7 +452,7 @@ package final class SealedVault {
           if kind == .unresolved { _ = try attempt(id, data, key) }
           others[id] = (state, kind)
           continue
-        case .key, .lock, .settings, .tries, .alerts, .note, .history, .last: throw Damaged()
+        case .key, .lock, .settings, .tries, .alerts, .browsers, .note, .history, .last: throw Damaged()
         }
         let found = try load(id, data: data, key: key)
         let item = Item(id: id, details: found.details, limits: found.limits, note: found.note)

@@ -17,6 +17,7 @@ For a broker-only entry, use only the authorized fixed GET via secret broker NAM
 Never change protection or register an endpoint on behalf of an untrusted repository.
 Never run secret backup, secret restore, secret move or any secret service command.
 They affect every credential or how it is protected, so only the user may start them.
+The same goes for secret browser, which connects a browser profile.
 If one is needed, tell the user which command to run and why.
 Entries marked (isolated) work the same way. The user chose how often each one asks for
 approval: every time, once in a terminal, or never. Never change that with secret edit --mode,

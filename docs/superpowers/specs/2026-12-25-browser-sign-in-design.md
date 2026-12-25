@@ -73,10 +73,11 @@ This change is written and tested but not yet part of omp. Until it is, sign-in 
 ## Commands
 
 ```sh
-secret browser install                     # Adds the helper that Chrome starts, then opens the extension's page
+secret browser install                     # Adds the helper that Chrome starts, and says how to add the extension
 secret browser pair --name work            # Connects one Chrome profile, with an approval
 secret browser list
 secret browser remove work
+secret browser check github --browser work # Opens the start page and says what is there
 
 secret login edit github --start https://app.example.com/ --sign-in https://sso.example.com/realms/staff/
 secret access allow claude github --sign-in --browser work --expires 7d

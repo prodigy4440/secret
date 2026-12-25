@@ -17,11 +17,20 @@ final class CompleteTests: XCTestCase {
   }
 
   func testCommands() {
-    XCTAssertEqual(complete("bro"), ["broker"])
+    XCTAssertEqual(complete("bro"), ["broker", "browser"])
     XCTAssertEqual(complete("ac"), ["access"])
     XCTAssertTrue(Set(complete("")).isSuperset(of: ["get", "run", "access", "--native"]))
     XCTAssertFalse(complete("").contains("__complete"))
     XCTAssertEqual(complete("--native ge"), ["generate", "get"])
+  }
+
+  func testBrowsers() {
+    XCTAssertEqual(complete("browser "), ["check", "install", "list", "pair", "remove"])
+    XCTAssertEqual(complete("browser pair "), ["--name"])
+    XCTAssertEqual(complete("browser remove "), ["--all"])
+    XCTAssertEqual(complete("browser check "), ["github"])
+    XCTAssertEqual(complete("browser check github "), ["--browser"])
+    XCTAssertEqual(complete("browser check github --browser "), [])
   }
 
   func testVault() {

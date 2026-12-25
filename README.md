@@ -394,11 +394,31 @@ The password and the code always need separate approvals. `rename` and `delete` 
 The parts are normal isolated entries called `github/password` and `github/otp`, so other commands work on them too. A password in the vault becomes a login once it is called `NAME/password`. Use `secret rotate github/password` to change the password, and `secret otp add github/otp` to add a code later.
 
 - **Usernames are visible without an approval**, like names and descriptions. So are addresses.
-- **Addresses prepare for browser sign-in, which does not exist yet.** For now they are only saved. `--start` is the page that a sign-in begins from. `--sign-in` is the only place where the password may then be filled in, with every page below it. You can give up to 5. Without it, that is the start page. Setting them needs an approval, and `--start ""` removes them.
+- **Addresses prepare for browser sign-in, which does not exist yet.** For now you can only [check them](#connect-a-browser). `--start` is the page that a sign-in begins from. `--sign-in` is the only place where the password may then be filled in, with every page below it. You can give up to 5. Without it, that is the start page. Setting them needs an approval, and `--start ""` removes them.
 - Several sites can share one sign-in, such as Keycloak, and different groups of users can share its host. So include the whole path, such as `/realms/staff/`.
 - v0.8 cannot use a password that has addresses, or restore a backup with one. Remove them before you [go back](#go-back-to-v080). v0.7.0 drops them when it changes the password.
 - The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`. The same goes for addresses.
 - "Login Keychain" is the name macOS gives its own store, and has nothing to do with these logins. The options `--keychain` and `--to keychain` mean that store. Their old names, `--login` and `--to login`, still work.
+
+### Connect a browser
+
+This prepares for signing in for agents. **It fills in nothing yet.** It needs a Mac, the service and Google Chrome.
+
+```sh
+secret browser install                          # Lets Chrome start secret, and says how to add the extension
+secret browser pair --name work                 # Then click the extension in the profile you want to connect
+secret browser check github --browser work      # Opens the start page and says what is there
+secret browser list
+secret browser remove work
+```
+
+- **Each Chrome profile is connected on its own**, after you click the extension there and approve. Its extension keeps a key that it cannot read out, and proves it on every connection.
+- **The page opens in a tab of its own**, which closes again. `secret` compares its address with those of the login, and tells you only the site, never the whole address.
+- **It refuses if another program is attached to that tab**, such as the one that an agent controls the browser with. omp attaches to every new tab for now, so the check fails while it is active in the same profile.
+- The first time, click the extension to let it see the sites of that login. It can see no others.
+- Chrome warns that the extension can access the debugger. It only looks whether something is attached to its own tabs.
+- `secret` checks that Chrome, signed by Google, has started it. That does not stop a malicious program that controls your Chrome.
+- Backups leave out connected browsers. Connect them again on a new Mac.
 
 ## Authenticator codes
 

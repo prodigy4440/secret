@@ -109,6 +109,13 @@ package enum ServiceRequest: Codable, Equatable {
   case lock
   /// Changes nothing. Setup uses it to prove that approvals work.
   case check
+  /// The connected profiles of browsers, and the key of one that the user wants to connect.
+  case browsers
+  case pairBrowser(name: String, key: Data)
+  /// Nil removes all. Needs no approval, because it only removes access.
+  case removeBrowser(name: String?)
+  /// Opens the start page of a login in a tab of its own, and says what is there. Fills in nothing.
+  case openInBrowser(login: String, browser: String)
 }
 
 /// A change that needs the user's session and an administrator's password.
@@ -205,6 +212,8 @@ package enum ClientMessage: Codable, Equatable {
   indirect case forAgent(UUID, ClientMessage)
   /// From the agent's side, after `waiting` has said that the user approved. Does it, once.
   case carryOut
+  /// Only from the helper that a browser has started.
+  case browser(BrowserMessage)
 }
 
 package indirect enum ServiceMessage: Codable, Equatable {
@@ -248,8 +257,13 @@ package indirect enum ServiceMessage: Codable, Equatable {
   case lock(Data, unlockingHandle: Data)
   case status(version: String, enrolled: Bool, entries: Int)
   case agentRequests([AgentRequest])
-  /// The user has not decided about the agent's request.
+  /// The user has not decided about the agent's request, or a browser has nothing to do.
   case notYet
+  /// The answer to `hello` of a browser, which has to sign it.
+  case nonce(Data)
+  case browserTask(BrowserTask)
+  case browsers([BrowserStatus], offer: Data?)
+  case page(PageFound)
   case done
   case failed(String, denied: Bool)
 }

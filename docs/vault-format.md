@@ -15,6 +15,7 @@ vault/
   tries                 only after a passphrase was set up
   alerts                after the first request for any credential
   alerts.more           only while `alerts` cannot be read
+  browsers              only if a browser was connected
   records/ID        a credential, a grant or a change with an unknown result
   notes/ID          the note of the credential with the same ID
   history/NUMBER    history, in parts numbered from 1 with no zeros in front
@@ -37,9 +38,9 @@ bytes before the newline.
 | Field | Meaning |
 |---|---|
 | `format` | `secret-vault` |
-| `id` | The ID in the file name. 32 zeros for `settings`, `tries`, `alerts` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
+| `id` | The ID in the file name. 32 zeros for `settings`, `tries`, `alerts`, `browsers` and `history/last`. The number, with zeros in front to 32 digits, for a history part. For the key file, an ID of the vault itself |
 | `minimum` | The lowest version of this format that a reader must know. Now 1 |
-| `type` | `key`, `lock`, `settings`, `tries`, `alerts`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
+| `type` | `key`, `lock`, `settings`, `tries`, `alerts`, `browsers`, `credential`, `grant`, `unresolved`, `note`, `history` or `last` |
 | `version` | The version of this format that wrote the file. Now 1 |
 
 Only `key`, `lock` and `tries` have more fields. All of them are strings, and they are described below.
@@ -231,6 +232,19 @@ which nothing can replace.
 
 A real value that is stored in a decoy, for example with `secret rotate`, stays a decoy. Going back to v0.7.0
 leaves it out like every decoy.
+
+### `browsers`
+
+New in v0.9.0. The profiles of browsers that the user connected, at most 20. The file does not exist before the first
+one. Earlier versions ignore it, and backups leave it out.
+
+| Field | Meaning |
+|---|---|
+| `browsers` | One object for each: its `name`, `created`, and `key`, Data with the public P-256 key of the extension in that profile, 65 bytes. Names and keys are all different |
+
+On every connection, the extension signs `local.secret.browser.v1`, a newline and 32 random bytes from the service with
+ECDSA and SHA-256. Its private key never leaves the profile. If the file is damaged, no browser is connected until the
+user removes all of them.
 
 ### `grant`
 
