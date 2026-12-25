@@ -314,7 +314,7 @@ final class QuestionTests: HostTestCase {
       try start(none, hasChip: false, securityKeys: [])
       let quick = try ServiceClient.installed(name: pipeName, owner: me, seconds: 2)
       let before = screen.questions.count
-      XCTAssertEqual(try quick.send(message), .failed("The vault is locked", denied: false))
+      XCTAssertThrowsError(try quick.send(message)) { XCTAssertTrue("\($0)".contains("is locked"), "\($0)") }
       XCTAssertEqual(screen.questions.count, before)
       // Not on this thread, so that a command that never ends does not stop all tests.
       let answer = Answer(), client = try client()
@@ -328,6 +328,29 @@ final class QuestionTests: HostTestCase {
       }
       XCTAssertTrue(screen.questions[before].text.contains("Your vault is locked"))
     }
+  }
+
+  /// Every command looks for alerts at its end, and takes a failure for alerts that cannot be read.
+  func testALockedVaultIsNoFailureForWhoeverWantsNoQuestion() throws {
+    host.stop()
+    try FileManager.default.removeItem(at: root.appendingPathComponent("users/1000"))
+    try start(ChipKeys(provider: "No Such Provider"), hasChip: false, securityKeys: [])
+    approve()
+    XCTAssertEqual(try setUp(.passphrase), .done)
+    try add("app/key")
+    let alerts = ClientMessage.request(.alerts)
+    let quick = try client()
+    quick.asks = false
+    XCTAssertEqual(try quick.send(alerts), .alerts([], dropped: 0, lost: false, unreadable: false))
+    XCTAssertEqual(try client().send(.request(.lock)), .done)
+    let before = screen.questions.count
+    XCTAssertThrowsError(try quick.send(alerts)) { XCTAssertTrue("\($0)".contains("is locked"), "\($0)") }
+    // Without what locks it, which is not for clients here.
+    let pipe = try raw()
+    try pipe.send(Data([PipeConnection.quiet]) + Wire.encode(alerts), seconds: 1)
+    let reply = try pipe.receive(limit: 100_000, seconds: 10)
+    XCTAssertEqual(try Wire.decode(ServiceMessage.self, from: reply), .locked([]))
+    XCTAssertEqual(screen.questions.count, before)
   }
   private final class Answer: @unchecked Sendable {
     private let lock = NSLock()
