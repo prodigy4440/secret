@@ -174,6 +174,42 @@ final class InstallerTests: XCTestCase {
       eventually { (try? self.here.recover()) != nil && (try? self.names().contains("trash")) == false })
   }
 
+  /// Another program that looks at a file, such as an antivirus program. It lets others read and write the
+  /// file, but not move or delete it.
+  private func lookAt(_ file: URL, seconds: TimeInterval) throws {
+    nonisolated(unsafe) let handle = try hold(file, sharing: 3)
+    Thread {
+      Thread.sleep(forTimeInterval: seconds)
+      letGo(handle)
+    }.start()
+  }
+
+  func testAFileThatIsInUseForAMomentStopsNothing() throws {
+    try install("1")
+    let program = here.bin.appendingPathComponent("secret.exe")
+    here.reached = { if $0 == .stopped { try self.lookAt(program, seconds: 1) } }
+    try install("2")
+    try check("2")
+    here.reached = { _ in }
+    // Deleted with its folder, and not moved.
+    try lookAt(folder.appendingPathComponent("previous/secret.exe"), seconds: 1)
+    try here.uninstall()
+    XCTAssertEqual(try names(), ["package"])
+  }
+
+  func testAFileThatStaysInUseStopsTheChange() throws {
+    try install("1")
+    let program = here.bin.appendingPathComponent("secret.exe")
+    let handle = try hold(program, sharing: 3)
+    XCTAssertThrowsError(try install("2")) {
+      XCTAssertTrue("\($0)".contains("Win32Error(code: 32)"), "\($0)")
+      XCTAssertTrue("\($0)".contains("The earlier state is not back yet"), "\($0)")
+    }
+    letGo(handle)
+    try here.recover()
+    try check("1")
+  }
+
   func testOneChangeAtATime() throws {
     try here.alone { XCTAssertThrowsError(try here.alone {}) }
     try here.alone {}
