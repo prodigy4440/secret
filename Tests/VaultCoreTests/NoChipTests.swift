@@ -588,7 +588,7 @@ class NoChipTests: XCTestCase {
   func testBackupsWork() throws {
     try setUpVault()
     XCTAssertTrue(isFailure(try send(.request(.exportValue(name: "app/key", key: Data())))))
-    let export = ServiceRequest.export(login: 0, production: false, path: "/made-up")
+    let export = ServiceRequest.export(login: 0, production: false, path: fullPath("/made-up"))
     XCTAssertFalse(isFailure(try approve(export)))
     XCTAssertEqual(try send(.request(.exportValue(name: "app/key", key: Data()))), .values(["value-one"]))
     XCTAssertTrue(isFailure(try send(.request(.exportValue(name: "app/key", key: Data())))), "only once")
@@ -596,7 +596,7 @@ class NoChipTests: XCTestCase {
 
   func testABackupEndsWhenTheUserLeaves() throws {
     try setUpVault()
-    XCTAssertEqual(try approve(.export(login: 0, production: false, path: "/made-up")), .done)
+    XCTAssertEqual(try approve(.export(login: 0, production: false, path: fullPath("/made-up"))), .done)
     guard case .lock = try send(.request(.reopen(name: "app/key"))) else { return XCTFail("Not exported") }
     // At once, so that no earlier answer may count.
     computer.present = []
@@ -617,7 +617,7 @@ class NoChipTests: XCTestCase {
     XCTAssertEqual(try approve(run(tool)), .values(["value-one"]))
     XCTAssertTrue(isFailure(try send(.request(read)), "can be used only by"))
     now += 61
-    XCTAssertEqual(try approve(.export(login: 0, production: false, path: "/made-up")), .done)
+    XCTAssertEqual(try approve(.export(login: 0, production: false, path: fullPath("/made-up"))), .done)
     XCTAssertEqual(try send(.request(.exportValue(name: "app/key", key: Data()))), .values(["value-one"]))
     // As a restore adds it.
     let limits = Limits(mode: .ask, programs: [make])

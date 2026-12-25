@@ -66,9 +66,11 @@ final class MCPServer {
 
   /// The agent has to tell the user before it calls the tool, because it waits for the answer then.
   private static let waiting =
-    !Platform.agentsWait
+    hasLoginKeychain
     ? ""
-    : " First ask the user to run secret approve in a terminal of their own. Then this waits up to 3 minutes."
+    : !Platform.agentsWait
+      ? " First tell the user. This waits up to 3 minutes for them to approve it on secret's separate screen."
+      : " First ask the user to run secret approve in a terminal of their own. Then this waits up to 3 minutes."
 
   static let tools: [JSON] = [
     [
@@ -167,7 +169,7 @@ final class MCPServer {
     }
     if tool == "secret_list" {
       // An empty list would say that there is nothing, although the user only has to open the vault.
-      if Platform.agentsWait { _ = try places.entries() }
+      if !hasLoginKeychain { _ = try places.entries() }
       let other = places.agentRules(agent, workspace)
       let local = Result { try files.matching(agent, workspace) }
       // Grant files in this account cannot affect isolated entries, even when damaged.

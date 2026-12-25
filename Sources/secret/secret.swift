@@ -5,6 +5,11 @@ import VaultCore
 private func mac(_ line: String) -> String { hasLoginKeychain ? line + "\n" : "" }
 /// Everywhere else, an administrator sets up how to approve, and the user approves each use of an agent.
 private func notMac(_ line: String) -> String { hasLoginKeychain ? "" : line + "\n" }
+/// With `secret approve`, the user approves in a terminal. Without it, the service asks by itself.
+private let howToApprove =
+  Platform.agentsWait
+  ? "Set up or change how to approve: security key, finger, passphrase"
+  : "Set up or change your passphrase. You type it only on secret's own separate screen"
 
 let usage = """
   secret mcp                            Run the local stdio server
@@ -12,7 +17,7 @@ let usage = """
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
                       \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
-  \(notMac("secret approve                         Read what an agent asks for, and approve or refuse this one use"))\
+  \(Platform.agentsWait ? "secret approve                         Read what an agent asks for, and approve or refuse this one use\n" : "")\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
   secret init [PROFILE [--env KEY=NAME ...]]   Create .secret.toml once
@@ -30,8 +35,8 @@ let usage = """
   secret service install | status | check | update | enroll | uninstall
                                          Keep credentials in an encrypted vault, away from other programs
   \(notMac("\(Words.enroll)"))\
-  \(notMac("                                       Set up or change how to approve: security key, finger, passphrase"))\
-  \(notMac("secret service export                  Copy credentials to the keyring of the desktop, to stop using secret"))\
+  \(notMac("                                       \(howToApprove)"))\
+  \(hasDesktopKeyring ? "secret service export                  Copy credentials to the keyring of the desktop, to stop using secret\n" : "")\
   secret service downgrade\(hasLoginKeychain ? " [--cancel]" : "           ")    Go back to \(Words.olderVersion) with your credentials
   \(mac("secret vault import [--apply]          Move the login Keychain into the vault. Preview by default"))\
   secret vault default [ask | session [--minutes N] | open]
@@ -82,7 +87,7 @@ func mappings(_ options: [String], config: () throws -> String) throws -> [Strin
   var result = [String: String]()
   func add(_ key: String, _ name: String) throws {
     try validate(name)
-    guard CleanRun.isVariable(key), result[key] == nil
+    guard CleanRun.isVariable(key), !result.keys.map(CleanRun.same).contains(CleanRun.same(key))
     else { throw Failure("Invalid or duplicate variable") }
     result[key] = name
   }

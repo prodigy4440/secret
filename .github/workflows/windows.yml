@@ -1,0 +1,184 @@
+name: Windows
+# Builds, attacks and packages the part for Windows. ci.yml runs it. Nothing here publishes anything.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  msi:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make, install, update, break and remove an installer
+        shell: powershell
+        run: Integration/windows-msi.ps1
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shared part takes long, because each file is really put on the disk.
+        part: [service, screen, install, vault]
+        kind: [amd64, arm64]
+    runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          build_arch: ${{ matrix.kind }}
+      - name: Choose the C++ headers
+        if: matrix.kind == 'arm64'
+        shell: powershell
+        run: Integration/windows-headers.ps1
+      - name: Build
+        id: build
+        run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
+      # Windows on ARM also runs programs for x64, so that everything else could pass without one for ARM.
+      - name: Are the programs for this kind of computer?
+        shell: powershell
+        run: |
+          $right = if ('${{ matrix.kind }}' -eq 'arm64') { 0xAA64 } else { 0x8664 }
+          $built = swift build -c release --show-bin-path
+          foreach ($one in 'secret.exe', 'secret-screen.exe', 'windows-check.exe') {
+            $bytes = [IO.File]::ReadAllBytes("$built\$one")
+            $kind = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 60) + 4)
+            '{0}: {1:X4}' -f $one, $kind
+            if ($kind -ne $right) { throw "$one is for another kind of computer" }
+          }
+      # Not in Git's bash, which switches on an administrator's right to read every file.
+      - name: Test the shared part with real files
+        if: matrix.part == 'vault'
+        shell: pwsh
+        run: swift test --skip-build -c release -Xswiftc -enable-testing --parallel --filter VaultCoreTests
+      - name: Test the Windows part
+        if: matrix.part == 'service'
+        shell: pwsh
+        run: swift test --skip-build -c release -Xswiftc -enable-testing --filter VaultWindowsTests
+        timeout-minutes: 5
+      - name: Attack the service as another user
+        if: (success() || failure()) && steps.build.outcome == 'success' && matrix.part == 'service'
+        shell: powershell
+        run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
+        timeout-minutes: 15
+      - name: Open the sample that all systems share
+        if: matrix.part == 'service'
+        run: |
+          ../build-again.sh swift build -c release
+          .build/release/portable check sample.json
+        working-directory: Integration/portable
+      - name: Build what stands in for the person, the key and the attacker
+        if: matrix.part == 'screen' || matrix.part == 'install'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars${{ matrix.kind == 'arm64' && 'arm64' || '64' }}.bat" -vcvars_ver=14.44
+          mkdir programs pictures
+          set how=/nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
+          set libraries=user32.lib gdi32.lib advapi32.lib wtsapi32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib uuid.lib
+          cl %how% Integration\windows-screen\person.c /Fe:programs\person.exe %libraries% bcrypt.lib || exit /b 1
+          cl %how% Integration\windows-screen\attack.c /Fe:programs\attack.exe %libraries% || exit /b 1
+          cl %how% /LD Integration\windows-screen\stand-in.c /Fe:programs\secret-stand-in.dll user32.lib bcrypt.lib /link /DEF:Integration\windows-screen\stand-in.def || exit /b 1
+          cl %how% /DSECRET_STAND_IN /ISources\WindowsCalls\include Sources\SecretScreen\*.c Sources\WindowsCalls\*.c /Fe:programs\secret-screen-test.exe %libraries% kernel32.lib ncrypt.lib comctl32.lib imm32.lib || exit /b 1
+      - name: Ask on the separate screen, and attack it
+        if: matrix.part == 'screen'
+        shell: powershell
+        run: |
+          $built = swift build -c release --show-bin-path
+          Integration/windows-screen.ps1 -Program "$built\windows-check.exe" -Screen "$built\secret-screen.exe" -Programs "$PWD\programs" -Pictures "$PWD\pictures"
+        timeout-minutes: 20
+      # A newer version that differs only in its number, for the update.
+      - name: Make two installers
+        if: matrix.part == 'install'
+        run: |
+          mkdir old new
+          cp "$(swift build -c release --show-bin-path)"/{secret,secret-screen,windows-check}.exe old
+          sed -i 's/^package let version = .*/package let version = "0.99.0"/' Sources/VaultCore/Basics.swift
+          Integration/build-again.sh swift build -c release -Xswiftc -enable-testing --product secret
+          cp "$(swift build -c release --show-bin-path)/secret.exe" old/secret-screen.exe new
+          for one in old new; do powershell -NoProfile -File WindowsPackages/package.ps1 -Programs $one -Output packages; done
+      - name: Install, use, repair and remove the real program
+        if: matrix.part == 'install'
+        shell: powershell
+        run: Integration/windows-install.ps1 -Program "$PWD\old" -Packages "$PWD\packages" -Person "$PWD\programs\person.exe"
+        timeout-minutes: 20
+      # Made-up questions only.
+      - if: always() && matrix.part == 'screen'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-${{ matrix.kind }}
+          path: pictures
+          retention-days: 3
+  # Without what the tests need. A release would publish these files.
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [amd64, arm64]
+    runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          build_arch: ${{ matrix.kind }}
+      - name: Choose the C++ headers
+        if: matrix.kind == 'arm64'
+        shell: powershell
+        run: Integration/windows-headers.ps1
+      - name: Build
+        run: for one in secret secret-screen; do Integration/build-again.sh swift build -c release --product $one; done
+      - name: Make the installer
+        run: |
+          powershell -NoProfile -File WindowsPackages/package.ps1 -Programs "$(swift build -c release --show-bin-path)" -Output dist
+          cd dist
+          for file in *.msi; do echo "$(sha256sum < "$file" | cut -d ' ' -f 1)  $file" > "$file.sha256"; done
+          cat ./*.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-packages-${{ matrix.kind }}
+          path: dist/
+          if-no-files-found: error
+  # On other computers than those that built them.
+  installed:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        # windows-2022 has no winget.
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-packages-*
+          merge-multiple: true
+          path: dist
+      - name: Install and remove the packages, with and without what they need
+        shell: powershell
+        run: Integration/windows-packages.ps1 -Packages "$PWD\dist"

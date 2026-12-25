@@ -534,7 +534,12 @@ final class BackupTests: XCTestCase {
     // The login Keychain has no place for them.
     let copy = Program(path: "/usr/bin/made-up", identity: "another")
     let limits = Limits(mode: .ask, programs: [Self.identity, copy, Self.odd])
-    let lost = "without its limit to made-up, a+20+22b+22+3A+20+5C+E9"
+    #if os(Windows)
+      let odd = "+E9"  // There, "\\" also separates folders.
+    #else
+      let odd = "a+20+22b+22+3A+20+5C+E9"
+    #endif
+    let lost = "without its limit to made-up, \(odd)"
     XCTAssertEqual(isolated("a", limits).protection(toLogin: true), " (\(Words.asksFirst), \(lost))")
     XCTAssertEqual(
       isolated("a", limits, rule: "https://a.example/me").protection(toLogin: true),

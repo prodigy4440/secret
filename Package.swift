@@ -1,8 +1,7 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// macOS uses CryptoKit and downloads nothing. Other systems use the same functions from Swift Crypto,
-// and Windows builds only the shared part.
+// macOS uses CryptoKit and downloads nothing. Other systems use the same functions from Swift Crypto.
 #if os(macOS)
   let dependencies: [Package.Dependency] = []
   let crypto: [Target.Dependency] = []
@@ -26,7 +25,6 @@ import PackageDescription
       revision: "df01f95c89b1e93435419ed15ffd51c9d98293db")
   ]
   let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
-  // Windows has only the shared part until it has a part of its own.
   #if os(Linux)
     let system: [Target] = [
       .target(name: "VaultUnix", dependencies: ["VaultCore"]),
@@ -50,6 +48,32 @@ import PackageDescription
         name: "VaultLinuxTests", dependencies: ["LinuxCalls", "VaultCore", "VaultLinux", "VaultTesting"]),
     ]
     let systemTests: [Target.Dependency] = ["VaultLinux"]
+  #elseif os(Windows)
+    let system: [Target] = [
+      .target(
+        name: "WindowsCalls",
+        linkerSettings: ["advapi32", "kernel32", "ncrypt", "user32"].map { .linkedLibrary($0) }),
+      // Shows questions on a screen of their own. In C, because it has the most rights and should be small.
+      .executableTarget(
+        name: "secret-screen", dependencies: ["WindowsCalls"], path: "Sources/SecretScreen",
+        linkerSettings: ["user32", "gdi32", "comctl32", "imm32", "wtsapi32", "ole32"].map {
+          .linkedLibrary($0)
+        }),
+      // The isolated service, its connection, files and keys.
+      .target(name: "VaultWindows", dependencies: ["VaultCore", "WindowsCalls"] + crypto),
+      .executableTarget(
+        name: "secret", dependencies: ["VaultCore", "VaultWindows"],
+        // Only for the login Keychain. NoKeychain.swift takes their place.
+        exclude: ["Move.swift", "Import.swift"]),
+      // The parts for Integration/windows.ps1 that no command has.
+      .executableTarget(
+        name: "windows-check", dependencies: ["VaultCore", "VaultWindows", "WindowsCalls"],
+        path: "Integration/windows"),
+      .testTarget(
+        name: "VaultWindowsTests",
+        dependencies: ["VaultCore", "VaultWindows", "VaultTesting", "WindowsCalls"] + crypto),
+    ]
+    let systemTests: [Target.Dependency] = ["VaultWindows"]
   #else
     let system: [Target] = []
     let systemTests: [Target.Dependency] = []

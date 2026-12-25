@@ -83,7 +83,7 @@ final class ModesTests: ServiceTestCase {
         .delete(name: "app/key"), .rename(name: "app/key", to: "b"), .rotate(name: "app/key", value: "two"),
         .describe(name: "app/key", text: "x"), .setUsername(name: "app/key", username: "x"),
         .protect(name: "app/key", rule: "https://a.example/me"),
-        .export(login: 0, production: false, path: "/tmp/x"),
+        .export(login: 0, production: false, path: fullPath("/tmp/x")),
       ] { _ = try isAsked(request) }
     }
   }

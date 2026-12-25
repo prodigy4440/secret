@@ -9,13 +9,13 @@ A command line tool for macOS and Linux that lets your programs and coding agent
 - **Sign in.** A login keeps a username, password and authenticator code under one name. Each part needs its own approval.
 - **Recover them.** One encrypted file backs up everything.
 
-It needs macOS 13 or later, or [Linux](#linux) with systemd. It is free, open source and works without an Apple Developer account.
+It needs macOS 13 or later, or [Linux](#linux) with systemd. [Windows](#windows) comes with v0.8.3. It is free, open source and works without an Apple Developer account.
 
-**Contents:** [Install](#install) · [Linux](#linux) · [Quick start](#quick-start) · [The vault](#the-vault) · [How often to approve](#how-often-to-approve) · [Logins](#logins) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
+**Contents:** [Install](#install) · [Linux](#linux) · [Windows](#windows) · [Quick start](#quick-start) · [The vault](#the-vault) · [How often to approve](#how-often-to-approve) · [Logins](#logins) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
 
 ## Install
 
-This is for a Mac. For Linux, see [below](#linux).
+This is for a Mac. For Linux and Windows, see below: [Linux](#linux), [Windows](#windows).
 
 Download a release, check it and install it:
 
@@ -143,6 +143,56 @@ Other programs cannot read the vault, change `secret` or fake an approval. These
 - It can pretend to be Codex or Claude Code, and ask for what that agent may use.
 
 `root` can do everything.
+
+## Windows
+
+**Not released yet.** Windows comes with v0.8.3. Most commands work as on a Mac, and this section says what differs. **It protects less than a Mac**, so read [what Windows does not stop](#what-windows-does-not-stop) first.
+
+### Install on Windows
+
+1. You need [Microsoft's Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist), version 14.44 or newer, for [Intel](https://aka.ms/vc14/vc_redist.x64.exe) or [ARM](https://aka.ms/vc14/vc_redist.arm64.exe). Another program may have installed it already. Without it, the installer stops, changes nothing and says where to get it.
+2. Download the installer from the [releases](https://github.com/prodigy4440/secret/releases) and check it, in PowerShell:
+
+   ```powershell
+   $file = "secret-0.8.3-windows-x64.msi"      # Or secret-0.8.3-windows-arm64.msi for ARM
+   (Get-FileHash $file).Hash -eq (Get-Content "$file.sha256").Split(" ")[0]    # Has to say True
+   gh attestation verify $file --repo prodigy4440/secret                       # Optional: GitHub built it from this repository
+   ```
+
+3. Open it. It has no signature, so Windows warns about it: SmartScreen may stop it first, and the question for an administrator names an unknown publisher.
+4. Open a new terminal with "Run as administrator" and set up the user who will use it. That user has to be signed in at the computer:
+
+   ```powershell
+   secret service enroll USER
+   ```
+
+If the installation fails, Windows shows only a general message. The reason is in the Event Viewer, under Windows Logs > Application, from the source SecretVault.
+
+To update, open the newer installer. To remove `secret`, run `secret service uninstall` first, which offers a backup, and then remove it in Windows' settings. Your credentials stay on the computer, encrypted, until you delete them with `secret service uninstall --delete-credentials`.
+
+### Approving on Windows
+
+You approve with **a passphrase on a separate screen**. It appears by itself, says what is asked for, and belongs to the system: your other programs cannot read it, draw on it or type into it. You cannot approve anything over Remote Desktop or SSH, or while the computer is locked.
+
+If the computer has a security chip (TPM) that `secret` can use, the chip protects the vault. Without one, the passphrase also locks it. **If the chip is cleared or you forget that passphrase, only `secret backup` helps.** There is no export to Windows Credential Manager.
+
+Set up [agent access](#agent-access-through-mcp) as on a Mac. **Every use by an agent needs its own approval**, even for an `open` credential, and `--minutes` is refused. The question appears on the separate screen and waits for up to 3 minutes. The agent never sees a stored password or token. **It does see a one-time code**, if you allowed that and approve it.
+
+**Windows Hello and security keys come later.** Windows asks for them in a window of your own account, where another program of yours can change what is being approved.
+
+### What Windows does not stop
+
+Other programs cannot read the vault's files or approve anything. These things stay possible for **a program running as you**:
+
+- It can take over the real `secret` after you approved something, and get that one value. Prefer broker-only entries, where no program on your side gets the value.
+- It can use `open` credentials, and `session` credentials while a session is open anywhere.
+- It can imitate the approval screen and learn your passphrase. It still cannot approve anything without the real screen appearing.
+- It can pretend to be Codex or Claude Code, and ask for what that agent may use. Every question says "agent not verified".
+- If your account is an administrator, it can sometimes become administrator without asking, and then get around `secret`. **Use a standard account.**
+
+An administrator can do everything. Some websites inside a company do not work with broker-only entries, because Windows refuses a certificate if it cannot find out whether it was withdrawn.
+
+**Not tested:** a real coding agent, security chips, Remote Desktop, a locked computer with Windows 11, opening the installer with a double click, Windows 10, Windows 11 for Intel, and several monitors. The rest is tested on GitHub's computers, with Windows Server 2022 and 2025 for Intel and Windows 11 for ARM.
 
 ## Quick start
 

@@ -113,7 +113,7 @@ package final class Service: @unchecked Sendable {
   let lock = NSLock()
   var leases = Leases()
   private var sessions = Sessions()
-  let computer: any Computer
+  package let computer: any Computer
   private let presences = Presences()
   /// If the computer takes long to say who is there: what it said, for the work that has the lock now.
   private var answers: [UserID: Bool?] = [:]
@@ -1072,7 +1072,7 @@ package final class Service: @unchecked Sendable {
     case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts, .forgetOld: return
     case .export(let login, _, let path):
       guard (0...1_000_000).contains(login), !hasHiddenText(path),
-        path.hasPrefix("/") || path == ServiceRequest.desktopKeyring
+        isFullPath(path) || path == ServiceRequest.desktopKeyring
       else {
         throw Failure("Unsupported backup request")
       }

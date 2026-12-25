@@ -470,7 +470,7 @@ final class ProgramTests: ServiceTestCase {
   func testABackupSaysWhatChangedMeanwhile() throws {
     try add("a")
     try add("app/key")
-    let export = ServiceRequest.export(login: 0, production: false, path: "/b")
+    let export = ServiceRequest.export(login: 0, production: false, path: fullPath("/b"))
     let asked = try challenge(export)
     let other = Peer(uid: alice.uid, connection: UUID())
     XCTAssertEqual(try send(.request(allow(make)), from: other), .done)

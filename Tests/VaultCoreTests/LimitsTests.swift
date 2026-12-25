@@ -55,6 +55,21 @@ final class ProgramTextTests: XCTestCase {
     for name in ["terraform", "gh", "shasum", "nodes", "ls"] {
       XCTAssertFalse(Program(path: "/a/" + name, identity: hash).runsOthers, name)
     }
+    #if os(Windows)
+      for name in ["cmd.exe", "PowerShell.EXE", "python3.12.exe", "node.exe", "wsl.exe"] {
+        XCTAssertTrue(Program(path: "C:\\a\\" + name, identity: "a").runsOthers, name)
+      }
+      XCTAssertFalse(Program(path: #"C:\cmd\gh.exe"#, identity: "a").runsOthers)
+      let real = "sha256 " + String(repeating: "0", count: 64) + #" tool.exe C:\a b\cmd.exe"#
+      XCTAssertTrue(Program(path: #"C:\a\tool.exe"#, identity: real).runsOthers)
+      XCTAssertNoThrow(try Program(path: #"C:\a\tool.exe"#, identity: real).check())
+    #endif
+    for path in ["/a/tool", #"C:\a\tool.exe"#, #"\\server\a\tool.exe"#] {
+      XCTAssertNoThrow(try Program(path: path, identity: hash).check(), path)
+    }
+    for path in ["tool", #"a\tool.exe"#, "C:tool.exe", ""] {
+      XCTAssertThrowsError(try Program(path: path, identity: hash).check(), path)
+    }
     // Under another name.
     XCTAssertTrue(
       Program(path: "/a/tool", identity: "identifier \"com.apple.sh\" and anchor apple").runsOthers)
@@ -63,5 +78,12 @@ final class ProgramTextTests: XCTestCase {
   func testLabelsAreHarmless() {
     XCTAssertEqual(programLabel("/a/odd nameé"), "odd+20name+E9")
     XCTAssertEqual(programLabel(String(repeating: "a", count: 100)).count, 64)
+    // Elsewhere, a file can have such a name.
+    #if os(Windows)
+      XCTAssertEqual(programLabel(#"C:\Program Files\Made Up\tool.exe"#), "tool.exe")
+      XCTAssertEqual(programLabel(#".\folder/tool.exe"#), "tool.exe")
+    #else
+      XCTAssertEqual(programLabel(#"/a/b\c"#), "b+5Cc")
+    #endif
   }
 }

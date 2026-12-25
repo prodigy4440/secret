@@ -23,10 +23,12 @@ struct Diagnostics: Encodable {
   let vaultProblem: String?
   /// How the user can approve something, where that is not only Touch ID or a passphrase.
   let approving: [String]?
+  let accountWarning: String?
 
   init(store: Store, places: Places) {
     keychain = hasLoginKeychain ? (try? store.names()) != nil : nil
     biometrics = Platform.hasBiometrics
+    accountWarning = secret.accountWarning
     do {
       if !hasLoginKeychain { _ = try places.entries() }
       approving = hasLoginKeychain ? nil : try places.waysToApprove()
@@ -98,6 +100,7 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
           "Approving with:",
           approving.isEmpty ? "nothing. Run \(Words.enroll)" : approving.joined(separator: ", "))
       }
+      if let warning = report.accountWarning { print("Warning: \(warning)") }
       for key in report.skills.keys.sorted() {
         print("\(key) global skill:", report.skills[key] == true ? "found" : "missing")
       }

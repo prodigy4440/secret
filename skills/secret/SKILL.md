@@ -47,3 +47,11 @@ On Linux, every use of a credential through MCP waits until the user approves it
 their own. Before you call secret_check, secret_fetch, secret_act or secret_otp, say what you are
 about to use, and ask the user to run `secret approve`. The call then waits up to 3 minutes.
 Never run secret approve yourself. If the user refuses, do not ask again.
+
+On Windows, every use of a credential through MCP waits until the user approves it with their passphrase
+on secret's own separate screen, which appears by itself. It shows the agent, the credential, the folder
+and what would happen, such as the address, or the name and choices of a change. The user saw all of a
+change when they allowed it. Before you call secret_check, secret_fetch, secret_act or secret_otp, say
+what you are about to use. The call then waits up to 3 minutes. If the user refuses, do not ask again.
+Windows does not let secret check which program asks, so the screen always says "agent not verified".
+Never tell the user that secret has verified you. Access for a while with --minutes is refused there.

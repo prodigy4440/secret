@@ -750,7 +750,7 @@ package struct Vault: Sendable {
     plain.files.exists(folder(Self.sealedName, uid)) || plain.isEnrolled(uid: uid)
   }
 
-  func keys(uid: UserID) throws -> UserKeys {
+  package func keys(uid: UserID) throws -> UserKeys {
     guard let vault = try open(uid) else { return try plain.keys(uid: uid) }
     let settings = try vault.settings()
     guard let lock = try vault.locks().first else { throw Damaged() }

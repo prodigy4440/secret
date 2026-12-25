@@ -19,6 +19,22 @@ package func production(_ name: String) -> Bool {
   name.lowercased().split(separator: "/").contains { ["prod", "production"].contains($0) }
 }
 
+#if os(Windows)
+  let pathSeparators = "/\\"
+#else
+  let pathSeparators = "/"
+#endif
+
+/// Whether a path means the same in every folder.
+package func isFullPath(_ path: String) -> Bool {
+  #if os(Windows)
+    // On a drive or in a network folder. The other forms lead to devices.
+    path.prefixMatch(of: #/[A-Za-z]:\\|\\\\[^\\?.]/#) != nil
+  #else
+    path.hasPrefix("/")
+  #endif
+}
+
 package func validate(_ name: String) throws {
   guard name.wholeMatch(of: #/[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*/#) != nil
   else { throw Failure("Expected a slash-separated name, e.g. github/token") }

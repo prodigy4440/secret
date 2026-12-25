@@ -134,17 +134,18 @@ final class MoveInTests: ServiceTestCase {
 
   /// The first backup on a Mac with only a passphrase is made before anything is in the vault.
   func testAnEmptyVaultCanApproveABackup() throws {
-    let request = ServiceRequest.export(login: 3, production: false, path: "/tmp/a")
-    XCTAssertEqual(try challenge(request).text, "Export all 3 credentials to /tmp/a")
+    let request = ServiceRequest.export(login: 3, production: false, path: fullPath("/tmp/a"))
+    XCTAssertEqual(try challenge(request).text, "Export all 3 credentials to \(fullPath("/tmp/a"))")
     _ = try send(.cancel)
     XCTAssertEqual(try approve(request), .done)
-    assertFailed(try send(.request(.export(login: 0, production: false, path: "/tmp/a"))), "No ")
+    assertFailed(try send(.request(.export(login: 0, production: false, path: fullPath("/tmp/a")))), "No ")
   }
 }
 
 final class PlainMoveInTests: ServiceTestCase {
   func testTheFilesOfTheOldVersionHaveNoSuchApproval() throws {
     assertFailed(try send(.request(.moveIn(names: ["app/key"], limits: [.strictest]))), "encrypted vault")
-    assertFailed(try send(.request(.export(login: 3, production: false, path: "/tmp/a"))), "No isolated")
+    assertFailed(
+      try send(.request(.export(login: 3, production: false, path: fullPath("/tmp/a")))), "No isolated")
   }
 }
