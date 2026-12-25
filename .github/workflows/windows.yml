@@ -2,9 +2,6 @@ name: Windows
 # Builds, attacks and packages the part for Windows. ci.yml runs it. Nothing here publishes anything.
 on:
   workflow_call:
-  # Until its pull request, which ci.yml checks. Then this goes away.
-  push:
-    branches: [feature/windows-service]
 
 permissions:
   contents: read
