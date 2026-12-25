@@ -56,6 +56,13 @@ final class Questions: @unchecked Sendable {
   func finish(
     _ reply: Data, to request: ServiceRequest, from peer: Peer, sid: String, mayAsk: Bool = true
   ) -> ServiceMessage {
+    // The client then says that the vault is locked, as on other systems. A failure would mean that something
+    // is wrong, such as alerts that cannot be read.
+    if !mayAsk, case .locked(let locks)? = try? Wire.decode(ServiceMessage.self, from: reply),
+      locks.contains(where: { $0.unlockingHandle.isEmpty })
+    {
+      return .locked([])
+    }
     var first: Data? = reply
     let shown = Shown(self, peer, sid, mayAsk: mayAsk)
     defer { shown.close() }
