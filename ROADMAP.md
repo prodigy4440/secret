@@ -158,6 +158,12 @@ Mac and Chromium browsers first. Built in parallel with v0.8.2 to v0.8.4, withou
 
 ## v0.11.0 — More browsers
 
+- [x] Test first, with a local Keycloak, whether a session from Google Chrome works in Playwright and Puppeteer with Chromium. It does, except for apps that keep the sign-in only in memory. See the [results](docs/superpowers/specs/2026-12-25-session-handover-design.md)
+- [ ] Hand a signed-in session to an agent's own browser, for tools that attach to every tab and browsers whose maker cannot be verified. `secret` signs in with a verified Google Chrome and a temporary profile, and the agent never gets the password or code
+- [ ] Make this a permission of its own, apart from sign-in, and say in every prompt that the agent gets the session itself
+- [ ] Hand over only cookies and site storage of the addresses the user allowed, and leave out those of the sign-in service by default, because they can open every app that uses it
+- [ ] Say that revoking the permission cannot end a session that was handed over, because the site decides when it ends
+- [ ] Keep the session out of agent conversations, history and logs. Write it to a file only the user can read, and delete it soon after
 - [ ] Support Firefox, then package Safari through a containing macOS app
 - [ ] Support browser sign-in on Linux and Windows, and state what it cannot stop there
 
