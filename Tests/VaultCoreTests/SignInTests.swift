@@ -202,6 +202,13 @@ extension BrowserTests {
     }
     return result.outcome
   }
+  /// Until something is ready that the browser has not asked for yet.
+  private func waitForTask(_ peer: Peer) {
+    let end = Date() + 5
+    while service.lock.withLock({ service.links[peer]?.queue.isEmpty != false }), Date() < end {
+      Thread.sleep(forTimeInterval: 0.001)
+    }
+  }
   private func assertClosed(_ peer: Peer, line: UInt = #line) throws {
     XCTAssertEqual(try react(.closed, peer), .close, line: line)
   }
@@ -393,10 +400,7 @@ extension BrowserTests {
     try react(page(.username, .password), peer)
     guard case .challenge(let asked) = try answer() else { return XCTFail("Not asked") }
     _ = try begin(.proof(proof(asked, use(rule))), from: agent)
-    let end = Date() + 5
-    while service.lock.withLock({ service.links[peer]?.queue.isEmpty != false }), Date() < end {
-      usleep(1000)
-    }
+    waitForTask(peer)
     service.disconnected(agent)
     XCTAssertEqual(try next(peer).step, .close)
   }
@@ -417,10 +421,7 @@ extension BrowserTests {
     let answer = try begin(.proof(proof(ask(rule, peer, page(.username)), use(rule))))
     try react(page(.password), peer)
     // The password is ready, but the browser has not asked for it yet.
-    let end = Date() + 5
-    while service.lock.withLock({ service.links[peer]?.queue.isEmpty != false }), Date() < end {
-      usleep(1000)
-    }
+    waitForTask(peer)
     _ = try send(.request(.revoke(.one(rule.id))), from: helper())
     XCTAssertEqual(result(try answer()), .refused)
     try assertClosed(peer)
