@@ -61,7 +61,8 @@ jobs:
       matrix:
         # The shared part takes long, because each file is really put on the disk.
         part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen", "install"]' || '["service", "screen", "install", "vault"]') }}
-    runs-on: windows-2022
+        kind: ${{ fromJSON(contains(github.event.head_commit.message, '[arm]') && '["arm64"]' || '["amd64", "arm64"]') }}
+    runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
     timeout-minutes: 35
     defaults:
       run:
@@ -74,9 +75,22 @@ jobs:
         with:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
+          build_arch: ${{ matrix.kind }}
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
+      # Windows on ARM also runs programs for x64, so that everything else could pass without one for ARM.
+      - name: Are the programs for this kind of computer?
+        shell: powershell
+        run: |
+          $right = if ('${{ matrix.kind }}' -eq 'arm64') { 0xAA64 } else { 0x8664 }
+          $built = swift build -c release --show-bin-path
+          foreach ($one in 'secret.exe', 'secret-screen.exe', 'windows-check.exe') {
+            $bytes = [IO.File]::ReadAllBytes("$built\$one")
+            $kind = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 60) + 4)
+            '{0}: {1:X4}' -f $one, $kind
+            if ($kind -ne $right) { throw "$one is for another kind of computer" }
+          }
       # Not in Git's bash, which switches on an administrator's right to read every file.
       - name: Test the shared part with real files
         if: matrix.part == 'vault'
@@ -96,7 +110,7 @@ jobs:
         if: matrix.part == 'screen' || matrix.part == 'install'
         shell: cmd
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars${{ matrix.kind == 'arm64' && 'arm64' || '64' }}.bat"
           mkdir programs pictures
           set how=/nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
           set libraries=user32.lib gdi32.lib advapi32.lib wtsapi32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib uuid.lib
@@ -120,6 +134,6 @@ jobs:
       - if: always() && matrix.part == 'screen'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pictures
+          name: pictures-${{ matrix.kind }}
           path: pictures
           retention-days: 3
