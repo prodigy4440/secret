@@ -308,6 +308,18 @@ package struct Installer {
     try removeFiles()
   }
 
+  /// Windows' installer deletes `package/` as soon as this program, which is in there, has ended. If somebody
+  /// looks at a file then, for example because this program has just started, Windows wants a restart.
+  package func waitForPackage() {
+    for name in (try? names(in: package)) ?? [] {
+      guard let path = try? WindowsFiles.path(package.appendingPathComponent(name)) else { continue }
+      // The same name again changes nothing, but Windows only allows it if the file could also be deleted.
+      for _ in 1..<tries where win_move(wide(path), wide(path), 0) == UInt32(win_in_use) {
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+    }
+  }
+
   private func removeFiles() throws {
     try services.stop()
     try services.remove()

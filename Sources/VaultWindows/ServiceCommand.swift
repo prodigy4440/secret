@@ -29,7 +29,9 @@ package enum ServiceCommand {
     // Only for the installer, which asks nothing and shows nothing that these say.
     case ["package-install"]: try logged { try install(here) }
     case ["package-undo"]: try logged { try undo(here) }
-    case ["package-remove"]: try logged { try uninstall(here, deleting: false) }
+    case ["package-remove"]:
+      try logged { try uninstall(here, deleting: false) }
+      here.waitForPackage()
     default: throw Failure(usage)
     }
   }

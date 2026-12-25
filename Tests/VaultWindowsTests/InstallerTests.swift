@@ -211,6 +211,24 @@ final class InstallerTests: XCTestCase {
     try check("1")
   }
 
+  /// Windows' installer deletes these files next, and does not try again.
+  func testThePackageCanBeDeletedAfterwards() throws {
+    try bring("1")
+    let program = here.package.appendingPathComponent("secret.exe")
+    try lookAt(program, seconds: 1)
+    XCTAssertThrowsError(try FileManager.default.removeItem(at: program))
+    here.waitForPackage()
+    XCTAssertEqual(try names("package"), ["only-1.dll", "secret.exe"])
+    try FileManager.default.removeItem(at: program)
+    // Somebody who never lets go does not stop it for ever.
+    here.tries = 3
+    let handle = try hold(here.package.appendingPathComponent("only-1.dll"), sharing: 3)
+    defer { letGo(handle) }
+    let start = Date()
+    here.waitForPackage()
+    XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+  }
+
   func testOneChangeAtATime() throws {
     try here.alone { XCTAssertThrowsError(try here.alone {}) }
     try here.alone {}
