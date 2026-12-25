@@ -5,6 +5,7 @@
 //   person here              carries out the commands that the script writes to C:\SecretPerson
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wtsapi32.h>
 #include <bcrypt.h>
@@ -295,8 +296,16 @@ static int here(void) {
     swprintf(path, 100, FOLDER L"%d.do", number);
     swprintf(done, 100, FOLDER L"%d.part", number);
     while (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) Sleep(20);
+    // Something else can have the new file open for a moment. The script shows it, so that it is not forgotten.
     FILE *in = _wfopen(path, L"rb");
+    unsigned long why = in ? 0 : _doserrno;
+    int tries = 0;
+    for (; !in && tries < 250; tries++) Sleep(20), in = _wfopen(path, L"rb");
     if (in) fread(bytes, 1, sizeof bytes - 1, in), fclose(in);
+    if (why) {
+      FILE *late = _wfopen(FOLDER L"late.txt", L"ab");
+      if (late) fprintf(late, "command %d could not be opened: error %lu, %s after %d tries\n", number, why, in ? "read" : "given up", tries), fclose(late);
+    }
     MultiByteToWideChar(CP_UTF8, 0, bytes, -1, line, 2000);
     if (!wcscmp(line, L"end")) return 0;
     out = _wfopen(done, L"wb");

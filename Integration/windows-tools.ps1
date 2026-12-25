@@ -118,7 +118,14 @@ function Person([string]$command, [int]$seconds = 60) {
   [IO.File]::WriteAllText("$folder\new", $command)
   Move-Item "$folder\new" "$folder\$($script:number).do"
   Until { Test-Path "$folder\$($script:number).done" } $seconds
-  ([IO.File]::ReadAllText("$folder\$($script:number).done")).Trim()
+  if (Test-Path "$folder\late.txt") {
+    Write-Host "        $((Get-Content "$folder\late.txt") -join '; ')"
+    Remove-Item "$folder\late.txt"
+  }
+  $reply = ([IO.File]::ReadAllText("$folder\$($script:number).done")).Trim()
+  # Otherwise everything that follows would fail too, and blame secret.
+  if ($reply -eq 'unknown command') { throw "The stand-in for the person did not understand: $($command.Split(' ')[0])" }
+  $reply
 }
 function Key-Does([string]$mode) { [IO.File]::WriteAllText("$folder\key.txt", $mode) }
 function Key-Log { if (Test-Path "$folder\key-log.txt") { (Get-Content "$folder\key-log.txt") -join '; ' } }

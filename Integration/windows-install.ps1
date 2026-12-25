@@ -76,6 +76,16 @@ function Types { Person 'question'; $null = Person "type $passphrase"; $null = P
 
 Write-Output "--- Before (input: $([Console]::InputEncoding.WebName), $([Console]::InputEncoding.GetPreamble().Count) bytes before it)"
 Install-Person $Person
+# An instruction that something else still has open must not get lost, because secret would be blamed for it.
+$script:number++
+$held = [IO.File]::Open("$folder\$($script:number).do", 'CreateNew', 'Write', 'None')
+$held.Write([Text.Encoding]::ASCII.GetBytes('shown'), 0, 5)
+$held.Flush()
+Start-Sleep 1
+$held.Close()
+Until { Test-Path "$folder\$($script:number).done" }
+$reply = [IO.File]::ReadAllText("$folder\$($script:number).done").Trim()
+Result 'the stand-in for the person waits for its instructions' ($reply -eq 'Default' -and (Test-Path "$folder\late.txt")) $reply
 $user = 'secret-other'
 $credential = New-User $user
 $log1 = "$env:PUBLIC\secret-other.txt"
