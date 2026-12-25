@@ -12,8 +12,11 @@ struct Agents {
   private let fm = FileManager.default
   let home: URL
   let paths: [String]
-  /// The one of a Linux package if the user has none.
+  /// The one of a Linux package if the user has none. On Windows, it is always next to the program.
   var source: URL {
+    #if os(Windows)
+      if let folder = Platform.programFolder { return folder }
+    #endif
     let own = home.appendingPathComponent(".local/share/secret/skills/secret")
     let shared = URL(fileURLWithPath: "/usr/share/secret/skills/secret")
     let isOwn = fm.fileExists(atPath: own.path) || !fm.fileExists(atPath: shared.path)
@@ -25,8 +28,32 @@ struct Agents {
     path: String = Launch.value(of: "PATH").map { String(cString: $0) } ?? ""
   ) {
     self.home = home
-    paths = path.split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+    paths = path.split(separator: Self.separator).map(String.init).filter(isFullPath)
   }
+
+  #if os(Windows)
+    private static let separator: Character = ";"
+    /// Programs there have one of several endings.
+    private func program(_ name: String) -> String? { try? Launch.find(name, paths.joined(separator: ";")) }
+    /// A link needs a special right there, so each agent gets a copy.
+    private func put(_ source: URL, at target: URL) throws {
+      guard !fm.fileExists(atPath: target.path) else {
+        throw Failure("Another guide is there. Delete it to get the one of this version")
+      }
+      try fm.createDirectory(at: target, withIntermediateDirectories: false)
+      try fm.copyItem(
+        at: source.appendingPathComponent("SKILL.md"), to: target.appendingPathComponent("SKILL.md"))
+    }
+  #else
+    private static let separator: Character = ":"
+    private func program(_ name: String) -> String? {
+      paths.map { $0 + "/" + name }.first(where: fm.isExecutableFile(atPath:))
+    }
+    // This fails atomically if any file or dangling link already occupies the path.
+    private func put(_ source: URL, at target: URL) throws {
+      try fm.createSymbolicLink(at: target, withDestinationURL: source)
+    }
+  #endif
 
   func destination(_ key: String) throws -> URL {
     guard let root = Self.roots[key] else {
@@ -37,7 +64,7 @@ struct Agents {
 
   func status() -> [AgentStatus] {
     (Array(Self.roots.keys) + ["orca"]).sorted().map { key in
-      let detected = paths.contains { fm.isExecutableFile(atPath: $0 + "/" + key) }
+      let detected = program(key) != nil
       guard let target = try? destination(key) else {
         return AgentStatus(name: key, detected: detected, skill: "hosted")
       }
@@ -69,8 +96,7 @@ struct Agents {
     }
     let parent = target.deletingLastPathComponent()
     try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-    // symlink creation fails atomically if any file or dangling link already occupies the path.
-    try fm.createSymbolicLink(at: target, withDestinationURL: source)
+    try put(source, at: target)
   }
 
   func run(_ args: [String]) throws {
@@ -79,8 +105,7 @@ struct Agents {
     if args == ["agents", "verify"] {
       var failed = false
       for client in Client.allCases {
-        guard let path = paths.map({ $0 + "/" + client.rawValue }).first(where: fm.isExecutableFile(atPath:))
-        else {
+        guard let path = program(client.rawValue) else {
           print("\(client.rawValue): not on PATH")
           continue
         }

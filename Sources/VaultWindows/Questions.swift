@@ -19,6 +19,8 @@ final class Questions: @unchecked Sendable {
   private var isBusy = false
   /// The connections that are open, with the screen that answers them.
   private var connected: [UUID: (any OpenScreen)?] = [:]
+  /// What agents wait for and is being decided.
+  private var deciding: Set<UUID> = []
   /// How long a request waits for the end of another one.
   var patience: TimeInterval = 20
 
@@ -58,10 +60,77 @@ final class Questions: @unchecked Sendable {
       defer { first = nil }
       return first ?? service.handle(message, from: peer)
     } work: { client in
-      try client.perform(
-        request, prove: { try shown.prove($0, request: $1, uid: peer.uid) },
+      // An agent goes on by itself after `decide`.
+      if case .use = request { return try client.send(.request(request)) }
+      return try client.perform(
+        request, prove: { try shown.prove($0, request: $1, uid: peer.uid, of: request) },
         unlock: { [keys] in try keys.unlock($0, handle: $1) })
     }
+  }
+
+  // MARK: Agents
+
+  static func isWaiting(after reply: Data) -> Bool {
+    (try? Wire.decode(ServiceMessage.self, from: reply)) == .notYet
+  }
+
+  /// Shows what the agent on this connection waits for, and tells the service what the user says. The agent
+  /// only learns that it may go on. It can cancel meanwhile, or lose its access.
+  func decide(_ request: ServiceRequest, of peer: Peer, sid: String) {
+    let own = Peer(uid: peer.uid, connection: UUID())
+    defer { service.disconnected(own) }
+    guard let first = take(request, own) else { return }
+    let id = first.id
+    let isOver = Flag()
+    defer {
+      isOver.set()
+      state.withLock { _ = deciding.remove(id) }
+    }
+    Thread { [self] in
+      while !isOver.isSet {
+        if say(.forAgent(id, .waiting), own) != .done { cancelScreen(of: peer) }
+        Thread.sleep(forTimeInterval: 0.3)
+      }
+    }.start()
+    let shown = Shown(self, peer, sid)
+    defer { shown.close() }
+    do {
+      let message = try Wire.encode(ClientMessage.request(request))
+      var asked = first
+      while true {
+        let proof = try shown.prove(asked, request: message, uid: peer.uid, of: request)
+        // After a wrong passphrase, the same question again.
+        guard case .challenge(let again)? = say(.forAgent(id, .proof(proof)), own) else { return }
+        asked = again
+      }
+    } catch { _ = say(.forAgent(id, .cancel), own) }
+  }
+
+  /// Two agents can wait for the same, and then each question is for one of them.
+  private func take(_ request: ServiceRequest, _ own: Peer) -> Challenge? {
+    guard case .agentRequests(let all)? = say(.agentRequests, own) else { return nil }
+    return state.withLock {
+      let found = all.first { $0.request == request && !deciding.contains($0.challenge.id) }?.challenge
+      if let found { deciding.insert(found.id) }
+      return found
+    }
+  }
+
+  private func say(_ message: ClientMessage, _ peer: Peer) -> ServiceMessage? {
+    guard let data = try? Wire.encode(message) else { return nil }
+    return try? Wire.decode(ServiceMessage.self, from: service.handle(data, from: peer))
+  }
+
+  private func cancelScreen(of peer: Peer) {
+    let its = state.withLock { connected[peer.connection] ?? nil }
+    its?.cancel()
+  }
+
+  private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
   }
 
   /// Runs `work` with a client that asks on this screen, and turns errors into an answer.
@@ -188,8 +257,19 @@ final class Shown {
 
   /// Shows what the service would sign, and nothing that the client says about it.
   func prove(
-    _ challenge: Challenge, request: Data, uid: UserID, start: String = "A program wants your approval:\n\n"
+    _ challenge: Challenge, request: Data, uid: UserID, of asked: ServiceRequest? = nil,
+    start: String = "A program wants your approval:\n\n"
   ) throws -> Proof {
+    var (start, text, limit) = (start, challenge.text, TimeInterval.infinity)
+    if case .use? = asked {
+      start =
+        "An agent asks for your approval. Nobody can check which program is asking, so approve this only if "
+        + "you expect it now. It is for one use.\n\n"
+    } else if case .allow(let rule)? = asked, rule.action != nil {
+      text += "\n\n" + rule.reviewText
+      // The service only accepts access that was asked for in the last two minutes.
+      limit = 110
+    }
     var ways: Question.Ways = []
     if let kind = challenge.signingKind, questions.canUse(kind) {
       ways.insert(kind == .windowsHello ? .hello : .key)
@@ -200,12 +280,11 @@ final class Shown {
     }
     // Whoever waited for the end of another question may have little time left.
     let screen = try current()
-    let left = challenge.expires - Service.clock()
+    let left = min(challenge.expires - Service.clock(), limit)
     guard left > 5 else { throw Denied("Nobody approved this in time") }
     let answer = try screen.ask(
       Question(
-        text: start + challenge.text, note: challenge.note, ways: ways,
-        seconds: left))
+        text: start + text, note: challenge.note, ways: ways, seconds: left))
     let proof: (signature: Data, authenticatorData: Data)?
     var typed = Data()
     switch answer {

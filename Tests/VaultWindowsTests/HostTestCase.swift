@@ -19,6 +19,8 @@ class HostTestCase: XCTestCase {
   var vault: Vault!
   var service: Service!
   var host: PipeHost!
+  /// What the website was asked.
+  let fetches = Counter()
   let list = ClientMessage.request(.list(after: ""))
 
   override func setUpWithError() throws {
@@ -46,10 +48,14 @@ class HostTestCase: XCTestCase {
     host?.stop()
     vault = try (keys ?? self.keys).vault(root, files: files)
     let web = Web(
-      fetch: { _, _, _ in throw Failure("Tests send no requests") },
+      fetch: { [fetches] _, _, _ in
+        fetches.add()
+        return Web.Reply(status: 200, json: nil)
+      },
       send: { _, _, _, _ in throw Failure("Tests send no requests") })
     let computer = PretendComputer()
     (computer.usesTouchID, computer.securityKeys) = (false, securityKeys)
+    computer.usesTerminal = true
     computer.hasChip = hasChip
     computer.present = [1000, 1001]
     service = Service(
@@ -130,4 +136,11 @@ final class PretendScreen: Screen, @unchecked Sendable {
     func make(_ name: String) throws -> Data { screen.made ?? screen.key.create() }
     func cancel() { ended.signal() }
   }
+}
+
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var number = 0
+  var count: Int { lock.withLock { number } }
+  func add() { lock.withLock { number += 1 } }
 }

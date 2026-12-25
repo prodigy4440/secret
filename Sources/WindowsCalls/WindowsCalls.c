@@ -777,6 +777,15 @@ uint32_t win_processes(void *context, void (*each)(void *, const win_process *))
   return 0;
 }
 
+uint32_t win_process_file(uint32_t number, uint16_t *path, uint32_t length) {
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, number);
+  if (!process) return GetLastError();
+  DWORD count = length;
+  uint32_t error = QueryFullProcessImageNameW(process, 0, (LPWSTR)path, &count) ? 0 : GetLastError();
+  CloseHandle(process);
+  return error;
+}
+
 uint64_t win_uptime(void) { return GetTickCount64(); }
 
 uint64_t win_time_awake(void) {

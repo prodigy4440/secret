@@ -283,12 +283,14 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
     let request: ServiceRequest?
     switch try? Wire.decode(ClientMessage.self, from: message) {
     case .request(let asked): request = asked
-    case .status: request = nil
+    // The last three are for an agent that waits, and approve nothing.
+    case .status, .waiting, .cancel, .carryOut: request = nil
     default: return reply(Self.unsupported)
     }
     guard work.begin() else { return reply(Data()) }
     service.handle(message, from: peer) { [self] first in
-      guard let request, Questions.isNeeded(after: first),
+      let isAgent = Questions.isWaiting(after: first)
+      guard let request, isAgent || Questions.isNeeded(after: first),
         let sid = lock.withLock({ sids[peer.connection] })
       else {
         work.end()
@@ -302,9 +304,10 @@ package final class PipeHost: ServicePart, @unchecked Sendable {
       }
       // This can take minutes, so nothing else may wait for it.
       thread { [self] in
-        let answer = questions.finish(first, to: request, from: peer, sid: sid)
-        work.end()
+        let answer = isAgent ? .notYet : questions.finish(first, to: request, from: peer, sid: sid)
         reply((try? Wire.encode(answer)) ?? Data())
+        if case .use = request, answer == .notYet { questions.decide(request, of: peer, sid: sid) }
+        work.end()
       }
     }
   }

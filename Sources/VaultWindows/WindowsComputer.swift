@@ -29,6 +29,8 @@ package final class WindowsComputer: Computer, @unchecked Sendable {
   }
 
   package var hasChip: Bool { keys.isAvailable }
+  /// The host shows what an agent waits for on the separate screen. See `Questions.decide`.
+  package let usesTerminal = true
 
   /// The shell that started this process. The service may not open other users' processes, so it cannot
   /// hold on to the shell. A number and a start time together are never used again, which is as good.

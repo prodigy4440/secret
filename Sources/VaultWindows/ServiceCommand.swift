@@ -45,7 +45,7 @@ package enum ServiceCommand {
   private static func install(_ here: Installer) throws {
     try needAdministrator()
     // Nothing is taken from another folder, because other programs may be able to change that one.
-    guard programFolder()?.windowsPath.lowercased() == here.package.windowsPath.lowercased() else {
+    guard Platform.programFolder?.windowsPath.lowercased() == here.package.windowsPath.lowercased() else {
       guard here.isUnfinished else {
         throw Failure("To install or update secret, open the installer for Windows of the version you want")
       }
@@ -63,11 +63,6 @@ package enum ServiceCommand {
       print("\(error). Use the full path: \(here.bin.appendingPathComponent("secret.exe").windowsPath)")
     }
     print("Now set up a user, in a new terminal: \(Words.enroll)")
-  }
-
-  private static func programFolder() -> URL? {
-    let (error, path) = readText(32_768) { win_own_program(&$0, UInt32($0.count)) }
-    return error == 0 ? URL(fileURLWithPath: path).deletingLastPathComponent() : nil
   }
 
   private static func status(_ here: Installer) throws {

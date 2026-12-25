@@ -26,7 +26,7 @@ package func production(_ name: String) -> Bool {
 #endif
 
 /// Whether a path means the same in every folder.
-func isFullPath(_ path: String) -> Bool {
+package func isFullPath(_ path: String) -> Bool {
   #if os(Windows)
     // On a drive or in a network folder. The other forms lead to devices.
     path.prefixMatch(of: #/[A-Za-z]:\\|\\\\[^\\?.]/#) != nil

@@ -83,8 +83,9 @@ final class QuestionTests: HostTestCase {
     let id = UUID()
     let messages: [ClientMessage] = [
       .proof(Proof(id: id, passphrase: Data(passphrase.utf8), keys: [])), .unlocked(id: id, keys: []),
-      .open(keys: []), .unlock(Data(passphrase.utf8)), .askingForPassphrase, .notTyped, .waiting,
-      .proposal(uid: 1000, code: "a"), .confirm(uid: 1000, code: "a"),
+      .open(keys: []), .unlock(Data(passphrase.utf8)), .askingForPassphrase, .notTyped,
+      .agentRequests, .forAgent(id, .waiting), .forAgent(id, .cancel), .proposal(uid: 1000, code: "a"),
+      .confirm(uid: 1000, code: "a"),
       .asUser(1000, .request(.propose(.removeSigning))),
     ]
     for message in messages {

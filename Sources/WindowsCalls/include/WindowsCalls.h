@@ -173,6 +173,8 @@ typedef struct {
 
 /// Every running process.
 uint32_t win_processes(void *context, void (*each)(void *context, const win_process *process));
+/// The file that a process runs. Fails for most processes of other users.
+uint32_t win_process_file(uint32_t number, uint16_t *path, uint32_t length);
 /// Milliseconds since the start, with and without the time asleep.
 uint64_t win_uptime(void);
 uint64_t win_time_awake(void);

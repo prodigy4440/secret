@@ -32,8 +32,9 @@ package protocol Computer: Sendable {
   var staysOpenIfUnknown: Bool { get }
   /// Whether this system has Touch ID. Only a Mac does.
   var usesTouchID: Bool { get }
-  /// Whether the user is asked in a terminal. That of an agent belongs to the agent. So there, its requests
-  /// wait until the user decides about them with `secret approve`.
+  /// Whether the requests of agents wait until the user decides about them on another connection. A terminal
+  /// of an agent belongs to the agent, so on Linux that is `secret approve` in one of the user's own. On
+  /// Windows, it is the service's separate screen.
   var usesTerminal: Bool { get }
   /// What can approve here in place of Touch ID. Empty on a Mac.
   var securityKeys: Set<SecurityKey.Kind> { get }

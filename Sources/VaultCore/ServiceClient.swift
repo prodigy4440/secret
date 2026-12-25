@@ -29,9 +29,15 @@ package final class ServiceClient {
   package static let lockedForAgent =
     "The vault is locked. Ask the user to run secret approve in a terminal of their own, which opens it. Try "
     + "again when they say so"
-  package static let notApproved =
-    "The user refused this, or did not approve it in time with secret approve in a terminal of their own. "
-    + "Ask them before you try again"
+  #if os(Windows)
+    package static let notApproved =
+      "The user refused this, or did not approve it in time on the separate screen. Ask them before you try "
+      + "again"
+  #else
+    package static let notApproved =
+      "The user refused this, or did not approve it in time with secret approve in a terminal of their own. "
+      + "Ask them before you try again"
+  #endif
   /// When asking for it last did not help. One command asks the service several things, and must not ask
   /// the user again for each of them.
   private var refused: TimeInterval?

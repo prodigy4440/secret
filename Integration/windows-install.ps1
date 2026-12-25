@@ -46,6 +46,7 @@ function As-User([string]$command) {
 }
 New-Item -ItemType Directory "$place\package" | Out-Null
 Copy-Item "$Program\secret.exe", "$Program\secret-screen.exe" "$place\package"
+Copy-Item "$PSScriptRoot\..\skills\secret\SKILL.md" "$place\package"
 Copy-Item "$(Split-Path (Get-Command swiftCore.dll).Source)\*.dll" "$place\package"
 $path = Saved-Path
 
@@ -115,6 +116,78 @@ Ask 'that one does' '127.0.0.1' 'run --env MADE_UP=made-up/one -- ping -n 1 127.
 . Start-Site
 Ask 'a website is registered' '' "protect made-up/site $url/" { Types }
 Ask 'the service asks the website' 'GET' 'broker made-up/site' { Types }
+
+Write-Output '--- An agent'
+# Its server is a program below one with the name of an agent. That is all that can be told on Windows.
+$project = "$env:PUBLIC\made-up project"
+New-Item -ItemType Directory $project | Out-Null
+Copy-Item "$env:SystemRoot\System32\cmd.exe" "$project\claude.exe"
+Copy-Item "$env:SystemRoot\System32\cmd.exe" "$project\other.exe"
+function Start-Agent([string]$name) {
+  $start = New-Object Diagnostics.ProcessStartInfo "$project\$name.exe", "/d /s /c `"`"$secret`" mcp`""
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+  $start.WorkingDirectory = $project
+  $one = [Diagnostics.Process]::Start($start)
+  Say $one '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+  $null = Hears $one
+  Say $one '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  $one
+}
+function Say($agent, [string]$line) { $agent.StandardInput.WriteLine($line); $agent.StandardInput.Flush() }
+function Hears($agent) {
+  $line = $agent.StandardOutput.ReadLineAsync()
+  if (-not $line.Wait(120000)) { throw 'The server did not answer' }
+  $script:heard += "$($line.Result)`n"
+  $line.Result
+}
+function Calls($agent, [string]$tool, [string]$name = '') {
+  $words = if ($name) { "{`"name`":`"$name`"}" } else { '{}' }
+  Say $agent "{`"jsonrpc`":`"2.0`",`"id`":2,`"method`":`"tools/call`",`"params`":{`"name`":`"$tool`",`"arguments`":$words}}"
+}
+Push-Location $project
+$reply = Run $secret 'access allow claude made-up/site --broker --minutes 5'
+Result 'an agent gets nothing for a while' ($code -eq 1 -and $reply -match 'every use by an agent') $reply
+Ask 'an agent may check one credential' 'Allowed' 'access allow claude made-up/site --broker' { Person 'question'; Types }
+Result 'the screen said who, and that nobody checked it' ($seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site') $seen
+Set-Content -Encoding ASCII change.json "{`"name`":`"restart`",`"method`":`"POST`",`"url`":`"$url/restart`",`"body`":{`"made`":`"up`"}}"
+Ask 'a change can be refused' 'Cancelled' 'access allow claude made-up/site --action change.json' { Person 'question'; $null = Person "click $cancel" }
+Result 'after all of it was shown' ($seen -match 'Action: restart' -and $seen -match '"made"') $seen
+$agent = Start-Agent 'claude'
+Calls $agent 'secret_list'
+$reply = Hears $agent
+Result 'it sees the name' ($reply -match 'made-up/site' -and $reply -notmatch 'made-up/one') $reply
+Calls $agent 'secret_check' 'made-up/site'
+$seen = Person 'question'
+Types
+$reply = Hears $agent
+Result 'a use is approved on the separate screen' ($reply -match 'HTTP 2xx') $reply
+Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
+Calls $agent 'secret_check' 'made-up/one'
+$reply = Hears $agent
+Result 'nothing else is for it' ($reply -match 'access_denied' -and (Person 'shown') -eq 'Default') $reply
+$other = Start-Agent 'other'
+Calls $other 'secret_check' 'made-up/site'
+$reply = Hears $other
+Result 'nor for a program with another name' ($reply -match 'access_denied' -and (Person 'shown') -eq 'Default') $reply
+Calls $agent 'secret_check' 'made-up/site'
+$null = Person 'question'
+Say $agent '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}'
+Until { (Person 'shown') -eq 'Default' } 20
+Result 'the question goes when the agent gives up' $true ''
+Calls $agent 'secret_check' 'made-up/site'
+$null = Person 'question'
+$null = Person "click $cancel"
+$reply = Hears $agent
+Result 'a refusal' ($reply -match 'access_denied.*separate screen') $reply
+$one = Start-One $secret 'get made-up/site'
+Types
+$value = (Finish $one 120).Trim()
+Result 'no agent ever got the value' ($value.Length -eq 32 -and -not $heard.Contains($value)) ''
+foreach ($one in $agent, $other) { $one.StandardInput.Close(); if (-not $one.WaitForExit(20000)) { Result 'its server ends' $false '' } }
+$reply = Run $secret 'agents install claude'
+Result 'the guide for agents' ($code -eq 0 -and (Test-Path "$HOME\.claude\skills\secret\SKILL.md")) $reply
+Pop-Location
 Stop-Site
 Ask 'a refusal' 'Cancelled' 'get made-up/one' { $null = Person 'question'; Person "click $cancel" }
 Start-Sleep 61
