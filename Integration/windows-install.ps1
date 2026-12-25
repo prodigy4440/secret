@@ -72,13 +72,16 @@ function Ask([string]$name, [string]$expected, [string]$arguments, [scriptblock]
   # The value itself stays out of the log.
   Result $name ($reply -match $expected) ($reply -replace '(?m)^\S{32}$', '(a value)').Trim()
 }
-# Another program that looks at a file for a while, such as an antivirus program. It lets nobody move or delete it.
-function Look-At([string]$file, [int]$seconds) {
+# Another program that looks at secret.exe as soon as it runs, such as an antivirus program. It lets nobody move
+# or delete the file meanwhile. One that has it open before would be ended by Windows' installer.
+function Look-At-Its-Start([string]$file, [int]$seconds) {
   $looking = "$env:TEMP\looking.txt"
-  Remove-Item $looking -ErrorAction SilentlyContinue
-  $words = "`$f = [IO.File]::Open('$file', 'Open', 'Read', 'ReadWrite'); Set-Content '$looking' yes; Start-Sleep $seconds; `$f.Close()"
+  Set-Content $looking ''
+  $words = "Set-Content '$looking' waits; while (-not [Diagnostics.Process]::GetProcessesByName('secret')) {}; " +
+    "`$f = [IO.File]::Open('$file', 'Open', 'Read', 'ReadWrite'); Set-Content '$looking' looks; Start-Sleep $seconds; `$f.Close()"
   $one = Start-Process powershell.exe "-NoProfile -Command `"$words`"" -PassThru -WindowStyle Hidden
-  Until { Test-Path $looking }
+  Until { (Get-Content $looking) -eq 'waits' }
+  Start-Sleep 1
   $one
 }
 function Types { Person 'question'; $null = Person "type $passphrase"; $null = Person 'press 13' }
@@ -94,10 +97,11 @@ function Show-Msi { Select-String -Path "$env:TEMP\msi.txt" -Pattern 'in use|reb
 function Pending { "    pending: $(@((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -match 'secret|Config.Msi' }) -join ' | ')" }
 "--- Somebody never lets go"
 $a = Msi "/i $msi"; $null = Installer 'uninstall --delete-credentials' 'delete 0 credentials'
-$one = Look-At "$place\package\secret.exe" 600
+$one = Look-At-Its-Start "$place\package\secret.exe" 600
 $c = Msi "/x $msi"
 "forced: $a, $c, left $((Get-ChildItem $place -Recurse -ErrorAction SilentlyContinue | ForEach-Object FullName) -join ' ')"; Pending; Show-Msi
-$one.Kill(); $one.WaitForExit()
+"holder: $(Get-Content "$env:TEMP\looking.txt"), ended by itself: $($one.HasExited)"
+if (-not $one.HasExited) { $one.Kill(); $one.WaitForExit() }
 $a = Msi "/i $msi"
 "installed again without a restart: $a, $(In-Use), package: $((Get-ChildItem "$place\package").Name -join ' ')"; Pending; Show-Msi
 $null = Installer 'uninstall --delete-credentials' 'delete 0 credentials'; $c = Msi "/x $msi"
@@ -370,8 +374,9 @@ Result 'nothing is deleted by mistake' ($code -eq 1 -and $reply -match 'Nothing 
 $reply = Installer 'uninstall --delete-credentials' 'delete 3 credentials'
 Result 'on request, all is deleted' ($code -eq 0 -and $reply -match 'All credentials were deleted' -and $reply -notmatch 'still in the security chip') $reply
 Result 'for ever' (-not (Test-Path $data) -and (Running) -eq 0 -and -not (Test-Path "$place\bin")) "$(Running) services"
-$one = Look-At "$place\package\secret.exe" 4
+$null = Look-At-Its-Start "$place\package\secret.exe" 3
 $reply = Msi "/x $newer"
+Result 'another program looked at it meanwhile' ((Get-Content "$env:TEMP\looking.txt") -eq 'looks') ''
 Result 'then Windows can still remove the rest, also while another program looks at it' ($code -eq 0 -and (Gone)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
 "--- Everybody who used a file"
 Get-Content $watched | ForEach-Object { $p = $_ -split ' ', 3; foreach ($u in $p[2] -split ',') { "$($p[1]) $($u -replace ':.*')" } } | Group-Object | Sort-Object Count -Descending | ForEach-Object { "    $($_.Count) $($_.Name)" }
