@@ -76,6 +76,33 @@ function Types { Person 'question'; $null = Person "type $passphrase"; $null = P
 
 Write-Output "--- Before (input: $([Console]::InputEncoding.WebName), $([Console]::InputEncoding.GetPreamble().Count) bytes before it)"
 Install-Person $Person
+# TEMPORARY: who uses the files of secret, and why does a removal sometimes want a restart?
+$watched = "$env:TEMP\watched.txt"
+$watch = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\windows-watch.ps1`" -Output `"$watched`"" -PassThru -WindowStyle Hidden
+Until { Test-Path $watched }
+try { "antivirus: $(Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled, BehaviorMonitorEnabled, OnAccessProtectionEnabled)" } catch { "antivirus: $_" }
+function Show-Msi { Select-String -Path "$env:TEMP\msi.txt" -Pattern 'in use|reboot|Info 1|Error 1|1903|1904|3010|RemoveFiles|RestartManager|FileRemove|CustomActionSchedule' | Select-Object -Last 60 | ForEach-Object { "    msi $($_.Line)" } }
+$until = (Get-Date).AddMinutes(9); $round = 0
+while ((Get-Date) -lt $until) {
+  $round++
+  $a = Msi "/i $msi"
+  $b = Installer 'uninstall --delete-credentials' 'delete 0 credentials'
+  $at = Get-Date -Format 'HH:mm:ss.fff'
+  $c = Msi "/x $msi"
+  $good = $a -eq 'exit 0' -and $c -eq 'exit 0' -and -not (Test-Path $place)
+  "round $round ${at}: $a, $(($b -split "`n")[-2]), $c $(if (-not $good) { 'DIFFERENT' })"
+  if (-not $good) {
+    "    left: $(if (Test-Path $place) { (Get-ChildItem $place -Recurse | ForEach-Object FullName) -join ' ' })"
+    Show-Msi
+    "    pending: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations -join ' | ')"
+    "    reason: $(Reason)"
+    Get-Content $watched | Select-Object -Last 40 | ForEach-Object { "    watch $_" }
+    $null = Msi "/i $msi"; $null = Installer 'uninstall --delete-credentials' 'delete 0 credentials'; Start-Sleep 5; $null = Msi "/x $msi"
+  }
+}
+if (Test-Path $data) { Remove-Item -Recurse -Force $data }
+"--- The last round in full"
+Get-Content $watched | Select-Object -Last 60 | ForEach-Object { "    watch $_" }
 # An instruction that something else still has open must not get lost, because secret would be blamed for it.
 $script:number++
 $held = [IO.File]::Open("$folder\$($script:number).do", 'CreateNew', 'Write', 'None')
@@ -325,5 +352,10 @@ Result 'on request, all is deleted' ($code -eq 0 -and $reply -match 'All credent
 Result 'for ever' (-not (Test-Path $data) -and (Running) -eq 0 -and -not (Test-Path "$place\bin")) "$(Running) services"
 $reply = Msi "/x $newer"
 Result 'then Windows can still remove the rest' ($code -eq 0 -and (Gone)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
+"--- Everybody who used a file"
+Get-Content $watched | ForEach-Object { $p = $_ -split ' ', 3; foreach ($u in $p[2] -split ',') { "$($p[1]) $($u -replace ':.*')" } } | Group-Object | Sort-Object Count -Descending | ForEach-Object { "    $($_.Count) $($_.Name)" }
+"--- Anybody unexpected"
+Get-Content $watched | Where-Object { ($_ -split ' ', 3)[2] -replace '(secret|secret-screen|msiexec|powershell|cmd|person|nobody|gone)(:\d+)?|[-, ]' } | Select-Object -First 150 | ForEach-Object { "    watch $_" }
+$watch.Kill()
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'
