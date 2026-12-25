@@ -20,7 +20,7 @@ This is for a Mac. For Linux, see [below](#linux).
 Download a release, check it and install it:
 
 ```sh
-version=0.8.1
+version=0.8.2
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
