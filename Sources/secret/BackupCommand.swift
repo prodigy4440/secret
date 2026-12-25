@@ -83,6 +83,7 @@ extension Places {
     saved.limits = entry.limits
     if Platform.sealing, saved.limits == nil { saved.limits = .strictest }
     saved.expires = entry.expires
+    saved.sites = entry.sites
     saved.isDecoy = isDecoy
     return saved
   }
@@ -181,6 +182,12 @@ extension Places {
           print("exists  \(entry.name)")
         }
         if let text = difference(saved) { print(text) }
+        if let sites = entry.sites, let login = Login(password: entry.name),
+          let live = try? self.entry(entry.name), live.kind == .password, live.sites != sites
+        {
+          print("        In the file: filled in only at \(sites.text)")
+          print("        To use that, run secret login edit \(login.name) \(sites.options)")
+        }
         for path in otherVersions(saved) {
           print("        \(path) is another version here than in the file")
         }
@@ -308,6 +315,7 @@ extension Places {
       if skipped.contains(where: { $0.isCode || $0.username != nil }) {
         text += " Codes and usernames cannot be kept there."
       }
+      if skipped.contains(where: { $0.sites != nil }) { text += " Addresses are left out there." }
       if skipped.contains(where: \.isDecoy) { text += " Decoys are left out there." }
     }
     print(text)
@@ -320,7 +328,7 @@ extension Places {
         username: entry.username,
         // The service never makes it looser than the user's default without an approval.
         limits: entry.limits ?? .strictest, expires: entry.expires,
-        isDecoy: entry.isDecoy ? true : nil))
+        isDecoy: entry.isDecoy ? true : nil, sites: entry.sites))
     try Platform.reached(.saved)
     do { try verify(entry.name, entry.value) } catch {
       throw Failure(

@@ -61,6 +61,8 @@ let usage = """
   secret login list | NAME               Show usernames and what is saved. Needs the service
   secret login NAME --password | --otp   Copy one part after your approval
   secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
+  secret login edit NAME --start HTTPS_URL [--sign-in HTTPS_URL]...
+                                         Where the password may be filled in. --start "" removes it
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite

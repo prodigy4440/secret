@@ -43,4 +43,15 @@ package struct Login {
   static func leaving(_ entry: String) -> String {
     "\(entry) has a username, which the login Keychain cannot hold. Remove it first. " + removing(entry)
   }
+
+  static func removingSites(_ entry: String) -> String {
+    guard let login = Login(password: entry) else {
+      return "To do that, first rename it to a name that ends in /password"
+    }
+    return "Use secret login edit \(login.name) --start \"\""
+  }
+
+  static func leavingSites(_ entry: String) -> String {
+    "\(entry) has addresses, which the login Keychain cannot hold. Remove them first. " + removingSites(entry)
+  }
 }

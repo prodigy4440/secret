@@ -1,24 +1,26 @@
 # secret
 
-A macOS command line tool that lets your programs and coding agents use passwords and API tokens without pasting them into files, prompts or shell history.
+A command line tool for macOS and Linux that lets your programs and coding agents use passwords and API tokens without pasting them into files, prompts or shell history.
 
 - **Run programs with credentials.** `secret run` passes a value to one command as an environment variable.
 - **Give agents limited access.** An agent can check a token, read chosen fields or make a change you defined. The MCP tools never hand it the credential. The only sign-in secret it can receive is a one-time code, if you allow that.
-- **Keep other programs out.** A background service keeps every credential in one encrypted vault, under its own macOS account, and checks every approval itself.
-- **Choose how often to approve.** Each credential asks every time, once in a terminal, or never. You approve with Touch ID or a passphrase.
+- **Keep other programs out.** A background service keeps every credential in one encrypted vault, under its own system account, and checks every approval itself.
+- **Choose how often to approve.** Each credential asks every time, once in a terminal, or never. You approve with Touch ID, or on Linux with a security key or fingerprint reader, or with a passphrase.
 - **Sign in.** A login keeps a username, password and authenticator code under one name. Each part needs its own approval.
 - **Recover them.** One encrypted file backs up everything.
 
-It needs macOS 13 or later. It is free, open source and works without an Apple Developer account.
+It needs macOS 13 or later, or [Linux](#linux) with systemd. It is free, open source and works without an Apple Developer account.
 
-**Contents:** [Install](#install) · [Quick start](#quick-start) · [The vault](#the-vault) · [How often to approve](#how-often-to-approve) · [Logins](#logins) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
+**Contents:** [Install](#install) · [Linux](#linux) · [Quick start](#quick-start) · [The vault](#the-vault) · [How often to approve](#how-often-to-approve) · [Logins](#logins) · [Authenticator codes](#authenticator-codes) · [Agent access through MCP](#agent-access-through-mcp) · [Agent guides](#agent-guides) · [Projects](#projects) · [Everyday commands](#everyday-commands) · [Back up and restore](#back-up-and-restore) · [Login Keychain protection](#login-keychain-protection) · [Checks for scripts](#checks-for-scripts) · [Contributing](#contributing)
 
 ## Install
+
+This is for a Mac. For Linux, see [below](#linux).
 
 Download a release, check it and install it:
 
 ```sh
-version=0.8.1
+version=0.8.2
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
@@ -52,6 +54,107 @@ Both ways install `~/.local/bin/secret`. Make sure `~/.local/bin` is on your PAT
 - **Some websites inside a company do not work with broker-only entries.** Windows refuses a certificate if it cannot find out whether it was withdrawn.
 
 **Not tested:** Windows Hello with a face, finger or PIN, keys in a security chip (TPM), real security keys and fingerprint readers, anything special to Windows 11, the installer for ARM, that approvals are refused over Remote Desktop, and whether an approval can be forged as described above. The rest is tested on GitHub's computers with Windows Server 2022, with a stand-in for the security key.
+
+## Linux
+
+Linux is new in v0.8.2. Most commands work as on a Mac, and this section says what differs. The rest of this README describes a Mac.
+
+It needs systemd 250 or later and is tested on Ubuntu 24.04, Debian 13 and Fedora 42, for Intel and ARM. WSL, containers and systems without systemd are refused, because credentials would not be safe there.
+
+### Install on Linux
+
+Choose one file:
+
+```sh
+version=0.8.2
+file=secret_${version}_$(dpkg --print-architecture).deb    # Debian and Ubuntu
+file=secret-$version-1.$(uname -m).rpm                      # Fedora
+file=secret-$version-linux-$(uname -m).tar.gz               # The portable archive
+```
+
+Download and check it:
+
+```sh
+curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
+curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
+sha256sum -c "$file.sha256"
+gh attestation verify "$file" --repo prodigy4440/secret    # Optional: GitHub built it from this repository
+```
+
+Install it, then set up your user:
+
+```sh
+sudo apt install "./$file"                                  # Debian and Ubuntu
+sudo dnf install "./$file"                                  # Fedora
+tar -xzf "$file" && cd "${file%.tar.gz}" && ./install.sh    # The portable archive
+sudo secret service enroll "$USER"
+```
+
+The packages also bring what the security chip, security keys and fingerprint readers need. With the archive, install that yourself: `fido2-tools`, `fprintd`, and the TPM libraries of your system (`tpm2-tss` on Fedora). Its script asks for the user itself, so you can leave out the last command.
+
+The packages have no signature of their own, only the attestation.
+
+### The service on Linux
+
+There is no login Keychain on Linux, so every credential is in [the vault](#the-vault), and nothing works without the service. It runs under its own account, without network access.
+
+`sudo secret service enroll USER` sets up a user, and later adds or removes ways to approve:
+
+| Way | Good to know |
+|---|---|
+| Security key (FIDO2) | The safest one. It needs a touch each time |
+| Fingerprint reader | Only at the computer itself, not over SSH |
+| Passphrase | Works everywhere. You type it in the terminal, where another program of yours could learn it |
+
+If the computer has a security chip (TPM 2.0), the chip protects the vault. Without one, the passphrase also locks it. **If the chip is cleared or you forget that passphrase, only `secret backup` helps.**
+
+**Security keys, fingerprint readers and security chips were tested only with simulated ones**, not with real hardware.
+
+| Command | Purpose |
+|---|---|
+| `secret service status` | Version, number of credentials and whether the service works |
+| `secret service check` | Test an approval without using a credential |
+| `sudo secret service downgrade` | Go back to the previous version |
+| `secret service export` | Copy everything to the keyring of the desktop, where other programs can usually read it |
+| `secret service uninstall` | Offer a backup or an export, then remove `secret` or say how |
+
+To update, install the newer package, or run `./install.sh` from the newer archive.
+
+### Agents on Linux
+
+Set up [agent access](#agent-access-through-mcp) as on a Mac. **But on Linux, every use by an agent needs its own approval, even for an `open` credential.** `--minutes` is refused. You approve in a terminal of your own, never in the agent's:
+
+```sh
+secret approve
+```
+
+1. The agent asks to use a credential. Its request waits for up to 3 minutes.
+2. `secret approve` shows which credential, which agent, what it wants to do and in which folder. You approve or refuse this one use.
+3. The service does it, and the agent gets only the result, such as the fields you chose.
+
+The agent never sees a stored password or token. **It does see a one-time code**, if you allowed that and approve it. You can also start `secret approve` first, and it waits for a request.
+
+Linux cannot show which program is asking, so every prompt says "agent not verified". Approve only what you expect at that moment.
+
+### Whether you are there
+
+A `session` credential works without a new approval only while the service knows that you are at the computer and the screen is unlocked. It can tell this on GNOME and KDE. Everywhere else, such as over SSH, `session` asks every time.
+
+Sessions end when the screen locks, the computer sleeps or you run `secret lock`. A vault that is locked with a passphrase then locks again too, unless it has an `open` credential. Where nobody can tell whether the screen is locked, it locks after at most 15 minutes.
+
+Waking from sleep and kernels older than 6.5 are untested. On a computer that several people use, another user can keep the service from finding out whether you are there. You are then asked again. It never makes it look as if you were there when you are not.
+
+### What Linux does not stop
+
+Other programs cannot read the vault, change `secret` or fake an approval. These things stay possible for **a program running as you**:
+
+- It can start the real `secret` in a hidden terminal and catch a touch or finger meant for something else.
+- It can show a false question in a terminal and learn your passphrase, and then approve everything. A security key prevents this. It can learn the PIN of the key too, but then still needs the key and a touch.
+- It can use `open` credentials, and `session` credentials in the same terminal.
+- It can read a value that `run`, `get` or `copy` gives to a program. Prefer broker-only entries.
+- It can pretend to be Codex or Claude Code, and ask for what that agent may use.
+
+`root` can do everything.
 
 ## Quick start
 
@@ -137,7 +240,7 @@ If the new version does not start or cannot read your credentials, the old one i
 
 ### Go back to v0.8.0
 
-Run `./install.sh` from the v0.8.0 release. Nothing is lost, because both versions store everything in the same way.
+Run `./install.sh` from the v0.8.0 release. Nothing is lost, because both versions store everything in the same way. The exception is a login with [addresses](#logins): v0.8 cannot use its password. Remove them first with `secret login edit NAME --start ""`.
 
 ### Go back to v0.7.0
 
@@ -293,6 +396,7 @@ secret login github                        # What is saved
 secret login github --password             # Approve, then it copies the password
 secret login github --otp                  # Approve, then it copies the code
 secret login edit github --username NAME
+secret login edit github --start https://app.example.com/ --sign-in https://sso.example.com/realms/staff/
 secret login rename github work/github
 secret login delete github --yes
 ```
@@ -301,8 +405,11 @@ The password and the code always need separate approvals. `rename` and `delete` 
 
 The parts are normal isolated entries called `github/password` and `github/otp`, so other commands work on them too. A password in the vault becomes a login once it is called `NAME/password`. Use `secret rotate github/password` to change the password, and `secret otp add github/otp` to add a code later.
 
-- **Usernames are visible without an approval**, like names and descriptions.
-- The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`.
+- **Usernames are visible without an approval**, like names and descriptions. So are addresses.
+- **Addresses prepare for browser sign-in, which does not exist yet.** For now they are only saved. `--start` is the page that a sign-in begins from. `--sign-in` is the only place where the password may then be filled in, with every page below it. You can give up to 5. Without it, that is the start page. Setting them needs an approval, and `--start ""` removes them.
+- Several sites can share one sign-in, such as Keycloak, and different groups of users can share its host. So include the whole path, such as `/realms/staff/`.
+- v0.8 cannot use a password that has addresses, or restore a backup with one. Remove them before you [go back](#go-back-to-v080). v0.7.0 drops them when it changes the password.
+- The login Keychain has no place for a username, so `secret move` refuses until you remove it with `secret login edit NAME --username ""`. The same goes for addresses.
 - "Login Keychain" is the name macOS gives its own store, and has nothing to do with these logins. The options `--keychain` and `--to keychain` mean that store. Their old names, `--login` and `--to login`, still work.
 
 ## Authenticator codes

@@ -14,6 +14,8 @@ package struct BackupEntry: Equatable {
   package var isolated = false
   /// Only for an isolated password.
   package var username: String?
+  /// Only for an isolated password, and from version 4 on.
+  package var sites: Sites?
   /// How the vault opens it. Nil in the login Keychain and in files before version 4.
   package var limits: Limits?
   /// The last day it works.
@@ -47,6 +49,12 @@ package struct BackupEntry: Equatable {
       guard isolated, !username.isEmpty, EntryKind(rule: rule) == .password else {
         throw Failure("Only an isolated password can have a username")
       }
+    }
+    if let sites {
+      guard isolated, EntryKind(rule: rule) == .password else {
+        throw Failure("Only an isolated password can have addresses")
+      }
+      try sites.check()
     }
     if isDecoy {
       guard isolated, !isCode else { throw Failure("Only an isolated password or token can be a decoy") }
@@ -100,7 +108,9 @@ package struct BackupEntry: Equatable {
     if isolated && (!toLogin || isCode) {
       var parts = ["isolated"] + (isDecoy ? ["decoy"] : [])
       switch EntryKind(rule: rule) {
-      case .password: if username != nil { parts.append("with a username") }
+      case .password:
+        if username != nil { parts.append("with a username") }
+        if sites != nil { parts.append("with addresses") }
       case .brokerOnly: parts.append("broker only")
       case .code: parts.append("code")
       }
@@ -115,6 +125,7 @@ package struct BackupEntry: Equatable {
       parts.append(Words.asksFirst)
     }
     if username != nil { parts.append("without its username") }
+    if sites != nil { parts.append("without its addresses") }
     if let programs = limits?.programs {
       var names: [String] = []
       for name in programs.map({ programLabel($0.path) }) where !names.contains(name) { names.append(name) }
@@ -135,8 +146,8 @@ package enum Backup {
   private struct Row: Codable {
     enum Place: String, Codable { case login, service }
     static let fields: Set = [
-      "description", "expires", "kind", "minutes", "mode", "name", "place", "programs", "rule", "username",
-      "value",
+      "description", "expires", "kind", "minutes", "mode", "name", "place", "programs", "rule", "sites",
+      "username", "value",
     ]
     let name: String
     let value: String
@@ -149,6 +160,7 @@ package enum Backup {
     var minutes: Int?
     var programs: [Program]?
     var expires: String?
+    var sites: Sites?
   }
   package static let unsupported = Failure("Not a supported secret backup")
   private static func newer(_ name: String) -> Failure {
@@ -192,7 +204,7 @@ package enum Backup {
         place: entry.isolated ? .service : .login, username: entry.username,
         kind: entry.isDecoy ? .decoy : Kind(rule: entry.rule),
         mode: entry.limits?.mode, minutes: entry.limits?.minutes, programs: entry.limits?.programs,
-        expires: entry.expires)
+        expires: entry.expires, sites: entry.sites)
     }
     return try encrypt(JSONEncoder().encode(["entries": rows]), passphrase: passphrase, cost: cost)
   }
@@ -202,7 +214,9 @@ package enum Backup {
     -> Data
   {
     try check(entries)
-    if let entry = entries.first(where: { $0.limits != nil || $0.expires != nil || $0.isDecoy }) {
+    if let entry = entries.first(where: {
+      $0.limits != nil || $0.expires != nil || $0.isDecoy || $0.sites != nil
+    }) {
       throw newer(entry.name)
     }
     let version = entries.contains(where: needsVersion3) ? 3 : entries.contains(where: \.isolated) ? 2 : 1
@@ -292,7 +306,8 @@ package enum Backup {
       guard let name = row["name"] as? String, (try? validate(name)) != nil else { throw unsupported }
       let mode = row["mode"] as? String, kind = row["kind"] as? String
       let programs = row["programs"] as? [[String: Any]] ?? []
-      guard Set(row.keys).isSubset(of: Row.fields),
+      let sites = row["sites"] as? [String: Any] ?? [:]
+      guard Set(row.keys).isSubset(of: Row.fields), Set(sites.keys).isSubset(of: Sites.fields),
         programs.allSatisfy({ Set($0.keys).isSubset(of: ["identity", "path"]) }),
         mode.map({ Mode(rawValue: $0) != nil }) ?? true,
         kind.map({ Kind(rawValue: $0) != nil }) ?? true
@@ -313,6 +328,7 @@ package enum Backup {
         isolated: place == .service, username: row.username)
       entry.limits = row.mode.map { Limits(mode: $0, minutes: row.minutes, programs: row.programs) }
       entry.expires = row.expires
+      entry.sites = row.sites
       entry.isDecoy = row.kind == .decoy
       return entry
     }

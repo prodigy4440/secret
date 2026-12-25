@@ -905,6 +905,47 @@ def usernames_are_not_lost():
     assert login()["site/password"][0] == "second"
 
 
+def addresses_of_logins():
+    reset()
+    add_login()
+    start, staff = "https://app.example.com/", "https://sso.example.com/realms/staff/"
+    options = ["--start", start[:-1], "--sign-in", staff[:-1]]
+    if PLAIN:
+        run("login", "edit", "site", *options, ok=False)
+        return
+    for args in (["--sign-in", staff], ["--start"], ["--start", start, "--sign-in"], ["--start", "", "--sign-in", staff],
+                 ["--start", start, "--start", start], ["--start", start, "--other", staff],
+                 ["--start", "http://app.example.com/"], ["--start", start, "--sign-in", staff + "?a=b"]):
+        assert "Service prompt" not in run("login", "edit", "site", *args, ok=False), args
+    assert "Starts at" not in run("login", "site")
+    out = run("login", "edit", "site", *options)
+    assert f"let site/password be filled in only at {staff}, starting from {start}" in out, out
+    for args in (["login", "site"], ["info", "site/password"]):
+        out = run(*args)
+        assert f"Starts at {start}\n" in out and f"Filled in only at {staff}\n" in out, out
+    out = run("move", "site/password", "--to", "keychain", ok=False)
+    assert "Service prompt" not in out and "site/password" in isolated(), out
+    # A backup keeps them, and says when the ones here differ.
+    file = work / "addresses.backup"
+    run("backup", str(file), steps=twice)
+    assert b"sso.example" not in file.read_bytes()
+    run("login", "edit", "site", "--start", start)
+    out = run("restore", str(file), steps=first)
+    command = f"secret login edit site --start '{start}' --sign-in '{staff}'"
+    assert command in out, out
+    run(*shlex.split(command)[1:])
+    assert "To use that" not in run("restore", str(file), steps=first)
+    reset()
+    assert "with addresses" in run("restore", str(file), "--apply", steps=first)
+    assert f"Filled in only at {staff}\n" in run("login", "site")
+    out = run("login", "edit", "site", "--start", "")
+    assert "remove the addresses of site/password" in out and "Starts at" not in run("login", "site"), out
+    reset()
+    out = run("restore", str(file), "--keychain", steps=first)
+    assert "without its username, without its addresses" in out, out
+    file.unlink()
+
+
 def both_names_for_the_keychain():
     words = [("passphrase: ", "correct horse battery\n")] * 2
     for option, place in (("--login", "login"), ("--keychain", "keychain")):
@@ -2651,7 +2692,7 @@ for check in (reviewing, one_change_at_a_time, exact_bytes, rule_changed_before_
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
               logins, adding_logins_carefully, logins_that_are_not,
-              usernames_are_not_lost, both_names_for_the_keychain,
+              usernames_are_not_lost, addresses_of_logins, both_names_for_the_keychain,
               backing_up_logins, backups_keep_modes, backups_keep_programs, interrupted_restores,
               modes_and_notices, allowed_programs, decoys_and_alerts, backups_keep_decoys,
               existing_names_get_no_advice_from_decoys):

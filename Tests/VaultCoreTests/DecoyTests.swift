@@ -211,6 +211,7 @@ final class DecoyTests: ServiceTestCase {
       try twin { .describe(name: $0, text: "note") }
       try twin { .setUsername(name: $0, username: "me") }
       try twin { .setUsername(name: $0, username: "") }
+      try twin { .setSites(name: $0, sites: nil) }
       try twin { .expire(name: $0, date: "2030-01-01") }
       try twin { .expire(name: $0, date: "tomorrow") }
       try twin { .rotate(name: $0, value: "two") }
@@ -646,6 +647,7 @@ final class DecoyTests: ServiceTestCase {
       (.delete(name: "app/a"), "delete"), (.rename(name: "app/a", to: "app/b"), "rename"),
       (.describe(name: "app/a", text: "x"), "describe"), (.rotate(name: "app/a", value: "x"), "rotate"),
       (.setUsername(name: "app/a", username: "x"), "username"),
+      (.setSites(name: "app/a", sites: nil), "addresses"),
       (.protect(name: "app/a", rule: "touch"), "protect"),
       (.moveIn(names: ["app/a", "app/new"], limits: [open, open]), "move-in"),
       (.allowPrograms(name: "app/a", programs: nil, only: false), "program"),
