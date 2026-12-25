@@ -63,12 +63,8 @@ jobs:
         run: Integration/service.sh "$RUNNER_TEMP"/secret-*-macos-universal/secret
         timeout-minutes: 15
   portable:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Swift 6.4 cannot use the newer Visual Studio on windows-2025.
-        os: [ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
+    # GitHub's Linux computers already have Swift.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
       run:
@@ -78,22 +74,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # GitHub's Linux computers already have Swift.
-      - if: runner.os == 'Windows'
-        uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
-        with:
-          swift-version: swift-6.4.4-release
-          swift-build: 6.4.4-RELEASE
       - run: swift --version
       # Optimised, because the encryption of backups is slow on purpose.
       - name: Build the shared part
-        run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
+        run: swift build --build-tests -c release -Xswiftc -enable-testing
         working-directory: .
       - name: Test the shared part
         run: swift test --skip-build --parallel -c release -Xswiftc -enable-testing
         working-directory: .
       - name: Start the commands
-        if: runner.os == 'Linux'
         run: |
           secret=.build/release/secret
           "$secret" --version
@@ -108,7 +97,7 @@ jobs:
           [[ $status == 1 ]] && grep -q 'service is not installed' doctor
           python3 Integration/hidden.py "$secret"
         working-directory: .
-      - run: ../build-again.sh swift build -c release
+      - run: swift build -c release
       - run: .build/release/portable check sample.json
   linux:
     strategy:
@@ -149,13 +138,15 @@ jobs:
           echo core | sudo tee /proc/sys/kernel/core_pattern
           echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
           SKIPS="suid-dumpable" Integration/linux-container.sh
+  windows:
+    uses: ./.github/workflows/windows.yml
   # The rule for main asks for this one, so it fails unless everything passed.
   verify:
     if: always()
-    needs: [package, tests, installed, portable, linux]
+    needs: [package, tests, installed, portable, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - run: '[[ "$RESULTS" == "success success success success success" ]]'
+      - run: '[[ "$RESULTS" == "success success success success success success" ]]'
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

@@ -1,45 +1,16 @@
-# Checks the Windows part while it is being built. Goes away once ci.yml covers it.
 name: Windows
+# Builds, attacks and packages the part for Windows. ci.yml runs it. Nothing here publishes anything.
 on:
+  workflow_call:
+  # Until its pull request, which ci.yml checks. Then this goes away.
   push:
     branches: [feature/windows-service]
 
 permissions:
   contents: read
 
-concurrency: windows-service
-
 jobs:
-  # Small programs that answer a question before anything is built on it.
-  trials:
-    if: contains(github.event.head_commit.message, '[trial]')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025, windows-11-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build
-        shell: cmd
-        run: |
-          set kind=64
-          if "%PROCESSOR_ARCHITECTURE%"=="ARM64" set kind=arm64
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars%kind%.bat"
-          cl /nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS Integration\trials\identity.c user32.lib advapi32.lib secur32.lib || exit /b 1
-      - name: Identity
-        if: always()
-        shell: powershell
-        run: Integration/trials/identity.ps1 -Program identity.exe
-      - name: Hello
-        if: always()
-        shell: powershell
-        run: Integration/trials/hello-attack.ps1
   msi:
-    if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,14 +25,12 @@ jobs:
         shell: powershell
         run: Integration/windows-msi.ps1
   windows:
-    # Not while a trial is being worked on.
-    if: ${{ !contains(github.event.head_commit.message, '[trial]') && !contains(github.event.head_commit.message, '[msi]') }}
     strategy:
       fail-fast: false
       matrix:
         # The shared part takes long, because each file is really put on the disk.
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[quick]') && '["service", "screen", "install"]' || '["service", "screen", "install", "vault"]') }}
-        kind: ${{ fromJSON(contains(github.event.head_commit.message, '[arm]') && '["arm64"]' || '["amd64", "arm64"]') }}
+        part: [service, screen, install, vault]
+        kind: [amd64, arm64]
     runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
     timeout-minutes: 35
     defaults:
@@ -76,21 +45,10 @@ jobs:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
           build_arch: ${{ matrix.kind }}
-      # The newest C++ headers there want a newer clang than the one of Swift, which always takes the newest
-      # ones. So only those stay that the computer for x64 has too.
       - name: Choose the C++ headers
         if: matrix.kind == 'arm64'
         shell: powershell
-        run: |
-          $all = "$(& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath)\VC\Tools"
-          (Get-ChildItem "$all\MSVC").Name
-          if (-not (Test-Path "$all\MSVC\14.44.*\include\setjmp.h")) { throw 'The headers 14.44 are not there' }
-          # Parts of Swift look here instead.
-          $default = "$all\..\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt"
-          "By default: $(Get-Content $default)"
-          Set-Content -Encoding ASCII $default (Get-ChildItem "$all\MSVC\14.44.*").Name
-          mkdir "$all\Newer" | Out-Null
-          Get-ChildItem "$all\MSVC" | Where-Object { [version]$_.Name -ge '14.45' } | Move-Item -Destination "$all\Newer"
+        run: Integration/windows-headers.ps1
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
@@ -121,6 +79,12 @@ jobs:
         shell: powershell
         run: Integration/windows.ps1 -Program "$(swift build -c release --show-bin-path)\windows-check.exe"
         timeout-minutes: 15
+      - name: Open the sample that all systems share
+        if: matrix.part == 'service'
+        run: |
+          ../build-again.sh swift build -c release
+          .build/release/portable check sample.json
+        working-directory: Integration/portable
       - name: Build what stands in for the person, the key and the attacker
         if: matrix.part == 'screen' || matrix.part == 'install'
         shell: cmd
@@ -162,3 +126,64 @@ jobs:
           name: pictures-${{ matrix.kind }}
           path: pictures
           retention-days: 3
+  # Without what the tests need. A release would publish these files.
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [amd64, arm64]
+    runs-on: ${{ matrix.kind == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          build_arch: ${{ matrix.kind }}
+      - name: Choose the C++ headers
+        if: matrix.kind == 'arm64'
+        shell: powershell
+        run: Integration/windows-headers.ps1
+      - name: Build
+        run: for one in secret secret-screen; do Integration/build-again.sh swift build -c release --product $one; done
+      - name: Whose are the C++ libraries of Microsoft?
+        shell: powershell
+        run: Integration/windows-libraries.ps1
+      - name: Make the installer
+        run: |
+          powershell -NoProfile -File WindowsPackages/package.ps1 -Programs "$(swift build -c release --show-bin-path)" -Output dist
+          cd dist
+          for file in *.msi; do echo "$(sha256sum < "$file" | cut -d ' ' -f 1)  $file" > "$file.sha256"; done
+          cat ./*.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-packages-${{ matrix.kind }}
+          path: dist/
+          if-no-files-found: error
+  winget:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        # winget is not on windows-2022.
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-packages-*
+          merge-multiple: true
+          path: dist
+      - name: Install and remove the packages with winget
+        shell: powershell
+        run: Integration/windows-winget.ps1 -Packages "$PWD\dist"
