@@ -10,9 +10,9 @@ public static class Watch {
   [DllImport("ntdll.dll")] static extern int NtQueryInformationFile(SafeFileHandle f, out Status s, IntPtr data, int size, int kind);
   static readonly Dictionary<int, string> names = new Dictionary<int, string>();
   static string Name(int id) {
-    if (names.ContainsKey(id)) return names[id];
+    
     string name; try { name = Process.GetProcessById(id).ProcessName; } catch { return "gone"; }
-    return names[id] = name;
+    return name;
   }
   static string Users(string file, IntPtr room) {
     using (var f = CreateFileW(file, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
@@ -31,6 +31,10 @@ public static class Watch {
         foreach (var folder in new[] { "package", "bin" }) foreach (var name in new[] { "secret.exe", "secret-screen.exe" }) {
           string file = folder + "\\" + name, now = Users(place + "\\" + file, room), old; last.TryGetValue(file, out old);
           if (now != old) { log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + file + " " + (now == "" ? "nobody" : now)); last[file] = now; }
+          foreach (var one in now.Split(',')) if (one.Contains(":") && !System.Text.RegularExpressions.Regex.IsMatch(one, "^(secret|secret-screen|msiexec|services|System|gone|csrss):")) {
+            using (var f = CreateFileW(place + "\\" + file, 0x10000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + file + " PROBE " + one + (f.IsInvalid ? " blocks, error " + Marshal.GetLastWin32Error() : " lets others delete"));
+            break;
+          }
         }
         System.Threading.Thread.Sleep(2);
       }
