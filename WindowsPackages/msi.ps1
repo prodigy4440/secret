@@ -7,7 +7,9 @@ param(
   [string]$Family,
   [string]$Program, [string]$After, [string]$Before, [string]$Undo, [string]$Output,
   # What the one for x64 says on a computer with ARM. Windows itself would let it in there.
-  [string]$OnArm = 'This installer is not for ARM.')
+  [string]$OnArm = 'This installer is not for ARM.',
+  # Files that have to be in Windows' own folder already, in a version above `Above`, and what to say otherwise.
+  [string[]]$Needs = @(), [string]$Above, [string]$Missing = 'Something is missing on this computer.')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Windows compares only versions such as 1.2.3' }
 $files = @(Get-ChildItem $Folder -Force | Sort-Object Name)
@@ -125,6 +127,23 @@ Table 'InstallExecuteSequence' 1 'Action text!, Condition text, Sequence int' @(
 Table 'InstallUISequence' 1 'Action text!, Condition text, Sequence int' @(
   @('Arm', $wrong, 20), @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
   @('CostFinalize', '', 1000), @('ExecuteAction', '', 1300))
+
+if ($Needs) {
+  $number = 0
+  # In capitals, so that what the window finds also reaches the part that makes the changes.
+  $wanted = @($Needs | ForEach-Object { $number++; [pscustomobject]@{ Property = "HAS$number"; Key = "needs$number"; File = $_ } })
+  Table 'Signature' 1 'Signature text!, FileName text!, MinVersion text, MaxVersion text, MinSize big, MaxSize big, MinDate big, MaxDate big, Languages text' @(
+    $wanted | ForEach-Object { , @($_.Key, $_.File, $Above, '', '', '', '', '', '') })
+  Table 'DrLocator' 3 'Signature_ text!, Parent text, Path text, Depth int' @($wanted | ForEach-Object { , @($_.Key, '', '[System64Folder]', 0) })
+  Table 'AppSearch' 2 'Property text!, Signature_ text!' @($wanted | ForEach-Object { , @($_.Property, $_.Key) })
+  Execute 'INSERT INTO `CustomAction` (`Action`, `Type`, `Target`) VALUES (?, ?, ?)' @('Missing', 19, $Missing)
+  Execute "UPDATE ``Property`` SET ``Value`` = 'EARLIER;LATER;$($wanted.Property -join ';')' WHERE ``Property`` = 'SecureCustomProperties'"
+  foreach ($sequence in 'InstallExecuteSequence', 'InstallUISequence') {
+    Execute "INSERT INTO ``$sequence`` (``Action``, ``Sequence``) VALUES ('AppSearch', 50)"
+    # Before anything changes. Removing works without them.
+    Execute "INSERT INTO ``$sequence`` (``Action``, ``Condition``, ``Sequence``) VALUES (?, ?, ?)" @('Missing', "NOT Installed AND NOT ($($wanted.Property -join ' AND '))", 51)
+  }
+}
 
 $summary = $database.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $database, @(20))
 # In this order: code page, title, subject, author, kind of computer, number of this file, the version of

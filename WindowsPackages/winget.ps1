@@ -21,11 +21,16 @@ function Read-Property([string]$file, [string]$name) {
 $same = "PackageIdentifier: prodigy4440.secret`nPackageVersion: $version`n"
 $installers = foreach ($file in $files) {
   if ((Read-Property $file.FullName 'ProductVersion') -ne $version) { throw "$($file.Name) has another version inside" }
+  $kind = $file.BaseName.Split('-')[-1]
   @"
-- Architecture: $($file.BaseName.Split('-')[-1])
+- Architecture: $kind
   InstallerUrl: $Site/$($file.Name)
   InstallerSha256: $((Get-FileHash $file.FullName).Hash)
   ProductCode: '$(Read-Property $file.FullName 'ProductCode')'
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.$kind
+      MinimumVersion: 14.44.0.0
   AppsAndFeaturesEntries:
   - UpgradeCode: '$(Read-Property $file.FullName 'UpgradeCode')'
 "@

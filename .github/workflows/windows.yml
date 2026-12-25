@@ -152,9 +152,6 @@ jobs:
         run: Integration/windows-headers.ps1
       - name: Build
         run: for one in secret secret-screen; do Integration/build-again.sh swift build -c release --product $one; done
-      - name: Whose are the C++ libraries of Microsoft?
-        shell: powershell
-        run: Integration/windows-libraries.ps1
       - name: Make the installer
         run: |
           powershell -NoProfile -File WindowsPackages/package.ps1 -Programs "$(swift build -c release --show-bin-path)" -Output dist
@@ -166,7 +163,8 @@ jobs:
           name: windows-packages-${{ matrix.kind }}
           path: dist/
           if-no-files-found: error
-  winget:
+  # On other computers than those that built them.
+  installed:
     needs: packages
     strategy:
       fail-fast: false
@@ -184,6 +182,6 @@ jobs:
           pattern: windows-packages-*
           merge-multiple: true
           path: dist
-      - name: Install and remove the packages with winget
+      - name: Install and remove the packages, with and without what they need
         shell: powershell
-        run: Integration/windows-winget.ps1 -Packages "$PWD\dist"
+        run: Integration/windows-packages.ps1 -Packages "$PWD\dist"

@@ -1,6 +1,8 @@
-# Lets the real winget install and remove the finished installers on a disposable Windows computer. It reads the
-# files that would describe them in its catalogue, but takes the installers from this computer. So this does not show
-# that Microsoft accepts them there. GitHub's computers with ARM have no winget, so there Windows installs directly.
+# Installs and removes the finished installers on a disposable Windows computer, with and without the C++ libraries
+# of Microsoft that they need. Never installs those libraries, because that means to accept Microsoft's terms.
+# Where winget is, it installs. It reads the files that would describe secret in its catalogue, but takes the
+# installers from this computer. So this does not show that Microsoft accepts them there. GitHub's computers with
+# ARM have no winget.
 # Packages has the installers for Intel and for ARM.
 param([string]$Packages)
 $ErrorActionPreference = 'Stop'
@@ -52,6 +54,10 @@ if ($kind -eq 'arm64' -and -not (Get-Command winget.exe -ErrorAction SilentlyCon
   Result 'Windows removes it' ($exit -eq 0 -and (Gone)) "exit $exit"
 } else {
   "winget $(Winget '--version')"
+  # Otherwise winget would install the libraries itself.
+  $reply = Winget "list --id Microsoft.VCRedist.2015+.$kind --exact --source winget --disable-interactivity"
+  if ($code -ne 0) { throw "The C++ libraries are not here: $reply" }
+  $reply
   $reply = Winget "validate --manifest $work\public --disable-interactivity"
   Result 'winget accepts what the files say' ($code -eq 0) $reply
   # The Microsoft Store has terms that somebody must accept first. Nothing here needs it.
@@ -62,10 +68,54 @@ if ($kind -eq 'arm64' -and -not (Get-Command winget.exe -ErrorAction SilentlyCon
     & "$PSScriptRoot\..\WindowsPackages\winget.ps1" -Packages $Packages -Output "$work\local" -Site 'http://127.0.0.1:8123'
     $reply = Winget "install --manifest $work\local --silent --disable-interactivity"
     Result 'winget installs it' ($code -eq 0) $reply
+    Result 'and nothing else' ($reply -notmatch 'vc_?redist\S*\.exe') ''
     Check-Installed
     $reply = Winget "uninstall --manifest $work\local --silent --disable-interactivity"
     Result 'winget removes it' ($code -eq 0 -and (Gone)) $reply
   } finally { $site.Kill() }
 }
+
+Write-Output '--- Without the C++ libraries'
+$system = "$env:SystemRoot\System32"
+$libraries = 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
+function Refuses([string]$name) {
+  $exit = Msi "/i $(Package $kind)"
+  $said = (Get-Content "$work\msi.txt" -Raw) -match "needs the Microsoft Visual C\+\+ Redistributable, version 14\.\d+ or newer\. Please install it from https://aka\.ms/vc14/vc_redist\.$kind\.exe"
+  Result $name ($exit -eq 1603 -and $said -and (Gone) -and -not (Test-Path $data)) "exit $exit, $(if ($said) { 'names the download' } else { 'names no download' })"
+}
+$null = New-Item -ItemType Directory "$work\libraries"
+$libraries | ForEach-Object { Copy-Item "$system\$_" "$work\libraries" }
+if (Test-Path $data) { Remove-Item -Recurse -Force $data }
+foreach ($one in Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{*' | Where-Object DisplayName -match '^Microsoft Visual C\+\+ .*(Minimum|Additional) Runtime') {
+  "removing $($one.DisplayName): exit $(Msi "/x $($one.PSChildName)")"
+}
+foreach ($one in $libraries | Where-Object { Test-Path "$system\$_" }) {
+  "still here, so it is moved away: $one"
+  & takeown.exe /f "$system\$one" /a | Out-Null
+  & icacls.exe "$system\$one" /grant '*S-1-5-32-544:F' | Out-Null
+  Move-Item "$system\$one" "$system\$one.away"
+}
+Result 'they are not here' (-not ($libraries | Where-Object { Test-Path "$system\$_" })) ''
+Refuses 'it does not install, and says what to do'
+foreach ($one in $libraries) {
+  $libraries | Where-Object { $_ -ne $one } | ForEach-Object { Copy-Item "$work\libraries\$_" $system }
+  Refuses "nor without $one alone"
+  $libraries | Where-Object { $_ -ne $one } | ForEach-Object { Remove-Item "$system\$_" }
+}
+$studio = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+$old = @(Get-Item "$studio\VC\Redist\MSVC\14.[0-3]*\$kind\Microsoft.VC*.CRT")
+if ($old) {
+  $libraries | ForEach-Object { Copy-Item "$($old[0].FullName)\$_" $system }
+  Refuses "nor with version $((Get-Item "$system\msvcp140.dll").VersionInfo.FileVersionRaw)"
+} else {
+  Write-Output 'unsure  it refuses an old version: this computer has none'
+}
+# So that nothing else was the reason.
+$libraries | ForEach-Object { Copy-Item -Force "$work\libraries\$_" $system }
+$exit = Msi "/i $(Package $kind)"
+Result "with version $((Get-Item "$system\msvcp140.dll").VersionInfo.FileVersionRaw) it installs" ($exit -eq 0) "exit $exit"
+Check-Installed
+$exit = Msi "/x $(Package $kind)"
+Result 'and it is removed' ($exit -eq 0 -and (Gone)) "exit $exit"
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'
