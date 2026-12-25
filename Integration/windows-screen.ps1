@@ -249,7 +249,18 @@ Result 'as documented: Windows'' own window runs as the user, at the level of th
   $level -and $reply -match "${window}: the user's own, integrity $level(\s|$)") "integrity $level"
 Result 'as documented: they can read the hash that is signed there' (
   $reply -match "${window}: can be read" -and $reply -match "found hash in $window") ''
-$others = @($reply -split "`n" | Where-Object { $_ -match '^found ' -and $_ -notmatch ' in attack.exe$' -and $_ -ne "found hash in $window" })
+# Windows 11 also has the challenge there in the clear, which Windows Server 2022 does not. So a program of the user
+# can see what is being approved, not only its hash. This is a known weakness of Windows' own window, and one more
+# reason why Windows Hello and security keys are switched off in secret. It does not concern the passphrase, which
+# is typed in our own window on the separate screen. It is required here instead of ignored: if a Windows no longer
+# does this, the check fails, and somebody looks again.
+$known = @("found hash in $window")
+if ([Environment]::OSVersion.Version.Build -ge 22000) {
+  $known += "found challenge in $window"
+  Result 'as documented, a reason against Windows Hello: on Windows 11 they can read the challenge there too' (
+    $reply -match "found challenge in $window") ''
+}
+$others = @($reply -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^found ' -and $_ -notmatch ' in attack.exe$' -and $_ -notin $known })
 Result 'nothing more is found, and nowhere else' ($others.Count -eq 0) ($others -join '; ')
 $unverified = 'whether a program of the user can change what is signed in Windows'' own window, and so forge an approval'
 Write-Output "UNVERIFIED  $unverified"
