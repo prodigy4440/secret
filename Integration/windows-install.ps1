@@ -1,7 +1,7 @@
 # Installs secret on a disposable Windows computer as its installer will, uses it as a person would, and then
 # interrupts, repairs and removes it. Nothing here stands in for a part of secret. All entries are made up.
-# Program is the folder with what was built, and Person the program that answers on the separate screen.
-param([string]$Program, [string]$Person)
+# Program is the folder with what was built, Packages has the installers of two versions, and Person the program that answers on the separate screen.
+param([string]$Program, [string]$Packages, [string]$Person)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\windows-tools.ps1"
 if (-not $env:CI) { throw 'This changes the computer. Run it only on a disposable one' }
@@ -21,6 +21,41 @@ function Run([string]$file, [string]$arguments, [string]$answer = '') {
   $reply
 }
 function Installer([string]$arguments, [string]$answer = '') { Run "$place\package\secret.exe" "service $arguments" $answer }
+$msi, $newer = @(Get-ChildItem "$Packages\*.msi" | Sort-Object Name).FullName
+$old = (Split-Path -Leaf $msi).Split('-')[1]
+$new = (Split-Path -Leaf $newer).Split('-')[1]
+# What Windows' installer says. It shows nothing of what the commands of secret say.
+function Msi([string]$arguments) {
+  $one = Start-Process msiexec.exe "$arguments /qn /norestart /l*v $env:TEMP\msi.txt" -PassThru -Wait
+  $script:code = $one.ExitCode
+  "exit $($script:code)"
+}
+# The one that an administrator finds in Windows' log.
+function Reason { (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SecretVault' } -MaxEvents 1 -ErrorAction SilentlyContinue).Message }
+function Shown { @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'secret' | ForEach-Object { $_.DisplayVersion }) -join ', ' }
+# Nothing at all of an installation, except the credentials.
+function Gone {
+  -not (Get-Service $services -ErrorAction SilentlyContinue) -and -not (Test-Path $place) -and -not (Shown) -and (Saved-Path).TrimEnd(';') -eq $path.TrimEnd(';')
+}
+function In-Use { if ((Run $secret 'service status') -match 'running, version (\S+)\.') { $Matches[1] } }
+# The same installer, which fails at the very end, when the new version is in use already.
+function Fails-Late([string]$from) {
+  $to = $from -replace '\.msi$', '-late.msi'
+  Copy-Item $from $to
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($to, 1))
+  foreach ($line in "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('Late', 3106, 'PACKAGE', 'cmd.exe /c exit 3')",
+    "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('Late', 'NOT REMOVE', 6550)") {
+    $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @($line))
+    $null = $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+    $null = $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
+    $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($view)
+  }
+  $null = $database.GetType().InvokeMember('Commit', 'InvokeMethod', $null, $database, $null)
+  foreach ($one in $database, $installer) { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($one) }
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+  $to
+}
 function Running { @($services | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -eq 'Running' }).Count }
 function Saved-Path { (Get-Item $environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
 # A command that asks on the separate screen, where the person does something.
@@ -46,27 +81,25 @@ function As-User([string]$command) {
   if (-not $one.WaitForExit(60000)) { $one.Kill(); return 'did not end' }
   (Get-Content $log1) -join "`n"
 }
-New-Item -ItemType Directory "$place\package" | Out-Null
-Copy-Item "$Program\secret.exe", "$Program\secret-screen.exe" "$place\package"
-Copy-Item "$PSScriptRoot\..\skills\secret\SKILL.md" "$place\package"
-Copy-Item "$(Split-Path (Get-Command swiftCore.dll).Source)\*.dll" "$place\package"
 $path = Saved-Path
 
 $reply = Run "$Program\secret.exe" 'service install'
 Result 'it does not install from any other folder' ($code -eq 1 -and $reply -match 'open the installer') $reply
-$reply = As-User "`"$place\package\secret.exe`" service install"
-Result 'nor for a normal user' ($reply -match 'Only an administrator') $reply
 $null = As-User "mkdir $data"
 Result 'somebody made the folder of the vault first' (Test-Path $data) ''
-$reply = Installer 'install'
-Result 'then it does not install' ($code -eq 1 -and $reply -match 'is there already, and others can use it.*was not installed') $reply
-Result 'and leaves nothing' ((Running) -eq 0 -and -not (Test-Path "$place\bin") -and -not (Get-Service SecretVault -ErrorAction SilentlyContinue) -and (Saved-Path) -eq $path) ''
+$reply = Msi "/i $msi"
+Result 'then it does not install' ($code -eq 1603 -and (Reason) -match 'is there already, and others can use it.*was not installed') "$reply, $(Reason)"
+Result 'and leaves nothing' (Gone) "$((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
 Remove-Item -Recurse -Force $data
+$reply = Msi "/i $(Fails-Late $msi)"
+Result 'nor does it stay when Windows fails after it' ($code -eq 1603 -and (Gone) -and -not (Test-Path $data)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
 
 Write-Output '--- Install'
-$reply = Installer 'install'
-Result 'it installs' ($code -eq 0 -and $reply -match 'is installed') $reply
+$reply = Msi "/i $msi"
+Result 'it installs' ($code -eq 0 -and (Shown) -eq $old -and (In-Use) -eq $old) "$reply, shown $(Shown), in use $(In-Use), $(if ($code) { Reason })"
 Result 'the services run' ((Running) -eq 3) "$(Running)"
+$reply = As-User "`"$place\package\secret.exe`" service install"
+Result 'a normal user cannot do the same' ($reply -match 'Only an administrator') $reply
 foreach ($one in Get-CimInstance Win32_Service | Where-Object Name -in $services) {
   $account = if ($one.Name -eq 'SecretScreen') { 'LocalSystem' } else { "NT SERVICE\$($one.Name)" }
   Result "$($one.Name) starts with Windows, as $account" ($one.StartMode -eq 'Auto' -and $one.StartName -eq $account -and $one.PathName -like "`"$place\bin\*.exe`" service*") "$($one.StartName), $($one.PathName)"
@@ -220,9 +253,9 @@ Start-Sleep 61
 Write-Output '--- Update, repair and go back'
 $reply = Run $secret 'service update'
 Result 'an update needs the installer' ($code -eq 1 -and $reply -match 'open the installer') $reply
-Remove-Item "$place\bin\record.json"
-$reply = Installer 'install'
-Result 'installing again repairs it' ($code -eq 0 -and (Running) -eq 3) $reply
+Remove-Item "$place\bin\record.json", "$place\package\SKILL.md"
+$reply = Msi "/fa $msi"
+Result 'a repair in the settings of Windows' ($code -eq 0 -and (Running) -eq 3 -and (Test-Path "$place\bin\record.json") -and (Test-Path "$place\package\SKILL.md")) "$reply, $(if ($code) { Reason })"
 $reply = Run $secret 'service downgrade'
 Result 'there is nothing to go back to' ($code -eq 1 -and $reply -match 'no earlier version') $reply
 # The same program, with a record that says something else. So another version answers than expected.
@@ -231,15 +264,30 @@ Set-Content -Encoding ASCII "$place\previous\record.json" '{"version":"0.0.1"}'
 $reply = Run $secret 'service downgrade' 'yes'
 Result 'a version that does not work is taken back' ($code -eq 1 -and $reply -match 'Another version answered.*is running again' -and (Running) -eq 3) $reply
 $interrupted = 0
-foreach ($wait in 200, 600, 1200, 2000, 3000, 4500) {
+foreach ($wait in 0, 50, 150, 400, 800, 1500) {
   $one = Start-Process "$place\package\secret.exe" 'service install' -PassThru -WindowStyle Hidden
+  while (-not (Test-Path "$place\changing") -and -not $one.HasExited) { Start-Sleep -Milliseconds 5 }
   Start-Sleep -Milliseconds $wait
   if (-not $one.HasExited) { $one.Kill(); $one.WaitForExit() }
   if (Test-Path "$place\changing") { $interrupted++ }
-  $reply = Installer 'install'
-  if ($code -ne 0 -or (Running) -ne 3 -or (Test-Path "$place\changing")) { Result "repaired after $wait ms" $false $reply }
+  $reply = Msi "/fa $msi"
+  if ($code -ne 0 -or (Running) -ne 3 -or (Test-Path "$place\changing")) { Result "repaired after $wait ms" $false "$reply, $(Reason)" }
 }
-Result 'a killed installer is repaired by the next one' ($interrupted -gt 0) "$interrupted of 6 in the middle of a change"
+Result 'a killed change is repaired by the installer' ($interrupted -gt 2) "$interrupted of 6 in the middle of a change"
+$reply = Msi "/i $(Fails-Late $newer)"
+Result 'an update that Windows cannot finish is taken back' ($code -eq 1603 -and (Shown) -eq $old -and (In-Use) -eq $old -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use)"
+$reply = Run "$place\package\secret.exe" '--version'
+Result 'with its files' ($reply -eq "secret $old") $reply
+$reply = Msi "/i $newer"
+Result 'an update' ($code -eq 0 -and (Shown) -eq $new -and (In-Use) -eq $new -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use), $(if ($code) { Reason })"
+$reply = Msi "/i $msi"
+Result 'the installer of the earlier version is refused' ($code -eq 1603 -and (In-Use) -eq $new) "$reply, in use $(In-Use)"
+Ask 'it finds the credentials' 'made-up/one' 'list' { Types }
+$reply = Run $secret 'service downgrade' 'yes'
+Result 'going back' ($code -eq 0 -and (In-Use) -eq $old) "$reply, in use $(In-Use)"
+Ask 'that one does too' 'made-up/one' 'list' { Types }
+$reply = Run $secret 'service downgrade' 'yes'
+Result 'and forward again' ($code -eq 0 -and (In-Use) -eq $new) "$reply, in use $(In-Use)"
 # The vault is locked now. Whoever presses Tab does not want a question.
 $reply = Run $secret '__complete get made-up/'
 Result 'completion asks nothing' ($reply -notmatch 'made-up' -and (Person 'shown') -eq 'Default') $reply
@@ -248,19 +296,18 @@ Ask 'the credential is still there' 'made-up/one' 'list' { Types }
 Write-Output '--- Remove'
 $reply = Run $secret 'service uninstall' '2'
 Result 'a user is told what to do' ($code -eq 0 -and $reply -match 'You have 3 credentials' -and $reply -match 'Installed apps') $reply
-$reply = Installer 'package-remove'
-Result 'it is removed' ($code -eq 0 -and $reply -match 'What stays in') $reply
-$left = @(Get-Service $services -ErrorAction SilentlyContinue).Count
-Result 'no service, program or setting stays' ($left -eq 0 -and -not (Test-Path "$place\bin") -and (Saved-Path).TrimEnd(';') -eq $path.TrimEnd(';') -and -not (Test-Path $log)) "$left services, $((Get-ChildItem $place).Name -join ' ')"
+$reply = Msi "/x $newer"
+Result 'it is removed, and nothing else stays' ($code -eq 0 -and (Gone)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ') $(if ($code) { Reason })"
 Result 'the credentials do' (Test-Path "$data\users\1000") ''
-$reply = Installer 'install'
+$reply = Msi "/i $newer"
 Result 'a new installation' ($code -eq 0) $reply
 Ask 'finds them' 'made-up/one' 'list' { Types }
 $reply = Installer 'uninstall --delete-credentials' 'no'
 Result 'nothing is deleted by mistake' ($code -eq 1 -and $reply -match 'Nothing was changed' -and (Running) -eq 3) $reply
 $reply = Installer 'uninstall --delete-credentials' 'delete 3 credentials'
 Result 'on request, all is deleted' ($code -eq 0 -and $reply -match 'All credentials were deleted' -and $reply -notmatch 'still in the security chip') $reply
-$left = @(Get-Service $services -ErrorAction SilentlyContinue).Count
-Result 'for ever' (-not (Test-Path $data) -and $left -eq 0 -and -not (Test-Path "$place\bin")) "$left services"
+Result 'for ever' (-not (Test-Path $data) -and (Running) -eq 0 -and -not (Test-Path "$place\bin")) "$(Running) services"
+$reply = Msi "/x $newer"
+Result 'then Windows can still remove the rest' ($code -eq 0 -and (Gone)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'

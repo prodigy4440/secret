@@ -5,7 +5,9 @@ param(
   [string]$Folder, [string]$Name, [string]$Version, [ValidateSet('x64', 'Arm64')][string]$Architecture,
   # The same for every version, so that Windows recognises an update.
   [string]$Family,
-  [string]$Program, [string]$After, [string]$Before, [string]$Undo, [string]$Output)
+  [string]$Program, [string]$After, [string]$Before, [string]$Undo, [string]$Output,
+  # What the one for x64 says on a computer with ARM. Windows itself would let it in there.
+  [string]$OnArm = 'This installer is not for ARM.')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Windows compares only versions such as 1.2.3' }
 $files = @(Get-ChildItem $Folder -Force | Sort-Object Name)
@@ -102,12 +104,14 @@ Table 'Upgrade' 5 'UpgradeCode text!, VersionMin text, VersionMax text, Language
 # that fails, and 2048 with the rights of the system.
 Table 'CustomAction' 1 'Action text!, Type int!, Source text, Target long, ExtendedType big' @(
   @('Newer', 19, '', "A newer version of $Name is installed.", ''),
+  @('Arm', 19, '', $OnArm, ''),
   @('Before', (18 + 1024 + 2048), $tool, $Before, ''),
   @('Undo', (18 + 256 + 1024 + 2048), $tool, $Undo, ''),
   @('After', (18 + 1024 + 2048), $tool, $After, ''))
 # The numbers are those that Microsoft suggests.
+$wrong = if ($Architecture -eq 'x64') { '%PROCESSOR_ARCHITECTURE="ARM64" AND NOT Installed' } else { '0' }
 Table 'InstallExecuteSequence' 1 'Action text!, Condition text, Sequence int' @(
-  @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
+  @('Arm', $wrong, 20), @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
   @('CostFinalize', '', 1000), @('InstallValidate', '', 1400), @('InstallInitialize', '', 1500),
   # Part of the change, so that the earlier version comes back if this one fails.
   @('RemoveExistingProducts', '', 1501),
@@ -119,14 +123,14 @@ Table 'InstallExecuteSequence' 1 'Action text!, Condition text, Sequence int' @(
   # The last ones, so that little can fail afterwards.
   @('Undo', 'NOT REMOVE', 6450), @('After', 'NOT REMOVE', 6500), @('InstallFinalize', '', 6600))
 Table 'InstallUISequence' 1 'Action text!, Condition text, Sequence int' @(
-  @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
+  @('Arm', $wrong, 20), @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
   @('CostFinalize', '', 1000), @('ExecuteAction', '', 1300))
 
 $summary = $database.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $database, @(20))
 # In this order: code page, title, subject, author, kind of computer, number of this file, the version of
 # Windows' installer that it needs, short of a few flags: packed and with long names, made by, read only.
 foreach ($one in @(1, 1252), @(2, 'Installation Database'), @(3, $Name), @(4, $Name), @(7, "$Architecture;1033"),
-  @(9, [guid]::NewGuid().ToString('B').ToUpper()), @(14, 500), @(15, 2), @(18, 'make-msi.ps1'), @(19, 2)) { Put $summary 'Property' $one }
+  @(9, [guid]::NewGuid().ToString('B').ToUpper()), @(14, 500), @(15, 2), @(18, 'msi.ps1'), @(19, 2)) { Put $summary 'Property' $one }
 $null = Call $summary 'Persist'
 $null = Call $database 'Commit'
 foreach ($one in $summary, $database, $installer) { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($one) }

@@ -109,6 +109,25 @@ final class InstallerTests: XCTestCase {
     XCTAssertNil(here.earlier)
   }
 
+  /// Windows' installer can still fail, or somebody cancels it, after the new version is in use.
+  func testWhatTheInstallerTakesBack() throws {
+    func undo(_ version: String) throws { try here.alone { try here.undo(InstallRecord(version: version)) } }
+    try install("1")
+    try undo("1")
+    XCTAssertEqual(try names(), ["package"])
+    XCTAssertFalse(services.isRegistered)
+    try undo("1")
+    try install("1")
+    try install("2")
+    try undo("2")
+    try check("1")
+    // An update that failed by itself is back already, and this must not go back any further.
+    services.broken = ["3"]
+    XCTAssertThrowsError(try install("3"))
+    try undo("3")
+    try check("1")
+  }
+
   func testAnInterruptionAnywhereCanBeRepaired() throws {
     for stage in Installer.Stage.allCases {
       try install("1")

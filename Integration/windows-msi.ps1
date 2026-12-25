@@ -1,4 +1,4 @@
-# Is an installer that make-msi.ps1 makes good enough? Installs, updates, breaks and removes made-up versions.
+# Checks WindowsPackages/msi.ps1. Installs, updates, breaks and removes made-up versions.
 # Changes the computer, so only on a disposable one.
 $ErrorActionPreference = 'Stop'
 if (-not $env:CI) { throw 'Run this only on a disposable computer' }
@@ -27,7 +27,7 @@ function Make([string]$label, [string]$version, [string]$architecture, $files, [
   }
   # Stands in for the program that does the rest.
   Copy-Item "$env:SystemRoot\System32\cmd.exe" "$folder\tool.exe"
-  & "$PSScriptRoot\make-msi.ps1" -Folder $folder -Name $name -Version $version -Architecture $architecture -Family $family `
+  & "$PSScriptRoot\..\WindowsPackages\msi.ps1" -Folder $folder -Name $name -Version $version -Architecture $architecture -Family $family `
     -Program 'tool.exe' -Output "$work\$label.msi" -After "/d /c echo after $label>>$told&whoami>>$told$end" `
     -Before "/d /c (if exist $stop exit 3)&echo before $label>>$told" -Undo "/d /c echo undo $label>>$told"
 }
@@ -64,10 +64,9 @@ $reply = Msi "/i $work\other.msi"
 if ($here -eq 'x64') {
   Result "an installer for $other is refused" ($code -eq 1633 -and -not (Test-Path $place)) $reply
 } else {
-  # This computer also runs programs for x64, so Windows may allow it. Only to know what happens.
-  "An installer for ${other}: $reply"
-  $null = Msi "/x $work\other.msi"
-  Result 'nothing of it stays' (-not (Test-Path $place) -and -not (Shown)) ''
+  # This computer also runs programs for x64, so Windows itself would allow it.
+  $why = (Select-String -Path "$work\log.txt" -Pattern 'not for ARM').Count
+  Result 'an installer for x64 is refused, with a reason' ($code -eq 1603 -and $why -gt 0 -and -not $did -and -not (Test-Path $place) -and -not (Shown)) $reply
 }
 $reply = Msi "/i $work\broken.msi"
 Result 'a first installation that fails leaves nothing' ($code -eq 1603 -and -not (Test-Path $place) -and -not (Shown)) $reply

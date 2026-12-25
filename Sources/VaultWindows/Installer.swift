@@ -131,6 +131,13 @@ package struct Installer {
     try change(to: previous, earlier)
   }
 
+  /// When Windows' installer fails, or is cancelled, after `new` is in use already. Its own files go back too.
+  package func undo(_ new: InstallRecord) throws {
+    try recover()
+    guard isInstalled, try InstallRecord.read(bin) == new else { return }
+    if earlier == nil { try uninstall() } else { try goBack() }
+  }
+
   /// Takes back a change that had begun but not succeeded.
   package func recover() throws {
     guard isUnfinished else { return try tidy() }

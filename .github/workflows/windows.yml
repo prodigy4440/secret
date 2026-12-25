@@ -39,7 +39,7 @@ jobs:
         shell: powershell
         run: Integration/trials/hello-attack.ps1
   msi:
-    if: contains(github.event.head_commit.message, '[msi]')
+    if: ${{ !contains(github.event.head_commit.message, '[trial]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - name: Make, install, update, break and remove an installer
         shell: powershell
-        run: Integration/trials/msi.ps1
+        run: Integration/windows-msi.ps1
   windows:
     # Not while a trial is being worked on.
     if: ${{ !contains(github.event.head_commit.message, '[trial]') && !contains(github.event.head_commit.message, '[msi]') }}
@@ -76,6 +76,17 @@ jobs:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
           build_arch: ${{ matrix.kind }}
+      # The newest C++ headers there want a newer clang than the one of Swift, which always takes the newest
+      # ones. So only those stay that the computer for x64 has too.
+      - name: Choose the C++ headers
+        if: matrix.kind == 'arm64'
+        shell: powershell
+        run: |
+          $all = "$(& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath)\VC\Tools"
+          (Get-ChildItem "$all\MSVC").Name
+          if (-not (Test-Path "$all\MSVC\14.44.*")) { throw 'The headers 14.44 are not there' }
+          mkdir "$all\Newer" | Out-Null
+          Get-ChildItem "$all\MSVC" | Where-Object { [version]$_.Name -ge '14.45' } | Move-Item -Destination "$all\Newer"
       - name: Build
         id: build
         run: Integration/build-again.sh swift build --build-tests -c release -Xswiftc -enable-testing
@@ -110,7 +121,7 @@ jobs:
         if: matrix.part == 'screen' || matrix.part == 'install'
         shell: cmd
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars${{ matrix.kind == 'arm64' && 'arm64' || '64' }}.bat"
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars${{ matrix.kind == 'arm64' && 'arm64' || '64' }}.bat" -vcvars_ver=14.44
           mkdir programs pictures
           set how=/nologo /W4 /std:c11 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
           set libraries=user32.lib gdi32.lib advapi32.lib wtsapi32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib uuid.lib
@@ -125,10 +136,20 @@ jobs:
           $built = swift build -c release --show-bin-path
           Integration/windows-screen.ps1 -Program "$built\windows-check.exe" -Screen "$built\secret-screen.exe" -Programs "$PWD\programs" -Pictures "$PWD\pictures"
         timeout-minutes: 20
+      # A newer version that differs only in its number, for the update.
+      - name: Make two installers
+        if: matrix.part == 'install'
+        run: |
+          mkdir old new
+          cp "$(swift build -c release --show-bin-path)"/{secret,secret-screen,windows-check}.exe old
+          sed -i 's/^package let version = .*/package let version = "0.99.0"/' Sources/VaultCore/Basics.swift
+          Integration/build-again.sh swift build -c release -Xswiftc -enable-testing --product secret
+          cp "$(swift build -c release --show-bin-path)/secret.exe" old/secret-screen.exe new
+          for one in old new; do powershell -NoProfile -File WindowsPackages/package.ps1 -Programs $one -Output packages; done
       - name: Install, use, repair and remove the real program
         if: matrix.part == 'install'
         shell: powershell
-        run: Integration/windows-install.ps1 -Program "$(swift build -c release --show-bin-path)" -Person "$PWD\programs\person.exe"
+        run: Integration/windows-install.ps1 -Program "$PWD\old" -Packages "$PWD\packages" -Person "$PWD\programs\person.exe"
         timeout-minutes: 20
       # Made-up questions only.
       - if: always() && matrix.part == 'screen'

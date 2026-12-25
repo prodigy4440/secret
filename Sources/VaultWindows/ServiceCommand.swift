@@ -26,8 +26,10 @@ package enum ServiceCommand {
     case _ where args.count == 2 && args[0] == "enroll": try enroll(args[1], here)
     case ["uninstall"]: try leave(takeAlong)
     case ["uninstall", "--delete-credentials"]: try uninstall(here, deleting: true)
-    // Only for the installer, which asks nothing.
-    case ["package-remove"]: try uninstall(here, deleting: false)
+    // Only for the installer, which asks nothing and shows nothing that these say.
+    case ["package-install"]: try logged { try install(here) }
+    case ["package-undo"]: try logged { try undo(here) }
+    case ["package-remove"]: try logged { try uninstall(here, deleting: false) }
     default: throw Failure(usage)
     }
   }
@@ -37,6 +39,14 @@ package enum ServiceCommand {
       throw Failure(
         "Only an administrator can do this. Open a terminal with \"Run as administrator\", and try again there"
       )
+    }
+  }
+
+  /// Windows' log for applications is where an administrator can see why the installer failed.
+  private static func logged(_ work: () throws -> Void) throws {
+    do { try work() } catch {
+      win_log_error(wide(ServiceAccount.name), wide("The installer: \(error)"))
+      throw error
     }
   }
 
@@ -63,6 +73,13 @@ package enum ServiceCommand {
       print("\(error). Use the full path: \(here.bin.appendingPathComponent("secret.exe").windowsPath)")
     }
     print("Now set up a user, in a new terminal: \(Words.enroll)")
+  }
+
+  private static func undo(_ here: Installer) throws {
+    try needAdministrator()
+    let vaults = Result { try Installer.savedVaults().filter { $0.entries > 0 } }
+    try here.alone { try here.undo(InstallRecord(version: VaultCore.version)) }
+    if !here.isInstalled { cleanUp(here, vaults) }
   }
 
   private static func status(_ here: Installer) throws {
@@ -146,17 +163,16 @@ package enum ServiceCommand {
 
   private static func uninstall(_ here: Installer, deleting: Bool) throws {
     try needAdministrator()
-    guard here.isInstalled || here.isUnfinished else { throw Failure("secret is not installed") }
+    guard here.isInstalled || here.isUnfinished else {
+      // After `uninstall --delete-credentials`, Windows' installer still has its own files to remove.
+      guard deleting else { return }
+      throw Failure("secret is not installed")
+    }
     // When only the program goes, a vault that cannot be read must not keep it.
     let vaults = Result { try Installer.savedVaults().filter { $0.entries > 0 } }
     guard deleting else {
       try here.alone { try here.uninstall() }
-      try? SearchPath.set(here.bin, isThere: false)
-      if case .success(let vaults) = vaults, vaults.isEmpty {
-        try? FileManager.default.removeItem(at: WindowsService.data)
-      } else {
-        print("What stays in \(WindowsService.data.windowsPath): all credentials, encrypted.")
-      }
+      cleanUp(here, vaults)
       return print("secret was removed.")
     }
     let count = try vaults.get().reduce(0) { $0 + $1.entries }
@@ -180,6 +196,16 @@ package enum ServiceCommand {
     }
     try? SearchPath.set(here.bin, isThere: false)
     print(removeIt)
+  }
+
+  /// After the program is gone. Credentials stay, and so does what cannot be read.
+  private static func cleanUp(_ here: Installer, _ vaults: Result<[(user: UserID, entries: Int)], Error>) {
+    try? SearchPath.set(here.bin, isThere: false)
+    if case .success(let vaults) = vaults, vaults.isEmpty {
+      try? FileManager.default.removeItem(at: WindowsService.data)
+    } else {
+      print("What stays in \(WindowsService.data.windowsPath): all credentials, encrypted.")
+    }
   }
 
   // MARK: Asking
