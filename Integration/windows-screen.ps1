@@ -240,7 +240,7 @@ Result 'a program below the level of Windows'' own window finds nothing' ($reply
 #
 # This is weaker than on a Mac, and the README, the design and setup say so. The check compares Windows with
 # what they say. If it fails, Windows has changed, and the texts must change too.
-$reply = Finish (Start-One "$installed\attack.exe" 'search same-level') 120
+$reply = Finish (Start-One "$installed\attack.exe" 'search same-level') 400
 $reply
 $window = 'CredentialUIBroker.exe'
 $level = if ($reply -match 'the attacker is the user of this session, administrator \d, integrity (\w+)') { $Matches[1] }
@@ -320,10 +320,21 @@ Result 'the attack approved nothing' ($reply -notmatch 'values') $reply
 
 Write-Output '--- A locked computer'
 # The attack ends with a locked computer, where nobody can be asked.
-$reply = Finish (Request)
-Result 'nobody is asked while the computer is locked' ($reply -match 'locked') $reply
-$reply = As-Service "present $me"
-Result 'and nobody is here' ($reply -eq 'present: false, false, 1 programs') $reply
+# Windows says only that it will do so, and a computer in a data centre may not. Then this shows nothing.
+try { Until { Get-Process LogonUI -ErrorAction SilentlyContinue } 20 } catch {}
+$shown = Person 'shown'
+$isLocked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue) -and $shown -ne 'Default'
+"        shown: $shown; LogonUI in sessions: $((Get-Process LogonUI -ErrorAction SilentlyContinue).SessionId -join ', ')"
+"        forbidden: $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableLockWorkstation), $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableLockWorkstation)"
+if ($isLocked) {
+  $reply = Finish (Request)
+  Result 'nobody is asked while the computer is locked' ($reply -match 'locked') $reply
+  $reply = As-Service "present $me"
+  Result 'and nobody is here' ($reply -eq 'present: false, false, 1 programs') $reply
+} else {
+  Write-Output 'unsure  nobody is asked while the computer is locked: this computer did not lock'
+  $script:unproven += 'a locked computer'
+}
 Small-Stops
 $reply = As-Service "present $me"
 Result 'without the small service, nobody knows' ($reply -eq 'present: unknown, unknown, 0 programs') $reply

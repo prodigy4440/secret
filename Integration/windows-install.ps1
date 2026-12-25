@@ -88,12 +88,14 @@ $path = Saved-Path
 
 $reply = Run "$Program\secret.exe" 'service install'
 Result 'it does not install from any other folder' ($code -eq 1 -and $reply -match 'open the installer') $reply
-$null = As-User "mkdir $data"
+$null = As-User "mkdir $data&echo made-up>$data\theirs.txt"
 Result 'somebody made the folder of the vault first' (Test-Path $data) ''
 $reply = Msi "/i $msi"
 Result 'then it does not install' ($code -eq 1603 -and (Reason) -match 'is there already, and others can use it.*was not installed') "$reply, $(Reason)"
 Result 'and leaves nothing' (Gone) "$((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
-Remove-Item -Recurse -Force $data
+# The system must not delete what a user has made, because that can lead to other files.
+Result 'nor does it touch that folder' ((Get-Content "$data\theirs.txt" -ErrorAction SilentlyContinue) -eq 'made-up') ''
+if (Test-Path $data) { Remove-Item -Recurse -Force $data }
 $reply = Msi "/i $(Fails-Late $msi)"
 Result 'nor does it stay when Windows fails after it' ($code -eq 1603 -and (Gone) -and -not (Test-Path $data)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
 

@@ -181,7 +181,11 @@ final class LaunchTests: XCTestCase {
     }
     let given = try [own("SystemRoot"), own("Path"), "b=2", "A=é 1", "c="]
     XCTAssertEqual(try Launch.run([check(), "variables", output], environment: given.map(line)), 0)
-    let names = try lines(output).map { $0.prefix { $0 != "=" }.uppercased() }.filter { !$0.isEmpty }
+    var names = try lines(output).map { $0.prefix { $0 != "=" }.uppercased() }.filter { !$0.isEmpty }
+    #if arch(arm64)
+      // Windows adds this one there, as the check of what it is given shows below.
+      names.removeAll { $0 == "PROCESSOR_ARCHITECTURE" }
+    #endif
     XCTAssertTrue(try lines(output).contains("A=é 1"))
     XCTAssertEqual(Set(names), ["SYSTEMROOT", "PATH", "B", "A", "C"])
     XCTAssertEqual(Launch.block([line("b=2"), line("A=1")]), Array("A=1\0b=2\0\0".utf16))

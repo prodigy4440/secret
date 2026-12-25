@@ -77,6 +77,8 @@ package enum ServiceCommand {
 
   private static func undo(_ here: Installer) throws {
     try needAdministrator()
+    // An installation that failed by itself has left nothing.
+    guard here.isInstalled || here.isUnfinished else { return }
     let vaults = Result { try Installer.savedVaults().filter { $0.entries > 0 } }
     try here.alone { try here.undo(InstallRecord(version: VaultCore.version)) }
     if !here.isInstalled { cleanUp(here, vaults) }
@@ -201,7 +203,10 @@ package enum ServiceCommand {
   /// After the program is gone. Credentials stay, and so does what cannot be read.
   private static func cleanUp(_ here: Installer, _ vaults: Result<[(user: UserID, entries: Int)], Error>) {
     try? SearchPath.set(here.bin, isThere: false)
-    if case .success(let vaults) = vaults, vaults.isEmpty {
+    // This may run as the system, so it must not delete a folder that somebody else has made. Its owner could
+    // let it lead to other files.
+    let isOurs = (try? WindowsFiles(owner: ServiceAccount.sid).checkFolder(WindowsService.data)) != nil
+    if case .success(let vaults) = vaults, vaults.isEmpty, isOurs {
       try? FileManager.default.removeItem(at: WindowsService.data)
     } else {
       print("What stays in \(WindowsService.data.windowsPath): all credentials, encrypted.")
