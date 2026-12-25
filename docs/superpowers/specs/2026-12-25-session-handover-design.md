@@ -1,6 +1,6 @@
 # Session handover for other browsers (v0.11.0)
 
-Draft. The test is done, the questions at the end are open. Nothing is built.
+Draft, and on hold. The test is done and nothing is built. See the decisions.
 
 ## Intent
 
@@ -37,7 +37,12 @@ Not tested: a real site, sites that block automated browsers, sessions tied to a
 - Give the agent the user agent of the Chrome that signed in.
 - Tell the user in the prompt that the session lasts until the site ends it, also after revoking.
 
-## Open questions
+## Decided with the user
 
-1. May the user allow Keycloak's cookies for one login? It is the only way for apps that keep the sign-in in memory, and opens every app in the realm.
-2. How does the agent's tool load the file without the agent reading it? A file that is only named in the reply can still be opened by the agent.
+- Keycloak's cookies are not handed over.
+- The user's own apps keep the sign-in in memory. Without those cookies the handover does not work for them, so it waits until there is an app that it helps.
+- For the user's apps, agents use the browser extension with Google Chrome. The Keycloak session stays in that profile, so the apps can ask Keycloak there.
+
+## Open question
+
+How does the agent's tool load the file without the agent reading it? A file that is only named in the reply can still be opened by the agent.
