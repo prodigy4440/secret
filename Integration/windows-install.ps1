@@ -355,13 +355,14 @@ Invoke-WebRequest -UseBasicParsing "https://github.com/prodigy4440/secret/releas
 $hash = @{ arm64 = '875e4c3c587230c01117012d5185ed98a2ca73a4a892dfbbbdb4c7fd4dac0945'; x64 = '4ad55db49132d071509963bf0a795052b0f3826a5eb52882bdffe9a6d2d55597' }[$kind]
 if ((Get-FileHash $published).Hash -ne $hash) { throw 'This is not the published installer' }
 # TEMPORARY: from which moment on does it matter?
-foreach ($moment in 0, 1, 2) {
+foreach ($moment in 0, 1, 2, 3) {
+  $long = if ($moment -eq 3) { 45 } else { 3 }
   $before = (Deleted-Later).Count
   $reply = Msi "/i $published"
   Result 'the published version installs' ($code -eq 0 -and (In-Use) -eq '0.8.3') "$reply, in use $(In-Use)"
   Remove-Item "$env:TEMP\msi.txt"
   if ($moment) {
-    $null = Look-When "$place\package\secret.exe" "@(Select-String -Path '$env:TEMP\msi.txt' -Pattern 'Doing action: InstallInitialize' -ErrorAction SilentlyContinue).Count -ge $moment" 3
+    $null = Look-When "$place\package\secret.exe" "@(Select-String -Path '$env:TEMP\msi.txt' -Pattern 'Doing action: InstallInitialize' -ErrorAction SilentlyContinue).Count -ge $(if ($moment -eq 2) { 2 } else { 1 })" $long
   }
   # With !, each line is in the log at once.
   $reply = Msi "/i $newer" '/l*v!'
@@ -370,7 +371,8 @@ foreach ($moment in 0, 1, 2) {
   Result "$moment Windows will not delete its files at the next start" ((Deleted-Later).Count -eq $before) "$before before, now: $(Deleted-Later)"
   $reply = Run "$place\package\secret.exe" '--version'
   Result "$moment they are the new ones" ($reply -eq "secret $later") $reply
-  Select-String -Path "$env:TEMP\msi.txt" -Pattern 'Doing action: (Install(Validate|Initialize|Files|Finalize)|Remove(Files|Existing))|Info 1|1903|RestartManager|RESTART MANAGER|in use|returning \d+|Executing op: File(Remove|Copy).*secret\.exe' | Select-Object -First 70 | ForEach-Object { "    msi $($_.Line)" }
+  Select-String -Path "$env:TEMP\msi.txt" -Pattern 'Doing action: (Install(Validate|Initialize|Files|Finalize)|Remove(Files|Existing))|Info 1|1903|Disallowing|RestartManager|RESTART MANAGER|in use|returning \d+|Executing op: File(Remove|Copy).*secret\.exe' | Select-Object -First 90 | ForEach-Object { "    msi $($_.Line)" }
+  if ($moment -eq 3) { "    package: $((Get-Item "$place\package\secret.exe").Length), pending: $(((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations) -join ' | '), $(Reason)"; Start-Sleep 45 }
   Start-Sleep 4
   $reply = Msi "/x $newer"
   Result "$moment it is removed" ($code -eq 0 -and (Gone)) $reply
