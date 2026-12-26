@@ -46,6 +46,8 @@ final class MCPServer {
   let files = AccessFile()
   let parent = Caller.parent
   let workspace: Workspace
+  /// The repository the workspace is in, for grants allowed with --repo. Nil outside a repo.
+  let repoScope: RepoScope?
   private var approvals = Approvals()
   private var initialized = false
   private var ready = false
@@ -61,7 +63,9 @@ final class MCPServer {
   private var stuck: (places: Places, until: TimeInterval)?
   init(store: Store) throws {
     self.store = store
-    workspace = try Workspace.current()
+    let here = try Workspace.current()
+    workspace = here
+    repoScope = GitRepo.commonDir(for: here, files: GitFiles())
   }
 
   /// The agent has to tell the user before it calls the tool, because it waits for the answer then.
@@ -132,7 +136,9 @@ final class MCPServer {
   ]
 
   private func caller() throws -> Client {
-    guard try Workspace.current() == workspace else { throw Denied("Workspace changed") }
+    guard try Workspace.current() == workspace,
+      GitRepo.commonDir(for: workspace, files: GitFiles()) == repoScope
+    else { throw Denied("Workspace changed") }
     return try store.agent(parent)
   }
 
@@ -170,8 +176,8 @@ final class MCPServer {
     if tool == "secret_list" {
       // An empty list would say that there is nothing, although the user only has to open the vault.
       if !hasLoginKeychain { _ = try places.entries() }
-      let other = places.agentRules(agent, workspace)
-      let local = Result { try files.matching(agent, workspace) }
+      let other = places.agentRules(agent, workspace, repo: repoScope)
+      let local = Result { try files.matching(agent, workspace, repo: repoScope) }
       // Grant files in this account cannot affect isolated entries, even when damaged.
       let rules = try other.rules.isEmpty ? local.get() : (try? local.get()) ?? []
       let existing = Set(try store.names()).subtracting(other.isolated)
@@ -185,7 +191,7 @@ final class MCPServer {
     }
     // Only the service keeps setup keys.
     guard tool != "secret_otp" else { throw Denied("No matching permission") }
-    let rules = try files.matching(agent, workspace)
+    let rules = try files.matching(agent, workspace, repo: repoScope)
     if tool == "secret_act" {
       return try await act(args, rules: rules, agent: agent, label: label, call: call)
     }
@@ -207,7 +213,7 @@ final class MCPServer {
       }
     }
     // The human prompt may have remained open while the caller or grant changed or expired.
-    guard try caller() == agent, try files.matching(agent, workspace).contains(rule),
+    guard try caller() == agent, try files.matching(agent, workspace, repo: repoScope).contains(rule),
       try store.policy(name) == url,
       try store.details(name).modified == modified
     else { throw Denied("Access changed") }
@@ -249,7 +255,7 @@ final class MCPServer {
     }
 
     // The prompt may have stayed open while the caller, grant or credential changed.
-    guard try caller() == agent, try files.matching(agent, workspace).contains(rule),
+    guard try caller() == agent, try files.matching(agent, workspace, repo: repoScope).contains(rule),
       try store.details(name).modified == modified
     else { throw Denied("Access changed") }
     try checkHost(of: action.url, matches: store.policy(name))
@@ -293,7 +299,7 @@ final class MCPServer {
   }
 
   private func isAllowed(_ rule: AccessRule) -> Bool {
-    (try? files.matching(rule.agent, workspace).contains(rule)) == true
+    (try? files.matching(rule.agent, workspace, repo: repoScope).contains(rule)) == true
   }
 
   /// The service checks the grant, asks for the approval and makes the web request itself.
@@ -317,7 +323,7 @@ final class MCPServer {
       how = .act(choices: choices.compactMapValues(Action.Value.init))
     }
     guard !call.isCancelled else { throw Denied("Cancelled") }
-    let use = GrantUse(grant: rule.id, agent: agent, workspace: workspace, how: how)
+    let use = GrantUse(grant: rule.id, agent: agent, workspace: workspace, repoScope: repoScope, how: how)
     var sent = false
     let reply: ServiceMessage
     do {

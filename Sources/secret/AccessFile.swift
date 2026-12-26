@@ -102,8 +102,12 @@ struct AccessFile {
     try data.write(to: file(rule.id), options: .withoutOverwriting)
   }
 
-  func matching(_ agent: Client, _ workspace: Workspace, now: Date = Date()) throws -> [AccessRule] {
-    let selected = try rules().filter { $0.agent == agent && $0.workspace == workspace && $0.active(at: now) }
+  func matching(_ agent: Client, _ workspace: Workspace, repo: RepoScope? = nil, now: Date = Date())
+    throws -> [AccessRule]
+  {
+    let selected = try rules().filter {
+      $0.agent == agent && $0.covers(workspace: workspace, repo: repo) && $0.active(at: now)
+    }
     for (index, rule) in selected.enumerated() {
       guard !selected[..<index].contains(where: rule.conflicts) else { throw Denied("Duplicate rules") }
     }

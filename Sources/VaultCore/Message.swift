@@ -147,12 +147,17 @@ package struct GrantUse: Codable, Equatable {
   package let grant: UUID
   package let agent: Client
   package let workspace: Workspace
+  /// The caller's resolved repository, for a grant allowed with --repo. Nil for an ordinary use.
+  package let repoScope: RepoScope?
   package let how: How
 
-  package init(grant: UUID, agent: Client, workspace: Workspace, how: How) {
+  package init(
+    grant: UUID, agent: Client, workspace: Workspace, repoScope: RepoScope? = nil, how: How
+  ) {
     self.grant = grant
     self.agent = agent
     self.workspace = workspace
+    self.repoScope = repoScope
     self.how = how
   }
 }

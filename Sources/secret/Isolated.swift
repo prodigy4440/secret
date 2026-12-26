@@ -268,7 +268,7 @@ final class Places {
 
   /// Active grants for `secret_list`, and every name that is isolated. Login entries stay
   /// available when the service does not answer.
-  func agentRules(_ agent: Client, _ workspace: Workspace) -> (
+  func agentRules(_ agent: Client, _ workspace: Workspace, repo: RepoScope? = nil) -> (
     rules: [AccessRule], isolated: Set<String>
   ) {
     guard let login = try? Set(store.names()), let entries = try? entries(),
@@ -279,7 +279,7 @@ final class Places {
     let usable = isolated.subtracting(login)
     return (
       rules.filter {
-        $0.agent == agent && $0.workspace == workspace && usable.contains($0.name)
+        $0.agent == agent && $0.covers(workspace: workspace, repo: repo) && usable.contains($0.name)
           && $0.active(at: Date())
       }, isolated
     )

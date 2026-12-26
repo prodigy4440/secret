@@ -43,6 +43,25 @@ final class GrantRuleTests: XCTestCase {
     }
   }
 
+  func testRepoScopeCovers() {
+    let repo = RepoScope(path: "/r/.git", device: 1, inode: 7)
+    let other = RepoScope(path: "/x/.git", device: 1, inode: 99)
+    let wsA = Workspace(path: "/wt/A", device: 1, inode: 10)
+    let wsB = Workspace(path: "/wt/B", device: 1, inode: 11)
+    func rule(_ ws: Workspace, _ scope: RepoScope?) -> AccessRule {
+      AccessRule(id: UUID(), agent: .codex, workspace: ws, name: "n", url: nil, minutes: 0, repoScope: scope)
+    }
+    // An ordinary grant covers only its exact directory, whatever repo the caller is in.
+    XCTAssertTrue(rule(wsA, nil).covers(workspace: wsA, repo: repo))
+    XCTAssertFalse(rule(wsA, nil).covers(workspace: wsB, repo: repo))
+    // A repo grant covers any directory in the same repository...
+    XCTAssertTrue(rule(wsA, repo).covers(workspace: wsB, repo: repo))
+    XCTAssertTrue(rule(wsA, repo).covers(workspace: wsA, repo: nil))  // its own dir always works
+    // ...but not an unrelated repo, and not when the caller's repo could not be resolved.
+    XCTAssertFalse(rule(wsA, repo).covers(workspace: wsB, repo: other))
+    XCTAssertFalse(rule(wsA, repo).covers(workspace: wsB, repo: nil))
+  }
+
   func testExpiryBoundaries() throws {
     let rule = try samples.grant()
     XCTAssertFalse(rule.active(at: start.addingTimeInterval(-1)))

@@ -103,6 +103,16 @@ package struct AccessRule: Codable, Hashable {
   package static let lifetime: ClosedRange<TimeInterval> = 3600...(90 * 86400)
   package static let shortLifetime: TimeInterval = 30 * 86400
 
+  /// Whether this grant applies to a caller in `workspace` whose repository resolved to `repo`. An
+  /// ordinary grant matches only its exact directory. A `--repo` grant also matches any directory whose
+  /// repository identity equals its own, so sibling worktrees share it. `repo` is nil when the caller is
+  /// in no repository or the worktree link did not verify, so repo matching then fails closed.
+  package func covers(workspace: Workspace, repo: RepoScope?) -> Bool {
+    if self.workspace == workspace { return true }
+    if let repoScope, let repo, repoScope == repo { return true }
+    return false
+  }
+
   /// A credential can have one normal grant, plus any number of differently named actions.
   package func conflicts(with other: AccessRule) -> Bool {
     agent == other.agent && workspace == other.workspace && name == other.name

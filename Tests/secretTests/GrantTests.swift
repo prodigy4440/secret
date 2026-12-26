@@ -140,6 +140,26 @@ final class GrantTests: XCTestCase {
     }
   }
 
+  func testRepoScopeMatchesSiblingWorktrees() throws {
+    let repo = RepoScope(path: "/r/.git", device: 1, inode: 7)
+    let base = try samples.grant()
+    let scoped = AccessRule(
+      id: base.id, agent: base.agent, workspace: base.workspace, name: base.name, url: base.url,
+      minutes: base.minutes, kind: base.kind, fields: base.fields, action: base.action,
+      created: base.created, expires: base.expires, repoScope: repo)
+    try file.insert(scoped)
+    let sibling = Workspace(path: "/work/sibling", device: 9, inode: 9)
+    // A sibling worktree of the same repository matches.
+    XCTAssertEqual(try file.matching(.codex, sibling, repo: repo, now: start), [scoped])
+    // No repo resolved, or a different repo: no match (fail closed).
+    XCTAssertEqual(try file.matching(.codex, sibling, repo: nil, now: start), [])
+    XCTAssertEqual(
+      try file.matching(.codex, sibling, repo: RepoScope(path: "/x/.git", device: 1, inode: 1), now: start),
+      [])
+    // The grant's own directory still matches even without a resolved repo.
+    XCTAssertEqual(try file.matching(.codex, base.workspace, repo: nil, now: start), [scoped])
+  }
+
   func testMatchingSkipsExpiredGrants() throws {
     let rule = try samples.grant()
     try file.insert(rule)
