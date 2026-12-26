@@ -57,20 +57,25 @@ final class AllowTests: XCTestCase {
       name: "app/dev/key", url: action.url, minutes: 0, kind: .action, action: action,
       created: Date(timeIntervalSince1970: 1_800_000_000),
       expires: Date(timeIntervalSince1970: 1_800_086_400))
+    #if os(macOS)
+      let agent = "codex (verified)"
+    #else
+      let agent = "codex (unverified)"
+    #endif
     XCTAssertEqual(
       rule.actPrompt("count=2, service=web"),
       "Run restart-staging with count=2, service=web: POST api.example.com/restart"
-        + " using app/dev/key for codex in /work/app")
+        + " using app/dev/key for \(agent) in /work/app")
     XCTAssertEqual(
       rule.actPrompt(""),
-      "Run restart-staging: POST api.example.com/restart using app/dev/key for codex in /work/app")
+      "Run restart-staging: POST api.example.com/restart using app/dev/key for \(agent) in /work/app")
     XCTAssertTrue(rule.approval.contains("run restart-staging"), rule.approval)
     for part in ["codex", "app/dev/key", "/work/app", "2027-01-16", action.review] {
       XCTAssertTrue(rule.reviewText.contains(part), part)
     }
     XCTAssertTrue(
       rule.reviewText.hasPrefix(
-        "Action: restart-staging\nSends: POST https://api.example.com/restart\nAgent: codex\n"))
+        "Action: restart-staging\nSends: POST https://api.example.com/restart\nAgent: \(agent)\n"))
     let data = try JSONEncoder().encode(rule.summary(at: rule.created!))
     let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
     XCTAssertEqual(json["action"] as? String, "restart-staging")
