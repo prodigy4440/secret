@@ -538,7 +538,7 @@ def agents():
     expect("broker", '"method":"GET"', a.run("secret broker site/token", status=0).replace(" ", ""))
     expect("it is never shown", "Broker-only entry", a.run("secret get site/token", status=1))
     a.run("mkdir -p project && cd project", status=0)
-    allowed = expect("an agent can be shown a name", ["codex (agent not verified)", "Allowed "], a.run(
+    allowed = expect("an agent can be shown a name", ["codex (unverified)", "Allowed "], a.run(
         "secret access allow codex site/token", status=0))
     expect("no approval for later uses too", "every use by an agent needs its own approval", a.run(
         "secret access allow codex site/token --fetch method --minutes 5", status=1))
@@ -594,7 +594,7 @@ def approving(a, codex):
     fetch = {"tool": "secret_fetch", "name": "site/token"}
     begins = ("Waiting for the request of an agent.", lambda: codex.start(**fetch))
 
-    shown = expect("secret approve waits for an agent", ["codex (agent not verified)", "Read method from", "/project",
+    shown = expect("secret approve waits for an agent", ["codex (unverified)", "Read method from", "/project",
                                                          "Nobody can check which program", "Approved."],
                    b.run("secret approve", begins, yes, status=0))
     used("the agent gets the field", codex.answer(), '"fields":{"method":"GET"}', 1)

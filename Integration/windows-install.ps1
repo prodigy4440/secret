@@ -235,7 +235,7 @@ Push-Location $project
 $reply = Run $secret 'access allow claude made-up/site --broker --minutes 5'
 Result 'an agent gets nothing for a while' ($code -eq 1 -and $reply -match 'every use by an agent') $reply
 Ask 'an agent may check one credential' 'Allowed' 'access allow claude made-up/site --broker' { Types }
-Result 'the screen said who, and that nobody checked it' ($seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site') $seen
+Result 'the screen said who, and that nobody checked it' ($seen -match 'claude \(unverified\)' -and $seen -match 'made-up/site') $seen
 Set-Content -Encoding ASCII change.json "{`"name`":`"restart`",`"method`":`"POST`",`"url`":`"$url/restart`",`"body`":{`"made`":`"up`"}}"
 Ask 'a change can be refused' 'Cancelled' 'access allow claude made-up/site --action change.json' { Person 'question'; $null = Person "click $cancel" }
 Result 'after all of it was shown' ($seen -match 'Action: restart' -and $seen -match '"made"') $seen
@@ -248,7 +248,7 @@ $seen = Person 'question'
 $null = Types
 $reply = Hears $agent
 Result 'a use is approved on the separate screen' ($reply -match 'HTTP 2xx' -and (Asked 'GET /') -eq 3) $reply
-Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
+Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(unverified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
 Calls $agent 'secret_check' 'made-up/one'
 $reply = Hears $agent
 Result 'nothing else is for it' ($reply -match 'access_denied' -and (Person 'shown') -eq 'Default') $reply
@@ -273,7 +273,7 @@ $before = Asked 'POST /restart'
 $null = Types
 $reply = Hears $agent
 Result 'a change is approved on the separate screen' ($reply -match 'succeeded' -and $before -eq 0 -and (Asked 'POST /restart') -eq 1) $reply
-Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'Run restart: POST localhost:\d+/restart using made-up/site for claude \(agent not verified\)') $seen
+Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'Run restart: POST localhost:\d+/restart using made-up/site for claude \(unverified\)') $seen
 Result 'no question that was cancelled or refused reached the website' ((Asked 'GET /') -eq 3) "$(Asked 'GET /')"
 # The website accepted the value above, so this looks for the right one.
 Result 'no agent ever got the value' ($heard -match 'HTTP 2xx' -and -not $heard.Contains($token)) ''

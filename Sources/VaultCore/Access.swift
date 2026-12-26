@@ -141,7 +141,9 @@ package enum GrantFormat {
 
   package static func encode(_ rule: AccessRule) throws -> Data {
     guard rule.created != nil, rule.expires != nil else { throw Failure("New grants must expire") }
-    return try JSONEncoder().encode(Envelope(version: 3, grant: rule))
+    // Only a repo-scoped grant needs version 3; an ordinary one stays version 2, which an older
+    // version still reads. A repo grant has a key an older version does not know, so it refuses it.
+    return try JSONEncoder().encode(Envelope(version: rule.repoScope == nil ? 2 : 3, grant: rule))
   }
 
   /// Whether a file that cannot be used now could still allow access to `name`, for example with a newer

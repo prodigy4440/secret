@@ -110,11 +110,13 @@ final class GrantTests: XCTestCase {
     XCTAssertEqual(try GrantFormat.decode(data), scoped)
     XCTAssertEqual(try GrantFormat.decode(data).repoScope, scope)
 
-    // A v2 grant (no repoScope) still decodes, with repoScope nil.
+    // An ordinary grant stays version 2 with no repoScope key, so an older version still reads it.
     let plain = try samples.grant()
-    let v2Json = String(decoding: try GrantFormat.encode(plain), as: UTF8.self)
-      .replacingOccurrences(of: "\"version\":3", with: "\"version\":2")
-    let decoded = try GrantFormat.decode(Data(v2Json.utf8))
+    let plainData = try GrantFormat.encode(plain)
+    let plainJson = String(decoding: plainData, as: UTF8.self)
+    XCTAssertTrue(plainJson.contains("\"version\":2"), plainJson)
+    XCTAssertFalse(plainJson.contains("repoScope"), plainJson)
+    let decoded = try GrantFormat.decode(plainData)
     XCTAssertNil(decoded.repoScope)
     XCTAssertEqual(decoded, plain)
   }
