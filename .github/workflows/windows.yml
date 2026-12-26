@@ -2,6 +2,9 @@ name: Windows
 # Builds, attacks and packages the part for Windows. ci.yml runs it. Nothing here publishes anything.
 on:
   workflow_call:
+  # TEMPORARY: checks this branch without a pull request.
+  push:
+    branches: [feat/v0.8.4-windows-fixes]
 
 permissions:
   contents: read
