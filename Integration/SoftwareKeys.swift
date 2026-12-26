@@ -24,6 +24,10 @@ package enum Platform {
   private static var hosts: [ServiceHost] = []
 
   /// A pretend website, controlled by files that the test and the service can both reach.
+  package static let browserHelper = CommandLine.arguments[0]
+  /// Tests start the helper themselves.
+  package static func checkBrowser() throws {}
+
   package static let web: Web = {
     let folder =
       setting["FIXTURE_SERVICE"].map {

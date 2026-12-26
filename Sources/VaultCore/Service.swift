@@ -131,6 +131,8 @@ package final class Service: @unchecked Sendable {
   /// Called when there is something that has to end when the user leaves. Then `checkPresence` has to be
   /// called every few seconds, until it returns false.
   package var watch: (() -> Void)?
+  /// The browsers that are connected now.
+  var links: [Peer: BrowserLink] = [:]
   /// Web requests under way for each user.
   var running: [UserID: Int] = [:]
   /// Changes that are on their way to a website, by attempt.
@@ -314,6 +316,7 @@ package final class Service: @unchecked Sendable {
     backups[peer] = nil
     changes[peer] = nil
     shown[peer] = nil
+    drop(browser: peer)
     // What an administrator did for a user on this connection has that user's number.
     if peer.uid == 0 {
       for other in pending.keys where other.connection == peer.connection { refuse(other) }
@@ -388,7 +391,7 @@ package final class Service: @unchecked Sendable {
   /// large numbers after one approval. Everything else needs a new answer.
   private static func isKeptEnough(_ message: ClientMessage) -> Bool {
     switch message {
-    case .status, .waiting, .cancel, .agentRequests, .forAgent(_, .waiting), .request(.list),
+    case .status, .waiting, .cancel, .agentRequests, .forAgent(_, .waiting), .browser, .request(.list),
       .request(.grants), .request(.history), .request(.add),
       .request(.reopen), .request(.verify):
       return true
@@ -549,6 +552,10 @@ package final class Service: @unchecked Sendable {
         .change(ProposedChange(action: proposed.change.action, code: code, replaced: proposed.replaced)))
     case .confirm(let uid, let code): return .now(try confirm(code, for: uid, from: peer))
     case .asUser: throw Failure("Unsupported message")
+    case .browser(let message):
+      // Elsewhere, nothing shows yet that a browser has started the helper.
+      guard computer.usesTouchID else { throw Failure("Browsers can only be connected on a Mac for now") }
+      return try answer(message, from: peer)
     case .request(.propose(let change)):
       // On a Mac the verified `secret` proposes for itself. Elsewhere the user's half is not trusted to.
       guard computer.usesTouchID else {
@@ -573,6 +580,10 @@ package final class Service: @unchecked Sendable {
       // First of all, so that no answer comes before it.
       try saveAlert(about: request, from: peer)
       try vault.checkReady(for: request, uid: peer.uid)
+      if case .openInBrowser(let login, let browser) = request {
+        try checkNames(request)
+        return try openPage(request, login: login, in: browser, from: peer)
+      }
       if let reply = try answer(request, from: peer) { return .now(reply) }
       return .now(try ask(request, from: peer))
     }
@@ -884,6 +895,12 @@ package final class Service: @unchecked Sendable {
       }
     case .defaultLimits: return .limits(try vault.defaultLimits(uid: peer.uid))
     case .ways: return try waysReply(uid: peer.uid)
+    case .browsers: return try browsers(uid: peer.uid)
+    case .removeBrowser(let name):
+      return try logged(request, uid: peer.uid) {
+        try removeBrowser(name, uid: peer.uid)
+        return .done
+      }
     case .notices: return .notices(try vault.notices(uid: peer.uid))
     case .alerts:
       let alerts = try vault.alerts(uid: peer.uid)
@@ -1069,7 +1086,7 @@ package final class Service: @unchecked Sendable {
   /// Checked before anything is stored, shown or logged.
   private func checkNames(_ request: ServiceRequest) throws {
     switch request {
-    case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts, .forgetOld: return
+    case .check, .use, .setDefault, .clearNotices, .decoys, .clearAlerts, .forgetOld, .pairBrowser: return
     case .export(let login, _, let path):
       guard (0...1_000_000).contains(login), !hasHiddenText(path),
         isFullPath(path) || path == ServiceRequest.desktopKeyring
@@ -1251,7 +1268,7 @@ package final class Service: @unchecked Sendable {
     }
   }
 
-  private static func nonce() -> Data {
+  static func nonce() -> Data {
     var generator = SystemRandomNumberGenerator()
     return Data((0..<32).map { _ in UInt8.random(in: 0...255, using: &generator) })
   }
@@ -1539,9 +1556,10 @@ package final class Service: @unchecked Sendable {
     case .clearAlerts:
       try vault.checkModern(uid: uid)
       guard try !vault.alerts(uid: uid).isEmpty else { throw Failure("No alerts to clear") }
+    case .pairBrowser(let name, let key): try checkPairing(name, key: key, uid: uid)
     case .list, .add, .finishMove, .reopen, .verify, .exportValue, .history, .grants, .revoke, .settle,
       .propose, .downgradePlan, .leftBehind, .cancelDowngrade, .defaultLimits, .ways, .expire,
-      .notices, .addDecoy, .alerts, .lock:
+      .notices, .addDecoy, .alerts, .lock, .browsers, .removeBrowser, .openInBrowser:
       throw Failure("Unexpected approval")
     }
   }
@@ -1938,8 +1956,10 @@ package final class Service: @unchecked Sendable {
     switch waiting.request {
     case .list, .add, .finishMove, .reopen, .verify, .history, .grants, .revoke, .settle, .broker,
       .exportValue, .propose, .downgradePlan, .leftBehind, .cancelDowngrade,
-      .defaultLimits, .ways, .expire, .notices, .addDecoy, .alerts, .lock:
+      .defaultLimits, .ways, .expire, .notices, .addDecoy, .alerts, .lock, .browsers, .removeBrowser,
+      .openInBrowser:
       throw Failure("Unexpected approval")
+    case .pairBrowser(let name, let key): try pair(name, key: key, uid: uid)
     case .limit(_, let limits):
       let programs = waiting.entries[0].limits.programs
       try save(values[0], limits: Limits(mode: limits.mode, minutes: limits.minutes, programs: programs))
@@ -2202,8 +2222,9 @@ extension ServiceRequest {
     case .list, .check, .history, .grants, .revoke, .settle, .use, .export, .propose, .forgetOld,
       .downgradePlan, .leftBehind, .cancelDowngrade, .setDefault, .defaultLimits, .ways, .notices,
       .clearNotices, .decoys, .alerts, .clearAlerts,
-      .lock:
+      .lock, .browsers, .pairBrowser, .removeBrowser:
       return []
+    case .openInBrowser(let login, _): return [Login(name: login).password]
     case .allow(let rule): return [rule.name]
     case .read(let names, _), .moveIn(let names, _): return names
     case .rename(let name, let to): return existing ? [name] : [name, to]
@@ -2245,7 +2266,8 @@ extension ServiceRequest {
       .verify, .downgradePlan, .leftBehind, .add, .delete, .deleteDamaged, .rename, .describe, .rotate,
       .setUsername, .setSites, .renameLogin, .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle,
       .propose, .forgetOld, .cancelDowngrade, .limit, .allowPrograms, .setDefault, .defaultLimits, .ways,
-      .expire, .notices, .clearNotices, .addDecoy, .decoys, .alerts, .clearAlerts, .lock, .moveIn:
+      .expire, .notices, .clearNotices, .addDecoy, .decoys, .alerts, .clearAlerts, .lock, .moveIn, .browsers,
+      .pairBrowser, .removeBrowser, .openInBrowser:
       return nil
     }
   }
@@ -2265,7 +2287,8 @@ extension ServiceRequest {
     switch self {
     // A move out deletes the original only with `finishMove`.
     case .list, .history, .grants, .check, .compare, .export, .exportValue, .read, .code, .broker,
-      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .ways, .notices, .decoys, .alerts, .lock:
+      .reopen, .verify, .downgradePlan, .leftBehind, .defaultLimits, .ways, .notices, .decoys, .alerts, .lock,
+      .browsers, .openInBrowser:
       return false
     case .use(let use):
       if case .act = use.how { return true }
@@ -2273,7 +2296,7 @@ extension ServiceRequest {
     case .add, .delete, .deleteDamaged, .rename, .describe, .rotate, .setUsername, .setSites, .renameLogin,
       .deleteLogin, .protect, .finishMove, .allow, .revoke, .settle, .propose, .forgetOld,
       .cancelDowngrade, .limit, .allowPrograms, .setDefault, .expire, .clearNotices, .addDecoy, .clearAlerts,
-      .moveIn:
+      .moveIn, .pairBrowser, .removeBrowser:
       return true
     }
   }
@@ -2389,6 +2412,14 @@ extension ServiceRequest {
     case .code: return "otp"
     case .setUsername: return "username"
     case .setSites: return "addresses"
+    case .browsers: return "list"
+    case .pairBrowser(let name, _): return "browser-pair/\(name)"
+    case .removeBrowser(let name):
+      // Any program can ask for this, with any text.
+      let isName = name.map { (try? Browser.check(name: $0)) != nil } ?? false
+      return "browser-remove/" + (isName ? name! : name == nil ? "all" : "unknown")
+    case .openInBrowser(_, let name):
+      return "browser-check/" + ((try? Browser.check(name: name)) != nil ? name : "unknown")
     case .delete, .deleteDamaged, .deleteLogin: return "delete"
     case .rename, .renameLogin: return "rename"
     case .describe: return "describe"
@@ -2502,6 +2533,8 @@ extension ServiceRequest {
     case .describe(_, let text): return "describe \(list) as \"\(Self.short(text))\""
     case .setUsername(_, ""): return "remove the username of \(list)"
     case .setUsername(_, let text): return "change the username of \(list) to \"\(Self.short(text))\""
+    case .pairBrowser(let name, _):
+      return "connect the browser profile that you clicked, as \"\(name)\", to open the sites of your logins"
     case .setSites(_, nil): return "remove the addresses of \(list)"
     case .setSites(_, let sites?): return "let \(list) be filled in only at \(sites.text)"
     case .renameLogin(let from, let to, _): return "rename the login \(from) to \(to)"
@@ -2510,6 +2543,7 @@ extension ServiceRequest {
     case .rotate: return "replace the value of \(list)"
     case .protect(_, "touch"): return "let \(list) be used with approval"
     case .protect(_, let rule): return "let \(list) be used only for \(rule)"
+    case .browsers, .removeBrowser, .openInBrowser: return "use a browser"
     }
   }
 

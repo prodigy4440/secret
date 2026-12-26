@@ -82,6 +82,11 @@ struct Completion {
     case ("vault", 1...2) where args[0] == "default": return modes(Array(args.dropFirst()))
     case ("notices", 0): return ["--clear"]
     case ("decoy", 0): return ["add", "clear", "list"]
+    case ("browser", 0) where hasLoginKeychain: return ["check", "install", "list", "pair", "remove"]
+    case ("browser", 1) where args == ["pair"]: return ["--name"]
+    case ("browser", 1) where args == ["remove"]: return ["--all"]
+    case ("browser", 1) where args == ["check"]: return try Self.safe(logins())
+    case ("browser", 2) where args[0] == "check": return ["--browser"]
     case ("validate", 0): return try profiles()
     case ("doctor", 0), ("review", 0): return ["--json"]
     case ("version", 0): return ["--check", "--json"]

@@ -42,7 +42,7 @@ SHELLS = {
     "zsh": (["/bin/zsh", "-f", "-i"], "bindkey -e; autoload -Uz compinit; compinit -u -D; "),
 }
 CASES = [
-    ("secret bro\t", ["secret", "broker"]),
+    ("secret brok\t", ["secret", "broker"]),
     ("secret get fixture/d\t", ["secret", "get", "fixture/dev"]),
     ("secret run --env KEY=fixture/d\t", ["secret", "run", "--env", "KEY=fixture/dev"]),
     ("secret run --cl\t--ke\tMADEUP_K\t--env KEY=fixture/d\t",

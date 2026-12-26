@@ -323,7 +323,9 @@ extension ServiceRequest {
     // A new entry under a name that is taken touches nothing. The content of a damaged one is not known.
     case .list, .add, .addDecoy, .deleteDamaged, .history, .grants, .revoke, .settle, .propose, .forgetOld,
       .downgradePlan, .cancelDowngrade, .leftBehind, .setDefault, .defaultLimits, .ways, .notices,
-      .clearNotices, .decoys, .alerts, .clearAlerts, .lock, .check:
+      .clearNotices, .decoys, .alerts, .clearAlerts, .lock, .check, .browsers, .pairBrowser, .removeBrowser,
+      // Only a login with addresses, which a decoy never has, gets any further.
+      .openInBrowser:
       return false
     }
   }

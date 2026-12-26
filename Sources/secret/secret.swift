@@ -63,6 +63,11 @@ let usage = """
   secret login edit NAME --username TEXT | rename OLD NEW | delete NAME --yes
   secret login edit NAME --start HTTPS_URL [--sign-in HTTPS_URL]...
                                          Where the password may be filled in. --start "" removes it
+  \(mac("secret browser install                 Let Chrome start secret, and say how to add the extension"))\
+  \(mac("secret browser pair --name NAME        Connect one browser profile, after you click the extension there"))\
+  \(mac("secret browser list | remove NAME | remove --all"))\
+  \(mac("secret browser check LOGIN --browser NAME"))\
+  \(mac("                                       Open the start page of a login and say what is there. Fills in nothing"))\
   secret info NAME | rename OLD NEW
   secret copy NAME | pick [QUERY]       Clipboard expires after 30s
   secret import FILE PREFIX [--apply]    Preview by default, never overwrite
@@ -176,6 +181,12 @@ struct CLI {
   }
 
   static func run(_ args: [String]) async throws {
+    #if os(macOS)
+      // A browser starts it like this. Its output is only for the extension.
+      if let origin = args.first, origin.hasPrefix("chrome-extension://") {
+        return try BrowserHelper.serve(origin)
+      }
+    #endif
     // Runs without a store, because parts of it run as root or as the service account.
     if args.first == "service" {
       defer { Places(Store()).mentionAlerts() }

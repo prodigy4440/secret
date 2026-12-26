@@ -946,6 +946,31 @@ def addresses_of_logins():
     file.unlink()
 
 
+def browsers():
+    reset()
+    add_login()
+    if PLAIN:
+        run("browser", "list", ok=False)
+        return
+    assert "No browser is connected" in run("browser", "list")
+    for args in ([], ["pair"], ["pair", "work"], ["check", "site"], ["remove"], ["list", "x"]):
+        run("browser", *args, ok=False)
+    assert "Use a name" in run("browser", "pair", "--name", "a b", ok=False)
+    assert "no browser called home" in run("browser", "remove", "home", ok=False)
+    assert "Removed every browser" in run("browser", "remove", "--all")
+    assert "no addresses" in run("browser", "check", "site", "--browser", "work", ok=False)
+    run("login", "edit", "site", "--start", "https://app.example.com/")
+    out = run("browser", "check", "site", "--browser", "work", ok=False)
+    assert "no browser called work" in out and "Service prompt" not in out, out
+    assert "not installed" in run("browser", "list", service=None, ok=False)
+    # Only the extension with the right ID may start the helper, and it ends with its browser.
+    run("chrome-extension://" + "a" * 32 + "/", ok=False)
+    helper = subprocess.run(
+        [program, "chrome-extension://fpcgbpjmeejhhickcpdbenjmnndaafpb/"], input=b"", capture_output=True,
+        env={**os.environ, "FIXTURE_STORE": str(store), "FIXTURE_SERVICE": str(vault)}, timeout=15)
+    assert helper.returncode == 0 and helper.stdout == b"", helper
+
+
 def both_names_for_the_keychain():
     words = [("passphrase: ", "correct horse battery\n")] * 2
     for option, place in (("--login", "login"), ("--keychain", "keychain")):
@@ -2692,7 +2717,7 @@ for check in (reviewing, one_change_at_a_time, exact_bytes, rule_changed_before_
               partial_backups_are_refused, restoring_beside_problems, damaged_copy_with_login_copy, partial_moves, old_access_stays_removed,
               refused_before_moving, copying, adding_and_showing_codes, codes_are_not_passwords, refused_setup_keys,
               logins, adding_logins_carefully, logins_that_are_not,
-              usernames_are_not_lost, addresses_of_logins, both_names_for_the_keychain,
+              usernames_are_not_lost, addresses_of_logins, browsers, both_names_for_the_keychain,
               backing_up_logins, backups_keep_modes, backups_keep_programs, interrupted_restores,
               modes_and_notices, allowed_programs, decoys_and_alerts, backups_keep_decoys,
               existing_names_get_no_advice_from_decoys):

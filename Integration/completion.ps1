@@ -4,7 +4,7 @@ $env:MADEUP_KEEP = 'x'
 secret completions powershell | Out-String | Invoke-Expression
 
 $cases = @(
-  @('secret bro', 'secret broker'),
+  @('secret brok', 'secret broker'),
   @('secret get fixture/d', 'secret get fixture/dev'),
   @('secret get ', 'secret get fixture/broker'),
   @('secret run --env KEY=fixture/d', 'secret run --env KEY=fixture/dev'),

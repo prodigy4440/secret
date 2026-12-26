@@ -76,12 +76,15 @@ final class Places {
     }
     hasAsked = true
     switch request {
-    case .list, .grants, .history, .notices, .defaultLimits, .ways, .decoys, .clearAlerts: break
+    case .list, .grants, .history, .notices, .defaultLimits, .ways, .decoys, .clearAlerts, .browsers,
+      .openInBrowser:
+      break
     default: saved = nil
     }
     // A website may take up to 30 seconds.
     let usual = client.seconds
     if request.usesWeb { client.seconds = max(usual, 45) }
+    if case .openInBrowser = request { client.seconds = max(usual, Service.pageSeconds + 10) }
     defer { client.seconds = usual }
     return try client.perform(
       request,
@@ -569,7 +572,7 @@ final class Places {
   static let noLoginKeychain = Failure("Only a Mac has a login Keychain")
 
   /// Decoys need the encrypted vault.
-  private static let commands = known.union(Platform.sealing ? ["decoy"] : [])
+  private static let commands = known.union(Platform.sealing ? ["browser", "decoy"] : [])
   private static let known: Set = [
     "access", "add", "backup", "broker", "copy", "delete", "edit", "generate", "get", "import",
     "info", "lock", "login", "move", "notices", "otp", "pick", "protect", "rename", "restore", "rotate",
@@ -589,7 +592,9 @@ final class Places {
     let showsLogin =
       args[0] == "login" && !["add", "delete", "edit", "rename"].contains(args.dropFirst().first)
     guard !Self.reading.contains(args[0]), !preview, !showsCode, !showsLogin,
-      args.prefix(2) != ["access", "list"], args[0] != "decoy" || args.dropFirst().first == "add"
+      args.prefix(2) != ["access", "list"], args[0] != "decoy" || args.dropFirst().first == "add",
+      // Changes no credential, and can wait minutes for the user or a page.
+      args[0] != "browser"
     else { return }
     try ChangeLock.take()
     changing = true
@@ -632,7 +637,7 @@ final class Places {
       return (nil, false)
     }
     if case .none = service {
-      guard !["decoy", "lock", "notices", "vault"].contains(command) else {
+      guard !["browser", "decoy", "lock", "notices", "vault"].contains(command) else {
         throw Failure("The service is not installed. Run secret service install")
       }
       return (args, login)
@@ -754,6 +759,9 @@ final class Places {
       return (true, args)
     case ("decoy", _):
       try decoy(Array(args.dropFirst()))
+      return (true, args)
+    case ("browser", _):
+      try browser(Array(args.dropFirst()))
       return (true, args)
     case ("rotate", 2):
       guard try isIsolated(name) else { break }

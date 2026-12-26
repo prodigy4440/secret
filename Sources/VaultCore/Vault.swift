@@ -616,6 +616,18 @@ package struct Vault: Sendable {
 
   func checkModern(uid: UserID) throws { _ = try modern(uid) }
 
+  func browsers(uid: UserID) throws -> [Browser] {
+    let vault = try modern(uid)
+    do { return try vault.browsers() } catch is NeedsNewerVersion {
+      throw Failure("The list of browsers was saved by a newer version of secret")
+    } catch is Damaged {
+      throw Failure(
+        "The list of browsers is damaged. Run secret browser remove --all, then connect them again")
+    }
+  }
+
+  func save(_ browsers: [Browser], uid: UserID) throws { try modern(uid).save(browsers) }
+
   // MARK: Keys and history
 
   package func enroll(_ keys: UserKeys, uid: UserID) throws {

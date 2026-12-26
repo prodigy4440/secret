@@ -404,10 +404,11 @@ refuse "agent access ended" grep -q moving/kept "$work/output"
 check "v0.7.0 deletes one" isolated delete moving/later --yes
 check "and adds one" isolated generate moving/seven
 # As from a release. The link to the approved program must stay one.
-mkdir -p "$work/new release/skills/secret"
+mkdir -p "$work/new release/skills/secret" "$work/new release/extension"
 cp "$secret" "$work/new release/secret"
 cp install-binary.sh "$work/new release/install.sh"
 cp skills/secret/SKILL.md "$work/new release/skills/secret/"
+cp extension/manifest.json extension/background.js "$work/new release/extension/"
 if printf 'yes\n' | "$work/new release/install.sh" > "$work/output" 2>&1 && says "moving/later"; then
   ok "install.sh updates the service, naming what v0.7.0 no longer had"
 else bad "install.sh updates the service, naming what v0.7.0 no longer had"; fi
