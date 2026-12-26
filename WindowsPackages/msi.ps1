@@ -115,12 +115,15 @@ $wrong = if ($Architecture -eq 'x64') { '%PROCESSOR_ARCHITECTURE="ARM64" AND NOT
 Table 'InstallExecuteSequence' 1 'Action text!, Condition text, Sequence int' @(
   @('Arm', $wrong, 20), @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
   @('CostFinalize', '', 1000), @('InstallValidate', '', 1400), @('InstallInitialize', '', 1500),
-  # Part of the change, so that the earlier version comes back if this one fails.
-  @('RemoveExistingProducts', '', 1501),
   @('ProcessComponents', '', 1600), @('UnpublishFeatures', '', 1800),
   # Not when a newer version only takes its place.
   @('Before', 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE', 3400),
-  @('RemoveFiles', '', 3500), @('InstallFiles', '', 4000), @('RegisterUser', '', 6000), @('RegisterProduct', '', 6100),
+  @('RemoveFiles', '', 3500), @('InstallFiles', '', 4000),
+  # Now the earlier version goes, but not the files that this one has too. If it went first, another program that has
+  # one of them open would make Windows delete the file at the next start, and that would be the new one by then.
+  # It is still part of the change, so that the earlier version comes back if this one fails.
+  @('InstallExecute', '', 4010), @('RemoveExistingProducts', '', 4020),
+  @('RegisterUser', '', 6000), @('RegisterProduct', '', 6100),
   @('PublishFeatures', '', 6300), @('PublishProduct', '', 6400),
   # The last ones, so that little can fail afterwards.
   @('Undo', 'NOT REMOVE', 6450), @('After', 'NOT REMOVE', 6500), @('InstallFinalize', '', 6600))
