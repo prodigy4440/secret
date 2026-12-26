@@ -274,22 +274,45 @@ static HANDLE new_job(DWORD flags, uint64_t memory) {
   return NULL;
 }
 
+/// What the command may inherit: only what it reads and writes. Windows takes none that is missing, and none twice.
+static DWORD inherited(const STARTUPINFOW *how, HANDLE list[3]) {
+  const HANDLE all[] = {how->hStdInput, how->hStdOutput, how->hStdError};
+  DWORD count = 0;
+  for (int i = 0; i < 3; i++) {
+    if (!all[i] || all[i] == INVALID_HANDLE_VALUE) continue;
+    if ((count > 0 && list[0] == all[i]) || (count > 1 && list[1] == all[i])) continue;
+    // Also fails for one that was closed.
+    if (SetHandleInformation(all[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) list[count++] = all[i];
+  }
+  return count;
+}
+
 uint32_t win_run(win_text program, uint16_t *command, const uint16_t *environment, uint32_t *code) {
-  STARTUPINFOW how = {
-    .cb = sizeof how, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = stream_handle(win_input),
-    .hStdOutput = stream_handle(win_output), .hStdError = stream_handle(win_errors)};
+  uint8_t space[256];
+  SIZE_T size = sizeof space;
+  HANDLE handles[3];
+  STARTUPINFOEXW how = {
+    .StartupInfo = {
+      .cb = sizeof how, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = stream_handle(win_input),
+      .hStdOutput = stream_handle(win_output), .hStdError = stream_handle(win_errors)},
+    .lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)space};
   PROCESS_INFORMATION made;
-  DWORD result;
-  SetHandleInformation(how.hStdInput, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-  SetHandleInformation(how.hStdOutput, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-  SetHandleInformation(how.hStdError, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-  if (!CreateProcessW(
-        TEXT16(program), (wchar_t *)command, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-        (void *)environment, NULL, &how, &made)) return failed();
+  DWORD result, count = inherited(&how.StartupInfo, handles);
+  if (!InitializeProcThreadAttributeList(how.lpAttributeList, 1, 0, &size)) return failed();
+  // Windows takes no empty list, and without one the command would inherit everything.
+  BOOL is_made = (count == 0 || UpdateProcThreadAttribute(
+      how.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, count * sizeof *handles, NULL, NULL))
+    && CreateProcessW(
+      TEXT16(program), (wchar_t *)command, NULL, NULL, count > 0,
+      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, (void *)environment, NULL,
+      &how.StartupInfo, &made);
+  uint32_t error = is_made ? 0 : failed();
+  DeleteProcThreadAttributeList(how.lpAttributeList);
+  if (error) return error;
   // On a Mac, the program takes the place of this one, so ending the one ends the other.
   HANDLE job = new_job(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, 0);
   if (job) AssignProcessToJobObject(job, made.hProcess);
-  uint32_t error = ResumeThread(made.hThread) == (DWORD)-1 ? failed() : 0;
+  if (ResumeThread(made.hThread) == (DWORD)-1) error = failed();
   CloseHandle(made.hThread);
   if (error) TerminateProcess(made.hProcess, 1);
   WaitForSingleObject(made.hProcess, INFINITE);
