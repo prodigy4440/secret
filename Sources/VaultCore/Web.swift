@@ -18,6 +18,23 @@ extension Web {
         fetch: { try await Broker().fetch($0, token: $1, statusOnly: $2) },
         send: { try await Sender().send($0, method: $1, body: $2, token: $3) })
     }
+
+    /// A hardened token-less GET for the public release check: one HTTPS address, no credential, no
+    /// redirect, capped at 1 MiB, refused when the environment is unsafe. It carries nothing secret, so
+    /// it needs no service round trip; only a Mac, whose network code obeys the limits, uses it.
+    package static func publicGet(_ url: URL, seconds: TimeInterval = 20) async throws -> Data {
+      guard isSafe() else { throw Failure("Variables for a proxy or for certificates are set") }
+      var request = URLRequest(url: url)
+      request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+      let exchange = Exchange()
+      let error = await exchange.run(request, protocols: [], seconds: seconds)
+      guard let status = exchange.status, (200..<300).contains(status) else {
+        throw error ?? Failure("Request rejected")
+      }
+      guard let body = exchange.body else { throw Failure("Response exceeds 1 MiB") }
+      if let error { throw error }
+      return body
+    }
   #endif
 
   /// Variables that Swift's network code outside a Mac can obey, depending on how it was built. They choose
