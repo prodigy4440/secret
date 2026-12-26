@@ -268,7 +268,7 @@ final class Places {
 
   /// Active grants for `secret_list`, and every name that is isolated. Login entries stay
   /// available when the service does not answer.
-  func agentRules(_ agent: Client, _ workspace: Workspace) -> (
+  func agentRules(_ agent: Client, _ workspace: Workspace, repo: RepoScope? = nil) -> (
     rules: [AccessRule], isolated: Set<String>
   ) {
     guard let login = try? Set(store.names()), let entries = try? entries(),
@@ -279,7 +279,7 @@ final class Places {
     let usable = isolated.subtracting(login)
     return (
       rules.filter {
-        $0.agent == agent && $0.workspace == workspace && usable.contains($0.name)
+        $0.agent == agent && $0.covers(workspace: workspace, repo: repo) && usable.contains($0.name)
           && $0.active(at: Date())
       }, isolated
     )
@@ -334,15 +334,16 @@ final class Places {
       guard try isIsolated(args[2]), let entry = try entry(args[2]) else { return false }
       let request = try parseAllow(Array(args.dropFirst()))
       let workspace = try Workspace.current()
+      let repoScope = request.repo ? GitRepo.commonDir(for: workspace, files: GitFiles()) : nil
       guard entry.kind != .code || request.kind == .metadata || request.kind == .otp else {
         throw Denied(
           "\(request.name) is an authenticator code. Use --otp, or no option to show only its name")
       }
-      var rule = try request.rule(workspace: workspace, policy: entry.rule)
+      var rule = try request.rule(workspace: workspace, repoScope: repoScope, policy: entry.rule)
       if rule.action != nil {
         try store.review(rule.reviewText)
         // Reading takes time, and the service only accepts grants that start now.
-        rule = try request.rule(workspace: workspace, policy: entry.rule)
+        rule = try request.rule(workspace: workspace, repoScope: repoScope, policy: entry.rule)
       }
       try change(.allow(rule))
       print("Allowed \(rule.id)")

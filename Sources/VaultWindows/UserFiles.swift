@@ -125,3 +125,25 @@ package enum UserFiles {
     UserPath.absolute(path).map { win_delete(wide(UserPath.long($0))) == 0 } ?? false
   }
 }
+
+/// Best-effort file reads for git-repository resolution on Windows. The POSIX-style path math in
+/// GitRepo is not validated on Windows paths; matching fails closed, so at worst repo scope does not
+/// activate here (it never widens access). Verified on macOS and Linux.
+package struct GitFiles: FileReading {
+  package init() {}
+
+  package func node(_ path: String) -> (device: Int64, inode: UInt64, isDirectory: Bool)? {
+    guard let facts = UserPath.look(path).facts else { return nil }
+    return (
+      device: Int64(facts.info.volume), inode: facts.info.number,
+      isDirectory: facts.info.is_folder != 0
+    )
+  }
+
+  package func readFile(_ path: String) -> String? {
+    guard let data = FileManager.default.contents(atPath: path), data.count < 64 * 1024,
+      let text = String(data: data, encoding: .utf8)
+    else { return nil }
+    return text
+  }
+}

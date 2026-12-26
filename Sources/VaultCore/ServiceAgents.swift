@@ -113,7 +113,8 @@ extension Service {
 
   func grant(for use: GrantUse, uid: UserID) throws -> AccessRule {
     guard let rule = try vault.grants(uid: uid).rules.first(where: { $0.id == use.grant }),
-      rule.agent == use.agent, rule.workspace == use.workspace, rule.active(at: date())
+      rule.agent == use.agent, rule.covers(workspace: use.workspace, repo: use.repoScope),
+      rule.active(at: date())
     else { throw Denied("No matching permission") }
     return rule
   }

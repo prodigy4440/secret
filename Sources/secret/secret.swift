@@ -16,7 +16,7 @@ let usage = """
   secret access list | revoke UUID      Manage MCP workspace rules
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
-                      \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
+                      \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d] [--repo]
   \(Platform.agentsWait ? "secret approve                         Read what an agent asks for, and approve or refuse this one use\n" : "")\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\
@@ -26,7 +26,7 @@ let usage = """
   \(mac("secret agents verify                  Verify installed MCP client signatures"))\
   secret agents list [--json]           Check PATH and skill files
   secret agents install [AGENT...]      Link selected or detected skills
-  secret doctor | version               Optional trailing --json
+  secret doctor | version [--check]     Optional trailing --json
   secret exists NAME | validate PROFILE Optional trailing --json
   secret generate NAME [LENGTH]         Create only, default 32 characters
   secret edit NAME --description TEXT
@@ -206,7 +206,7 @@ struct CLI {
   static func execute(_ args: [String], store: Store) async throws {
     let places = Places(store)
     defer { places.mentionAlerts() }
-    if let status = try preflight(args, store: store, places: places) {
+    if let status = try await preflight(args, store: store, places: places) {
       places.mentionNotices()
       exit(status)
     }

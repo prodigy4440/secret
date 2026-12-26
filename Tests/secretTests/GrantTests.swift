@@ -95,6 +95,32 @@ final class GrantTests: XCTestCase {
     XCTAssertEqual(try file.rules(), [rule])
   }
 
+  func testRepoScopeRoundTripsAndV2DecodesAsNil() throws {
+    func withRepo(_ r: AccessRule, _ s: RepoScope) -> AccessRule {
+      AccessRule(
+        id: r.id, agent: r.agent, workspace: r.workspace, name: r.name, url: r.url, minutes: r.minutes,
+        kind: r.kind, fields: r.fields, action: r.action, created: r.created, expires: r.expires,
+        repoScope: s)
+    }
+    let scope = RepoScope(path: "/repo/.git", device: 1, inode: 300)
+    let scoped = withRepo(try samples.grant(), scope)
+    let data = try GrantFormat.encode(scoped)
+    XCTAssertTrue(
+      String(decoding: data, as: UTF8.self).contains("\"version\":3"), String(decoding: data, as: UTF8.self))
+    XCTAssertEqual(try GrantFormat.decode(data), scoped)
+    XCTAssertEqual(try GrantFormat.decode(data).repoScope, scope)
+
+    // An ordinary grant stays version 2 with no repoScope key, so an older version still reads it.
+    let plain = try samples.grant()
+    let plainData = try GrantFormat.encode(plain)
+    let plainJson = String(decoding: plainData, as: UTF8.self)
+    XCTAssertTrue(plainJson.contains("\"version\":2"), plainJson)
+    XCTAssertFalse(plainJson.contains("repoScope"), plainJson)
+    let decoded = try GrantFormat.decode(plainData)
+    XCTAssertNil(decoded.repoScope)
+    XCTAssertEqual(decoded, plain)
+  }
+
   func testV040GrantStillWorksWithoutExpiry() throws {
     for (url, kind) in [(nil, AccessRule.Kind.metadata), ("https://example.invalid", .check)] {
       let old = GrantV040(
@@ -114,6 +140,26 @@ final class GrantTests: XCTestCase {
       let data = try Data(contentsOf: file.file(rule.id))
       XCTAssertThrowsError(try JSONDecoder().decode(GrantV040.self, from: data))
     }
+  }
+
+  func testRepoScopeMatchesSiblingWorktrees() throws {
+    let repo = RepoScope(path: "/r/.git", device: 1, inode: 7)
+    let base = try samples.grant()
+    let scoped = AccessRule(
+      id: base.id, agent: base.agent, workspace: base.workspace, name: base.name, url: base.url,
+      minutes: base.minutes, kind: base.kind, fields: base.fields, action: base.action,
+      created: base.created, expires: base.expires, repoScope: repo)
+    try file.insert(scoped)
+    let sibling = Workspace(path: "/work/sibling", device: 9, inode: 9)
+    // A sibling worktree of the same repository matches.
+    XCTAssertEqual(try file.matching(.codex, sibling, repo: repo, now: start), [scoped])
+    // No repo resolved, or a different repo: no match (fail closed).
+    XCTAssertEqual(try file.matching(.codex, sibling, repo: nil, now: start), [])
+    XCTAssertEqual(
+      try file.matching(.codex, sibling, repo: RepoScope(path: "/x/.git", device: 1, inode: 1), now: start),
+      [])
+    // The grant's own directory still matches even without a resolved repo.
+    XCTAssertEqual(try file.matching(.codex, base.workspace, repo: nil, now: start), [scoped])
   }
 
   func testMatchingSkipsExpiredGrants() throws {
@@ -140,7 +186,7 @@ final class GrantTests: XCTestCase {
 
   func testUnknownContentRefusedNamingTheFile() throws {
     let changes: [(inout [String: Any]) -> Void] = [
-      { $0["version"] = 3 }, { $0["version"] = true }, { $0["extra"] = 1 },
+      { $0["version"] = 4 }, { $0["version"] = true }, { $0["extra"] = 1 },
       { json in
         var inner = json["grant"] as! [String: Any]
         inner["limit"] = 1

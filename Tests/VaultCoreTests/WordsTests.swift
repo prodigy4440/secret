@@ -18,4 +18,12 @@ final class WordsTests: XCTestCase {
       XCTAssertFalse(Words.enroll.contains("sudo"))
     #endif
   }
+
+  func testAgentLabelMarksWhetherVerified() {
+    #if os(macOS)
+      XCTAssertEqual(Words.agent(.codex), "codex (verified)")
+    #else
+      XCTAssertEqual(Words.agent(.codex), "codex (unverified)")
+    #endif
+  }
 }

@@ -13,8 +13,8 @@ package enum Words {
     package static let enroll = "secret service enroll"
     /// What `service check` asks for.
     package static let check = "check that Touch ID works with isolated credentials"
-    /// In prompts. The signature of its maker tells which agent asks.
-    package static func agent(_ client: Client) -> String { client.rawValue }
+    /// In prompts. The signature of its maker tells which agent asks, so the prompt marks it verified.
+    package static func agent(_ client: Client) -> String { client.rawValue + " (verified)" }
     package static let agentVerified: Bool? = nil
     /// Before an entry opens without approval.
     package static let withoutChip = "This Mac has no security chip, so the key of your vault then stays"
@@ -29,8 +29,8 @@ package enum Words {
       package static let enroll = "sudo secret service enroll USER"
     #endif
     package static let check = "check that approving works with isolated credentials"
-    /// Nothing proves which agent asks, so nobody may believe that it was checked.
-    package static func agent(_ client: Client) -> String { client.rawValue + " (agent not verified)" }
+    /// Nothing proves which agent asks, so the prompt marks it unverified.
+    package static func agent(_ client: Client) -> String { client.rawValue + " (unverified)" }
     package static let agentVerified: Bool? = false
     package static let withoutChip = "Without a security chip, the key of your vault then stays"
   #endif

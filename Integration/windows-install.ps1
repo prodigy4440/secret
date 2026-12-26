@@ -26,8 +26,8 @@ $msi, $newer = @(Get-ChildItem "$Packages\*.msi" | Sort-Object Name).FullName
 $first = (Split-Path -Leaf $msi).Split('-')[1]
 $later = (Split-Path -Leaf $newer).Split('-')[1]
 # What Windows' installer says. It shows nothing of what the commands of secret say.
-function Msi([string]$arguments) {
-  $one = Start-Process msiexec.exe "$arguments /qn /norestart /l*v $env:TEMP\msi.txt" -PassThru -Wait
+function Msi([string]$arguments, [string]$log = '/l*v') {
+  $one = Start-Process msiexec.exe "$arguments /qn /norestart $log $env:TEMP\msi.txt" -PassThru -Wait
   $script:code = $one.ExitCode
   "exit $($script:code)"
 }
@@ -72,17 +72,24 @@ function Ask([string]$name, [string]$expected, [string]$arguments, [scriptblock]
   # The value itself stays out of the log.
   Result $name ($reply -match $expected) ($reply -replace '(?m)^\S{32}$', '(a value)').Trim()
 }
-# Another program that looks at secret.exe as soon as it runs, such as an antivirus program. It lets nobody move
+# Another program that looks at a file from a certain moment on, such as an antivirus program. It lets nobody move
 # or delete the file meanwhile. One that has it open before would be ended by Windows' installer.
-function Look-At-Its-Start([string]$file, [int]$seconds) {
+function Look-When([string]$file, [string]$when, [int]$seconds) {
   $looking = "$env:TEMP\looking.txt"
   Set-Content $looking ''
-  $words = "Set-Content '$looking' waits; while (-not [Diagnostics.Process]::GetProcessesByName('secret')) {}; " +
+  $words = "Set-Content '$looking' waits; while (-not ($when)) {}; " +
     "`$f = [IO.File]::Open('$file', 'Open', 'Read', 'ReadWrite'); Set-Content '$looking' looks; Start-Sleep $seconds; `$f.Close()"
   $one = Start-Process powershell.exe "-NoProfile -Command `"$words`"" -PassThru -WindowStyle Hidden
   Until { (Get-Content $looking) -eq 'waits' }
   Start-Sleep 1
   $one
+}
+function Look-At-Its-Start([string]$file, [int]$seconds) {
+  Look-When $file "[Diagnostics.Process]::GetProcessesByName('secret')" $seconds
+}
+# What Windows deletes at its next start.
+function Deleted-Later {
+  @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -like "*$place\package*" })
 }
 function Types { Person 'question'; $null = Person "type $passphrase"; $null = Person 'press 13' }
 
@@ -228,7 +235,7 @@ Push-Location $project
 $reply = Run $secret 'access allow claude made-up/site --broker --minutes 5'
 Result 'an agent gets nothing for a while' ($code -eq 1 -and $reply -match 'every use by an agent') $reply
 Ask 'an agent may check one credential' 'Allowed' 'access allow claude made-up/site --broker' { Types }
-Result 'the screen said who, and that nobody checked it' ($seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site') $seen
+Result 'the screen said who, and that nobody checked it' ($seen -match 'claude \(unverified\)' -and $seen -match 'made-up/site') $seen
 Set-Content -Encoding ASCII change.json "{`"name`":`"restart`",`"method`":`"POST`",`"url`":`"$url/restart`",`"body`":{`"made`":`"up`"}}"
 Ask 'a change can be refused' 'Cancelled' 'access allow claude made-up/site --action change.json' { Person 'question'; $null = Person "click $cancel" }
 Result 'after all of it was shown' ($seen -match 'Action: restart' -and $seen -match '"made"') $seen
@@ -241,7 +248,7 @@ $seen = Person 'question'
 $null = Types
 $reply = Hears $agent
 Result 'a use is approved on the separate screen' ($reply -match 'HTTP 2xx' -and (Asked 'GET /') -eq 3) $reply
-Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(agent not verified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
+Result 'which says what for' ($seen -match 'An agent asks' -and $seen -match 'claude \(unverified\)' -and $seen -match 'made-up/site' -and $seen -match 'made-up project') $seen
 Calls $agent 'secret_check' 'made-up/one'
 $reply = Hears $agent
 Result 'nothing else is for it' ($reply -match 'access_denied' -and (Person 'shown') -eq 'Default') $reply
@@ -266,7 +273,7 @@ $before = Asked 'POST /restart'
 $null = Types
 $reply = Hears $agent
 Result 'a change is approved on the separate screen' ($reply -match 'succeeded' -and $before -eq 0 -and (Asked 'POST /restart') -eq 1) $reply
-Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'Run restart: POST localhost:\d+/restart using made-up/site for claude \(agent not verified\)') $seen
+Result 'after it was shown' ($seen -match 'An agent asks' -and $seen -match 'Run restart: POST localhost:\d+/restart using made-up/site for claude \(unverified\)') $seen
 Result 'no question that was cancelled or refused reached the website' ((Asked 'GET /') -eq 3) "$(Asked 'GET /')"
 # The website accepted the value above, so this looks for the right one.
 Result 'no agent ever got the value' ($heard -match 'HTTP 2xx' -and -not $heard.Contains($token)) ''
@@ -339,5 +346,40 @@ $null = Look-At-Its-Start "$place\package\secret.exe" 3
 $reply = Msi "/x $newer"
 Result 'another program looked at it meanwhile' ((Get-Content "$env:TEMP\looking.txt") -eq 'looks') ''
 Result 'then Windows can still remove the rest, also while another program looks at it' ($code -eq 0 -and (Gone)) "$reply, $((Get-ChildItem $place -ErrorAction SilentlyContinue).Name -join ' ')"
+
+Write-Output '--- Update the first published version while another program looks at its files'
+$kind = if ($msi -match 'arm64') { 'arm64' } else { 'x64' }
+$published = "$env:TEMP\secret-0.8.3-windows-$kind.msi"
+$ProgressPreference = 'SilentlyContinue'
+Invoke-WebRequest -UseBasicParsing "https://github.com/prodigy4440/secret/releases/download/v0.8.3/$(Split-Path -Leaf $published)" -OutFile $published
+$hash = @{ arm64 = '875e4c3c587230c01117012d5185ed98a2ca73a4a892dfbbbdb4c7fd4dac0945'; x64 = '4ad55db49132d071509963bf0a795052b0f3826a5eb52882bdffe9a6d2d55597' }[$kind]
+if ((Get-FileHash $published).Hash -ne $hash) { throw 'This is not the published installer' }
+# From when Windows' installer has begun this change (1), or the removal of the earlier version in it (2). Until then,
+# it ends such programs. With !, each line is in its log at once.
+function Update-While-Looking([int]$begun, [int]$seconds) {
+  Remove-Item "$env:TEMP\msi.txt"
+  $script:one = Look-When "$place\package\secret.exe" "@(Select-String -Path '$env:TEMP\msi.txt' -Pattern 'Doing action: InstallInitialize' -ErrorAction SilentlyContinue).Count -ge $begun" $seconds
+  $script:reply = Msi "/i $newer" '/l*v!'
+  $script:looked = (Get-Content "$env:TEMP\looking.txt") -eq 'looks'
+}
+function State { "$reply, looked $looked, shown $(Shown), in use $(In-Use), $(Running) services, deleted later: $(Deleted-Later)" }
+$reply = Msi "/i $published"
+Result 'the published version installs' ($code -eq 0 -and (In-Use) -eq '0.8.3') $reply
+Update-While-Looking 1 600
+Result 'an update fails if the other program never lets go' ($code -eq 1603 -and $looked) (State)
+$reply = Run "$place\package\secret.exe" '--version'
+Result 'and nothing has changed' ($reply -eq 'secret 0.8.3' -and (Shown) -eq '0.8.3' -and (In-Use) -eq '0.8.3' -and (Running) -eq 3 -and -not (Deleted-Later)) (State)
+$one.Kill()
+foreach ($begun in 1, 2) {
+  $reply = Msi "/i $published"
+  Update-While-Looking $begun 3
+  Result "an update waits if it lets go ($begun)" ($code -eq 0 -and $looked -and (Shown) -eq $later -and (In-Use) -eq $later -and (Running) -eq 3) (State)
+  Result 'and Windows deletes none of its files at the next start' (-not (Deleted-Later)) (State)
+  $reply = Run "$place\package\secret.exe" '--version'
+  Result 'which are the new ones' ($reply -eq "secret $later") $reply
+  Until { $one.HasExited }
+  $reply = Msi "/x $newer"
+  Result 'it is removed' ($code -eq 0 -and (Gone)) $reply
+}
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'

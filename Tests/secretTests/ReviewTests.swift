@@ -126,6 +126,61 @@ final class ReviewTests: XCTestCase {
     }
   }
 
+  func testLastBackupTimeFromHistory() {
+    let history = Data(
+      """
+      2026-12-20T10:00:00Z backup app/one attempt
+      2026-12-20T10:00:01Z backup app/one success
+      2026-12-22T09:30:00Z backup app/two success
+      2026-12-23T08:00:00Z use app/two success
+      """.utf8)
+    XCTAssertEqual(
+      Review.lastBackupTime(in: history), ISO8601DateFormatter().date(from: "2026-12-22T09:30:00Z"))
+    // An attempt that never succeeded, and a non-backup action, do not count.
+    XCTAssertNil(Review.lastBackupTime(in: Data("2026-12-20T10:00:00Z backup app/x attempt".utf8)))
+    XCTAssertNil(Review.lastBackupTime(in: Data("2026-12-23T08:00:00Z use app/x success".utf8)))
+    XCTAssertNil(Review.lastBackupTime(in: Data()))
+  }
+
+  func testLastBackupTimeFromMergedHistory() {
+    // When the isolated service is present, history() merges the two logs and appends a source marker
+    // to every line, so the result token is no longer last. The latest backup must still be found.
+    let merged = mergeHistory(
+      Data("2026-12-20T10:00:00Z backup app/one success\n".utf8),
+      Data("2026-12-21T11:00:00Z backup app/two success\n".utf8))
+    XCTAssertEqual(
+      Review.lastBackupTime(in: merged), ISO8601DateFormatter().date(from: "2026-12-21T11:00:00Z"))
+    // The exact marker strings, in case merging changes.
+    for marker in [" (your account)", " (service)"] {
+      let line = "2026-12-22T09:30:00Z backup app/one success" + marker
+      XCTAssertEqual(
+        Review.lastBackupTime(in: Data(line.utf8)),
+        ISO8601DateFormatter().date(from: "2026-12-22T09:30:00Z"), marker)
+    }
+  }
+
+  func testBackupLine() {
+    var noBackup = review()
+    noBackup.hasCredentials = true
+    XCTAssertTrue(
+      noBackup.lines(home: "/").contains("No backup recorded. Run secret backup to make one."),
+      noBackup.lines(home: "/").joined(separator: "|"))
+
+    var found = review()
+    found.hasCredentials = true
+    found.noteBackup(
+      noon.addingTimeInterval(-10 * day), changedAmong: [entry(changed: 5), entry(changed: 50)])
+    let lines = found.lines(home: "/")
+    XCTAssertTrue(
+      lines.contains { $0.hasPrefix("Last backup on ") && $0.contains("1 credential changed since") },
+      lines.joined(separator: "|"))
+
+    // No credentials: nothing to say about backups.
+    var empty = review()
+    empty.noteBackup(nil, changedAmong: [])
+    XCTAssertFalse(empty.lines(home: "/").contains { $0.contains("backup") })
+  }
+
   func testDamagedSettingsAreNamed() {
     var found = review()
     found.add([entry(since: nil)])

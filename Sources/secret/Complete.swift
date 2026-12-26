@@ -83,7 +83,9 @@ struct Completion {
     case ("notices", 0): return ["--clear"]
     case ("decoy", 0): return ["add", "clear", "list"]
     case ("validate", 0): return try profiles()
-    case ("doctor", 0), ("review", 0), ("version", 0): return ["--json"]
+    case ("doctor", 0), ("review", 0): return ["--json"]
+    case ("version", 0): return ["--check", "--json"]
+    case ("version", 1) where args[0] == "--check": return ["--json"]
     case ("list", 1), ("search", 1), ("exists", 1), ("validate", 1):
       return args == ["--json"] ? [] : ["--json"]
     case ("delete", 1), ("unprotect", 1): return ["--yes"]
@@ -137,7 +139,7 @@ struct Completion {
     if let last = used.last, ["--fetch", "--action", "--minutes", "--expires"].contains(last) {
       return []
     }
-    var options = Set(["--broker", "--fetch", "--action", "--otp", "--minutes", "--expires"])
+    var options = Set(["--broker", "--fetch", "--action", "--otp", "--minutes", "--expires", "--repo"])
     let scopes: Set = ["--broker", "--fetch", "--action", "--otp"]
     if !scopes.isDisjoint(with: used) { options.subtract(scopes) }
     if used.contains("--action") || used.contains("--otp") { options.remove("--minutes") }

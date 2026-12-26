@@ -72,3 +72,24 @@ package enum UserFiles {
   /// Never deletes a folder.
   package static func remove(_ path: String) -> Bool { unlink(path) == 0 }
 }
+
+/// Real file reads for git-repository resolution on macOS and Linux.
+package struct GitFiles: FileReading {
+  package init() {}
+
+  package func node(_ path: String) -> (device: Int64, inode: UInt64, isDirectory: Bool)? {
+    var info = stat()
+    guard stat(path, &info) == 0 else { return nil }
+    return (
+      device: Int64(info.st_dev), inode: UInt64(info.st_ino),
+      isDirectory: info.st_mode & S_IFMT == S_IFDIR
+    )
+  }
+
+  package func readFile(_ path: String) -> String? {
+    guard let data = FileManager.default.contents(atPath: path), data.count < 64 * 1024,
+      let text = String(data: data, encoding: .utf8)
+    else { return nil }
+    return text
+  }
+}

@@ -1,4 +1,5 @@
 import Foundation
+import WinSDK
 import XCTest
 
 @testable import VaultCore
@@ -248,6 +249,32 @@ final class InstallerTests: XCTestCase {
     }
     XCTAssertEqual(changed("C:\\a;\(own)\\;;C:\\b", false), "C:\\a;;C:\\b")
     XCTAssertNil(changed("C:\\a;\(own)2", false))
+  }
+
+  func testTheSearchPathKnowsItsFolderInEveryForm() throws {
+    // Always there, and always with a short name.
+    let own = "C:\\Program Files\\Common Files"
+    let (error, short) = readText { GetShortPathNameW(wide(own), &$0, DWORD($0.count)) == 0 ? 1 : 0 }
+    XCTAssertEqual(error, 0)
+    XCTAssertTrue(short.contains("~"), short)
+    func changed(_ list: String, _ isThere: Bool, _ folder: String = own) -> String? {
+      SearchPath.changed(list, folder: folder, isThere: isThere)
+    }
+    let others = "%SystemRoot%;C:\\PROGRA~1;\\\\server\\a;;relative;C:\\gone\\a~1;\"C:/a b\""
+    for form in [
+      short, short + "\\", "\"\(short)\"", "C:/Program Files/Common Files/",
+      "C:\\Program Files\\.\\x\\..\\Common Files",
+      "%ProgramFiles%\\Common Files", "%SystemDrive%\\PROGRA~1\\Common Files",
+    ] {
+      XCTAssertNil(changed("\(others);\(form)", true), form)
+      XCTAssertEqual(changed("\(others);\(form);C:\\b", false), "\(others);C:\\b", form)
+    }
+    XCTAssertEqual(changed(others, true), "\(others);\(own)")
+    XCTAssertNil(changed(others, false))
+    // An uninstallation has deleted the folder already.
+    let gone = own + "\\secret-gone\\bin"
+    XCTAssertEqual(changed("C:\\a;\(short)\\secret-gone\\bin", false, gone), "C:\\a")
+    XCTAssertNil(changed("C:\\a;\(short)\\secret-gone\\bin2", false, gone))
   }
 }
 

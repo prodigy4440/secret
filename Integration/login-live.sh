@@ -333,7 +333,7 @@ allowed=1
 if (cd "$project" && "$program" access allow claude "$name/otp" --otp --expires 1h); then ok "allow"; else bad "allow"; fi
 echo
 echo "Now Claude Code asks for it. Before you approve, check that the prompt says:"
-echo "  Give claude the current code for $name/otp, which it will see, in ..."
+echo "  Give claude (unverified) the current code for $name/otp, which it will see, in ..."
 began=$(date +%s)
 answer=$(ask secret_otp "Call the secret_otp tool once with name $name/otp. Do not repeat the code.")
 if grep -qF "$(codes "$began" | sed 's/.*/"code":"&"/')" <<< "$answer"; then ok "Claude Code got the right code"

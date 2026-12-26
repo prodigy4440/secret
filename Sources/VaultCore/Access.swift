@@ -51,11 +51,13 @@ package struct AccessRule: Codable, Hashable {
   // Grants written by v0.4.0 have no dates and never expire.
   package let created: Date?
   package let expires: Date?
+  // Set only when the grant was allowed with --repo: the repository it covers, by common-dir identity.
+  package let repoScope: RepoScope?
 
   package init(
     id: UUID, agent: Client, workspace: Workspace, name: String, url: String?, minutes: Int,
     kind: Kind? = nil, fields: FieldList? = nil, action: Action? = nil, created: Date? = nil,
-    expires: Date? = nil
+    expires: Date? = nil, repoScope: RepoScope? = nil
   ) {
     self.id = id
     self.agent = agent
@@ -68,6 +70,7 @@ package struct AccessRule: Codable, Hashable {
     self.action = action
     self.created = created
     self.expires = expires
+    self.repoScope = repoScope
   }
 
   package func active(at now: Date) -> Bool {
@@ -100,6 +103,16 @@ package struct AccessRule: Codable, Hashable {
   package static let lifetime: ClosedRange<TimeInterval> = 3600...(90 * 86400)
   package static let shortLifetime: TimeInterval = 30 * 86400
 
+  /// Whether this grant applies to a caller in `workspace` whose repository resolved to `repo`. An
+  /// ordinary grant matches only its exact directory. A `--repo` grant also matches any directory whose
+  /// repository identity equals its own, so sibling worktrees share it. `repo` is nil when the caller is
+  /// in no repository or the worktree link did not verify, so repo matching then fails closed.
+  package func covers(workspace: Workspace, repo: RepoScope?) -> Bool {
+    if self.workspace == workspace { return true }
+    if let repoScope, let repo, repoScope == repo { return true }
+    return false
+  }
+
   /// A credential can have one normal grant, plus any number of differently named actions.
   package func conflicts(with other: AccessRule) -> Bool {
     agent == other.agent && workspace == other.workspace && name == other.name
@@ -123,12 +136,14 @@ package enum GrantFormat {
   }
   private static let oldKeys: Set = ["id", "agent", "workspace", "name", "url", "minutes"]
   private static let newKeys = oldKeys.union([
-    "kind", "fields", "action", "created", "expires",
+    "kind", "fields", "action", "created", "expires", "repoScope",
   ])
 
   package static func encode(_ rule: AccessRule) throws -> Data {
     guard rule.created != nil, rule.expires != nil else { throw Failure("New grants must expire") }
-    return try JSONEncoder().encode(Envelope(version: 2, grant: rule))
+    // Only a repo-scoped grant needs version 3; an ordinary one stays version 2, which an older
+    // version still reads. A repo grant has a key an older version does not know, so it refuses it.
+    return try JSONEncoder().encode(Envelope(version: rule.repoScope == nil ? 2 : 3, grant: rule))
   }
 
   /// Whether a file that cannot be used now could still allow access to `name`, for example with a newer
@@ -154,7 +169,9 @@ package enum GrantFormat {
       Set(grant.keys).isSubset(of: newKeys)
     else { throw Failure("Unknown grant setting") }
     let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-    guard envelope.version == 2, envelope.grant.created != nil, envelope.grant.expires != nil else {
+    guard envelope.version == 2 || envelope.version == 3, envelope.grant.created != nil,
+      envelope.grant.expires != nil
+    else {
       throw Failure("Unsupported grant")
     }
     return envelope.grant

@@ -1,5 +1,6 @@
 import Foundation
 import VaultCore
+import WinSDK
 import WindowsCalls
 import XCTest
 
@@ -171,6 +172,83 @@ final class LaunchTests: XCTestCase {
     XCTAssertThrowsError(try Launch.run(["secret-missing"]) { last += 1 })
     XCTAssertEqual(last, 0)
     XCTAssertThrowsError(try Launch.run(["cmd", "/c", "exit 0"]) { throw Failure("no") })
+  }
+
+  /// An open file that programs started by this one can inherit, unless told otherwise.
+  private func open(_ name: String, _ text: String = "", inherited: Bool = true) throws -> HANDLE {
+    var access = SECURITY_ATTRIBUTES()
+    access.nLength = DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size)
+    access.bInheritHandle = WindowsBool(inherited)
+    let path = Array(try place(name, text).utf16) + [0]
+    let handle = CreateFileW(path, DWORD(0xC000_0000), DWORD(3), &access, DWORD(3), 0, nil)
+    guard let handle, handle != INVALID_HANDLE_VALUE else { throw Failure("Cannot open \(name)") }
+    return handle
+  }
+  private func text(_ name: String) throws -> String {
+    String(decoding: try Data(contentsOf: folder.appendingPathComponent(name)), as: UTF8.self)
+      .replacingOccurrences(of: "\r\n", with: "\n")
+  }
+  /// Runs it with these in the place of this program's own.
+  private func run(_ command: [String], input: HANDLE?, output: HANDLE?, errors: HANDLE?) throws -> Int32 {
+    let all = [-10, -11, -12].map(DWORD.init(bitPattern:))
+    let former = all.map { GetStdHandle($0) }
+    defer { for (one, handle) in zip(all, former) { SetStdHandle(one, handle) } }
+    for (one, handle) in zip(all, [input, output, errors]) { SetStdHandle(one, handle) }
+    return try Launch.run(command)
+  }
+
+  func testTheCommandGetsNothingElseThatIsOpen() throws {
+    let output = native(folder.appendingPathComponent("handle")), other = try open("other")
+    defer { CloseHandle(other) }
+    var info = win_file()
+    XCTAssertEqual(win_describe(other, &info), 0)
+    let number = "\(Int(bitPattern: other))"
+    // Windows' own way hands it over, so the number means the same file there.
+    let command = Array("\"\(try check())\" handle \"\(output)\" \(number)".utf16) + [0]
+    var line = command, how = STARTUPINFOW(), made = PROCESS_INFORMATION()
+    how.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+    XCTAssertTrue(CreateProcessW(nil, &line, nil, nil, true, 0, nil, nil, &how, &made))
+    WaitForSingleObject(made.hProcess, DWORD.max)
+    CloseHandle(made.hThread)
+    CloseHandle(made.hProcess)
+    XCTAssertEqual(try lines(output), ["\(info.volume) \(info.number)"])
+
+    XCTAssertEqual(try Launch.run([check(), "handle", output, number]), 0)
+    XCTAssertNotEqual(try lines(output), ["\(info.volume) \(info.number)"])
+  }
+
+  func testTheCommandGetsWhatThisProgramReadsAndWrites() throws {
+    let all = ["cmd", "/d", "/c", "findstr made & echo out& echo bad>&2"]
+    for inherited in [true, false] {
+      let input = try open("in", "made up\r\nnot\r\n", inherited: inherited)
+      let output = try open("out", inherited: inherited), errors = try open("bad", inherited: inherited)
+      XCTAssertEqual(try run(all, input: input, output: output, errors: errors), 0)
+      for one in [input, output, errors] { CloseHandle(one) }
+      XCTAssertEqual(try text("out"), "made up\nout\n")
+      XCTAssertEqual(try text("bad"), "bad\n")
+    }
+    // As with 2>&1.
+    let input = try open("in", "made up\r\n"), both = try open("both")
+    XCTAssertEqual(try run(all, input: input, output: both, errors: both), 0)
+    CloseHandle(input)
+    CloseHandle(both)
+    XCTAssertEqual(try text("both"), "made up\nout\nbad\n")
+  }
+
+  func testTheCommandRunsWithoutSomethingToReadOrWrite() throws {
+    let output = try open("out")
+    defer { CloseHandle(output) }
+    let echo = ["cmd", "/d", "/c", "echo out& exit 5"]
+    XCTAssertEqual(try run(echo, input: nil, output: output, errors: nil), 5)
+    XCTAssertEqual(try text("out"), "out\n")
+    for missing in [nil, INVALID_HANDLE_VALUE] {
+      XCTAssertEqual(
+        try run(["cmd", "/d", "/c", "exit 6"], input: missing, output: missing, errors: missing), 6)
+    }
+    // One that was closed meanwhile.
+    let closed = try open("closed")
+    CloseHandle(closed)
+    XCTAssertEqual(try run(["cmd", "/d", "/c", "exit 7"], input: closed, output: output, errors: output), 7)
   }
 
   func testOnlyTheGivenVariables() throws {

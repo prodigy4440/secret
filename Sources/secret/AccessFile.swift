@@ -102,8 +102,12 @@ struct AccessFile {
     try data.write(to: file(rule.id), options: .withoutOverwriting)
   }
 
-  func matching(_ agent: Client, _ workspace: Workspace, now: Date = Date()) throws -> [AccessRule] {
-    let selected = try rules().filter { $0.agent == agent && $0.workspace == workspace && $0.active(at: now) }
+  func matching(_ agent: Client, _ workspace: Workspace, repo: RepoScope? = nil, now: Date = Date())
+    throws -> [AccessRule]
+  {
+    let selected = try rules().filter {
+      $0.agent == agent && $0.covers(workspace: workspace, repo: repo) && $0.active(at: now)
+    }
     for (index, rule) in selected.enumerated() {
       guard !selected[..<index].contains(where: rule.conflicts) else { throw Denied("Duplicate rules") }
     }
@@ -126,7 +130,8 @@ struct AccessFile {
       throw Failure("No isolated authenticator code is called \(name). Run secret otp add \(name)")
     }
     let policy = try store.policy(name)
-    let rule = try request.rule(workspace: workspace, policy: policy)
+    let repoScope = request.repo ? GitRepo.commonDir(for: workspace, files: GitFiles()) : nil
+    let rule = try request.rule(workspace: workspace, repoScope: repoScope, policy: policy)
     guard try !rules().contains(where: { $0.conflicts(with: rule) && $0.active(at: Date()) }) else {
       throw Failure("Revoke the existing rule first")
     }
@@ -168,6 +173,7 @@ extension AccessRule {
       let hours = Int(expires.timeIntervalSince(created) / 3600)
       words.append("--expires " + (hours % 24 == 0 ? "\(hours / 24)d" : "\(hours)h"))
     }
+    if repoScope != nil { words.append("--repo") }
     return words.joined(separator: " ")
   }
 }
