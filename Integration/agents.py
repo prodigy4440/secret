@@ -31,6 +31,8 @@ web = pathlib.Path(f"/private/tmp/{MARKER}-web") if INSTALLED else work / "web"
 grants = work / "audit" / "access"
 URL = "https://service.invalid/me"
 TOKEN = "tok_isolated_1"
+# The approval prompt marks whether the agent's identity was verified; only a Mac can verify it.
+AGENT = "codex (verified)" if sys.platform == "darwin" else "codex (unverified)"
 HIDDEN = ("tok_", ".invalid", "private-field", "body-only")
 ACTION = {"name": "restart", "method": "POST", "url": "https://service.invalid/restart",
           "body": {"service": "{{service}}", "note": "body-only"},
@@ -200,7 +202,8 @@ def checking_and_fetching():
         assert not failed and json.loads(text) == expected, text
     assert agent.call("secret_check", name="app/token") == (False, "HTTP 2xx")
     assert len(agent.prompts()) == 1, "one approval covers five minutes"
-    assert agent.prompts()[0].startswith(f"Read status, plan.name, missing from {URL} using app/token for codex")
+    assert agent.prompts()[0].startswith(
+        f"Read status, plan.name, missing from {URL} using app/token for {AGENT}")
     for tool, name in (("secret_check", "app/plain"), ("secret_fetch", "app/none"), ("secret_act", "app/token")):
         args = {"action": "restart"} if tool == "secret_act" else {}
         assert agent.call(tool, name=name, **args) == (True, "access_denied"), (tool, name)
@@ -646,7 +649,7 @@ def codes():
         assert reply["code"] in (code_at(before), code_at(time.time())), text
         assert len(agent.prompts()) == count, "every code needs its own approval"
     prompt = agent.prompts()[0]
-    assert prompt.startswith("Give codex the current code for site/otp, which it will see, in "), prompt
+    assert prompt.startswith(f"Give {AGENT} the current code for site/otp, which it will see, in "), prompt
     for tool, name in (("secret_otp", "app/token"), ("secret_otp", "app/plain"), ("secret_otp", "other/otp"),
                        ("secret_otp", "none"), ("secret_check", "site/otp"), ("secret_fetch", "site/otp")):
         assert agent.call(tool, name=name) == (True, "access_denied"), (tool, name)

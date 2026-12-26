@@ -142,6 +142,23 @@ final class ReviewTests: XCTestCase {
     XCTAssertNil(Review.lastBackupTime(in: Data()))
   }
 
+  func testLastBackupTimeFromMergedHistory() {
+    // When the isolated service is present, history() merges the two logs and appends a source marker
+    // to every line, so the result token is no longer last. The latest backup must still be found.
+    let merged = mergeHistory(
+      Data("2026-12-20T10:00:00Z backup app/one success\n".utf8),
+      Data("2026-12-21T11:00:00Z backup app/two success\n".utf8))
+    XCTAssertEqual(
+      Review.lastBackupTime(in: merged), ISO8601DateFormatter().date(from: "2026-12-21T11:00:00Z"))
+    // The exact marker strings, in case merging changes.
+    for marker in [" (your account)", " (service)"] {
+      let line = "2026-12-22T09:30:00Z backup app/one success" + marker
+      XCTAssertEqual(
+        Review.lastBackupTime(in: Data(line.utf8)),
+        ISO8601DateFormatter().date(from: "2026-12-22T09:30:00Z"), marker)
+    }
+  }
+
   func testBackupLine() {
     var noBackup = review()
     noBackup.hasCredentials = true

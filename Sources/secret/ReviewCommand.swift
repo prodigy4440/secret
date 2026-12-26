@@ -63,7 +63,8 @@ struct Review {
   var lastBackup: Date?
   /// Vault credentials changed after `lastBackup`. Login-Keychain ones have no dates to compare.
   private(set) var changedSinceBackup = 0
-  /// Whether there is anything to back up, so the review stays quiet when there is not.
+  /// Whether there are vault credentials whose backups the audit log records, so the review stays quiet
+  /// for a login-Keychain-only setup, where a backup is not recorded and the note could never clear.
   var hasCredentials = false
 
   init(now: Date, calendar: Calendar = Calendar(identifier: .gregorian)) {
@@ -158,8 +159,10 @@ struct Review {
     let parser = ISO8601DateFormatter()
     var latest: Date?
     for line in String(decoding: history, as: UTF8.self).split(separator: "\n") {
+      // Each audit line is "<time> <action> <name> <result>"; the service merges logs and appends a
+      // " (your account)"/" (service)" marker, so match the result at its place, not as the last token.
       let parts = line.split(separator: " ").map(String.init)
-      guard parts.count >= 4, parts[1] == "backup", parts.last == "success",
+      guard parts.count >= 4, parts[1] == "backup", parts[3] == "success",
         let when = parser.date(from: parts[0])
       else { continue }
       if latest.map({ when > $0 }) ?? true { latest = when }
@@ -421,7 +424,7 @@ extension Places {
     }
     review.add(local, isolated: false, names: isComplete ? names : nil)
     review.add(isolated, isolated: true, names: isComplete ? names : nil)
-    review.hasCredentials = (review.loginCredentials ?? 0) > 0 || !foundEntries.isEmpty
+    review.hasCredentials = !foundEntries.isEmpty
     review.noteBackup(Review.lastBackupTime(in: (try? history()) ?? Data()), changedAmong: foundEntries)
     return review
   }

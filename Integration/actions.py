@@ -3,8 +3,11 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 
+# The approval prompt marks whether the agent's identity was verified; only a Mac can verify it.
+AGENT = "codex (verified)" if sys.platform == "darwin" else "codex (unverified)"
 HIDDEN = ("fixture-value", ".invalid", "private-field", "body-only")
 ACTION = {
     "name": "restart", "method": "POST", "url": "https://example.invalid/restart",
@@ -139,7 +142,7 @@ assert len(server.prompts()) == asked and requests() == []
 
 # Each approval sends exactly one request, and approvals are never reused.
 prompt = ("Run restart with service=web: POST example.invalid/restart using fixture/broker"
-          " for codex in ")
+          f" for {AGENT} in ")
 for count in (1, 2):
     assert server.act(service="web") == (False, {
         "outcome": "succeeded", "status": 200, "fields": {"status": "ok", "plan.name": "pro"},
