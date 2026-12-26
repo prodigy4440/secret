@@ -130,7 +130,8 @@ struct AccessFile {
       throw Failure("No isolated authenticator code is called \(name). Run secret otp add \(name)")
     }
     let policy = try store.policy(name)
-    let rule = try request.rule(workspace: workspace, policy: policy)
+    let repoScope = request.repo ? GitRepo.commonDir(for: workspace, files: GitFiles()) : nil
+    let rule = try request.rule(workspace: workspace, repoScope: repoScope, policy: policy)
     guard try !rules().contains(where: { $0.conflicts(with: rule) && $0.active(at: Date()) }) else {
       throw Failure("Revoke the existing rule first")
     }
@@ -172,6 +173,7 @@ extension AccessRule {
       let hours = Int(expires.timeIntervalSince(created) / 3600)
       words.append("--expires " + (hours % 24 == 0 ? "\(hours / 24)d" : "\(hours)h"))
     }
+    if repoScope != nil { words.append("--repo") }
     return words.joined(separator: " ")
   }
 }

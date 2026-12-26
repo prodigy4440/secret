@@ -202,6 +202,7 @@ struct Review {
           notes.append("since " + text(date))
         }
         if item.isReplaced { notes.append("something else is there now") }
+        if item.rule.repoScope != nil { notes.append("whole repository") }
         let path = item.rule.workspace.path
         let folder = path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
         return [

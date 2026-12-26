@@ -137,7 +137,7 @@ struct Completion {
     if let last = used.last, ["--fetch", "--action", "--minutes", "--expires"].contains(last) {
       return []
     }
-    var options = Set(["--broker", "--fetch", "--action", "--otp", "--minutes", "--expires"])
+    var options = Set(["--broker", "--fetch", "--action", "--otp", "--minutes", "--expires", "--repo"])
     let scopes: Set = ["--broker", "--fetch", "--action", "--otp"]
     if !scopes.isDisjoint(with: used) { options.subtract(scopes) }
     if used.contains("--action") || used.contains("--otp") { options.remove("--minutes") }

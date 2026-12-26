@@ -16,7 +16,7 @@ let usage = """
   secret access list | revoke UUID      Manage MCP workspace rules
   secret access revoke --all | --agent AGENT | --workspace FOLDER
   secret access allow AGENT NAME [--broker | --fetch FIELD,FIELD | --action FILE | --otp]
-                      \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d]
+                      \(hasLoginKeychain ? "[--minutes 0..15] " : "")[--expires 1h..90d] [--repo]
   \(Platform.agentsWait ? "secret approve                         Read what an agent asks for, and approve or refuse this one use\n" : "")\
   \(mac("secret --native COMMAND               Isolated biometric Keychain (provisioned builds only)"))\
   \(mac("secret unprotect NAME --yes            Remove explicit Touch ID after approval"))\

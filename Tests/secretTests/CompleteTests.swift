@@ -123,12 +123,13 @@ final class CompleteTests: XCTestCase {
     XCTAssertEqual(complete("access allow codex git"), ["github/token"])
     XCTAssertEqual(
       complete("access allow codex a "),
-      ["--action", "--broker", "--expires", "--fetch"] + minutes + ["--otp"])
-    XCTAssertEqual(complete("access allow codex a --otp "), ["--expires"])
+      ["--action", "--broker", "--expires", "--fetch"] + minutes + ["--otp", "--repo"])
+    XCTAssertEqual(complete("access allow codex a --otp "), ["--expires", "--repo"])
     XCTAssertEqual(complete("access allow codex a --action "), [])
-    XCTAssertEqual(complete("access allow codex a --action f "), ["--expires"])
-    XCTAssertEqual(complete("access allow codex a --broker "), ["--expires"] + minutes)
-    XCTAssertEqual(complete("access allow codex a --minutes 5 "), ["--broker", "--expires", "--fetch"])
+    XCTAssertEqual(complete("access allow codex a --action f "), ["--expires", "--repo"])
+    XCTAssertEqual(complete("access allow codex a --broker "), ["--expires"] + minutes + ["--repo"])
+    XCTAssertEqual(
+      complete("access allow codex a --minutes 5 "), ["--broker", "--expires", "--fetch", "--repo"])
   }
 
   func testOtherArguments() {

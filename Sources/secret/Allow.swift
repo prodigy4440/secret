@@ -9,22 +9,25 @@ struct AllowRequest: Equatable {
   let action: Action?
   let minutes: Int
   let lifetime: TimeInterval
+  let repo: Bool
 }
 
 extension AllowRequest {
-  /// The grant to save, for an entry with this rule.
-  func rule(workspace: Workspace, policy: String) throws -> AccessRule {
+  /// The grant to save, for an entry with this rule. `repoScope` is the caller's resolved repository,
+  /// required when the request asked for --repo.
+  func rule(workspace: Workspace, repoScope: RepoScope?, policy: String) throws -> AccessRule {
     if let action { try checkHost(of: action.url, matches: policy) }
     guard kind != .otp || EntryKind(rule: policy) == .code else {
       throw Failure("\(name) is not an authenticator code")
     }
+    guard !repo || repoScope != nil else { throw Failure("Use --repo only inside a git repository") }
     let url = try kind == .metadata || kind == .otp ? nil : action?.url ?? endpoint(policy).absoluteString
     // Whole seconds keep the stored, displayed and enforced times the same.
     let created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     let rule = AccessRule(
       id: UUID(), agent: agent, workspace: workspace, name: name, url: url, minutes: minutes,
       kind: kind, fields: fields, action: action, created: created,
-      expires: created.addingTimeInterval(lifetime))
+      expires: created.addingTimeInterval(lifetime), repoScope: repo ? repoScope : nil)
     try rule.validateRule()
     return rule
   }
@@ -59,10 +62,15 @@ func parseAllow(
   var minutes = 0
   var action: Action?
   var lifetime: TimeInterval?
+  var repo = false
   var seen = Set<String>()
   var rest = args.dropFirst(2)
   while let option = rest.popFirst() {
     guard seen.insert(option).inserted else { throw Failure("Repeated option \(option)") }
+    if option == "--repo" {
+      repo = true
+      continue
+    }
     if option == "--broker" || option == "--otp" {
       kind = option == "--otp" ? .otp : .check
       continue
@@ -98,7 +106,7 @@ func parseAllow(
   }
   return AllowRequest(
     agent: agent, name: name, kind: kind, fields: fields, action: action, minutes: minutes,
-    lifetime: lifetime ?? (kind.isShort ? 7 : 30) * 86400)
+    lifetime: lifetime ?? (kind.isShort ? 7 : 30) * 86400, repo: repo)
 }
 
 func readActionFile(_ path: String) throws -> Data {

@@ -16,7 +16,7 @@ final class AllowTests: XCTestCase {
       try parse("codex app/dev/key"),
       AllowRequest(
         agent: .codex, name: "app/dev/key", kind: .metadata, fields: nil, action: nil, minutes: 0,
-        lifetime: 30 * day))
+        lifetime: 30 * day, repo: false))
     XCTAssertEqual(try parse("claude app/dev/key --broker --minutes 5").kind, .check)
   }
 
@@ -24,11 +24,33 @@ final class AllowTests: XCTestCase {
     let expected = AllowRequest(
       agent: .omp, name: "app/dev/key", kind: .fetch, fields: try FieldList("status,plan.name"),
       action: nil,
-      minutes: 5, lifetime: 7 * day)
+      minutes: 5, lifetime: 7 * day, repo: false)
     XCTAssertEqual(
       try parse("omp app/dev/key --fetch status,plan.name --minutes 5 --expires 7d"), expected)
     XCTAssertEqual(
       try parse("omp app/dev/key --expires 7d --minutes 5 --fetch status,plan.name"), expected)
+  }
+
+  func testRepoFlag() throws {
+    XCTAssertFalse(try parse("codex app/dev/key").repo)
+    XCTAssertTrue(try parse("codex app/dev/key --repo").repo)
+  }
+
+  func testRepoScopeCapturedAndRequiresRepo() throws {
+    let scope = RepoScope(path: "/r/.git", device: 1, inode: 7)
+    let ws = Workspace(path: "/wt/A", device: 1, inode: 10)
+    let policy = "https://api.example.com/x"
+    let req = try parse("codex app/dev/key --broker --repo")
+    let rule = try req.rule(workspace: ws, repoScope: scope, policy: policy)
+    XCTAssertEqual(rule.repoScope, scope)
+    XCTAssertTrue(rule.approval.contains("whole repository"), rule.approval)
+    XCTAssertTrue((rule.command ?? "").contains("--repo"), rule.command ?? "nil")
+    XCTAssertEqual(rule.summary(at: Date()).repo, true)
+    // --repo outside a git repository (no resolved scope) is refused.
+    XCTAssertThrowsError(try req.rule(workspace: ws, repoScope: nil, policy: policy))
+    // Without --repo, no repo scope even if one is available.
+    let plain = try parse("codex app/dev/key --broker")
+    XCTAssertNil(try plain.rule(workspace: ws, repoScope: scope, policy: policy).repoScope)
   }
 
   func testActionFile() throws {
@@ -145,11 +167,11 @@ final class AllowTests: XCTestCase {
       XCTAssertThrowsError(try parse("claude github/otp --otp \(extra)"), extra)
     }
     let folder = Workspace(path: "/w", device: 1, inode: 1)
-    let rule = try request.rule(workspace: folder, policy: "otp")
+    let rule = try request.rule(workspace: folder, repoScope: nil, policy: "otp")
     XCTAssertNil(rule.url)
     XCTAssertEqual(try GrantFormat.decode(GrantFormat.encode(rule)), rule)
     for policy in ["", "touch", "https://a.example/"] {
-      XCTAssertThrowsError(try request.rule(workspace: folder, policy: policy), policy)
+      XCTAssertThrowsError(try request.rule(workspace: folder, repoScope: nil, policy: policy), policy)
     }
   }
 }
