@@ -50,6 +50,11 @@ uint32_t win_search_path(uint16_t *text, uint32_t length);
 /// Also tells the programs that are running.
 uint32_t win_set_search_path(win_text text);
 
+/// With the values of the variables that it names, such as `%SystemRoot%`.
+uint32_t win_expand(win_text text, uint16_t *result, uint32_t length);
+/// With every short name, such as `PROGRA~1`, replaced by the long one. Follows no links. Fails if it is not there.
+uint32_t win_long_path(win_text path, uint16_t *result, uint32_t length);
+
 /// Deletes a file that is in use when Windows starts again.
 uint32_t win_delete_later(win_text path);
 
