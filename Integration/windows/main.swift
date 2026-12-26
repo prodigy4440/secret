@@ -102,6 +102,13 @@ do {
     let all = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)\n" }
     try Data(all.joined().utf8).write(to: URL(fileURLWithPath: arguments[1]))
     exit(0)
+  case "handle" where arguments.count == 3:
+    // For LaunchTests: which file this number stands for here, if any.
+    var info = win_file()
+    let handle = win_handle(bitPattern: Int(arguments[2])!)
+    let text = win_describe(handle, &info) == 0 ? "\(info.volume) \(info.number)" : "none"
+    try Data("\(text)\n".utf8).write(to: URL(fileURLWithPath: arguments[1]))
+    exit(0)
   case "service" where arguments.count == 3:
     let keys = arguments[1] == "chip" ? ChipKeys() : ChipKeys(provider: software)
     try WindowsService.run {

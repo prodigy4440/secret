@@ -102,11 +102,20 @@ Table 'FeatureComponents' 2 'Feature_ text!, Component_ text!' @($packed | ForEa
 # 1 is for features, 2 only looks, 256 counts the lowest version as well.
 Table 'Upgrade' 5 'UpgradeCode text!, VersionMin text, VersionMax text, Language text, Attributes int!, Remove text, ActionProperty text!' @(
   @($Family, '0.0.0', $Version, '', 257, '', 'EARLIER'), @($Family, $Version, '', '', 2, '', 'LATER'))
-# 18 runs a file that is installed, 19 ends with a message. 1024 is for its turn during the change, 256 only if
-# that fails, and 2048 with the rights of the system.
+# Another program, such as one against viruses, can have a file open for a moment. Windows would then finish the change
+# only at its next start, and the earlier program would run until then. So this waits up to 10 seconds, and otherwise the
+# change fails and the earlier version stays. A file that can be moved to its own name can also be replaced.
+$wait = "`$end = (Get-Date).AddSeconds(10); foreach (`$file in Get-ChildItem -Force '[PACKAGE]' -ErrorAction SilentlyContinue) { while (`$true) { " +
+  "try { [IO.File]::Move(`$file.FullName, `$file.FullName); break } " +
+  "catch [IO.IOException] { if ((Get-Date) -gt `$end) { exit 1 }; Start-Sleep -Milliseconds 50 } catch { break } } }; exit 0"
+# These signs mean something to Windows' installer, except around the name of the folder.
+$wait = [regex]::Replace($wait, '[\[\]{}]', '[\$0]').Replace('[\[]PACKAGE[\]]', '[PACKAGE]')
+# 34 runs a command, 18 a file that is installed, 19 ends with a message. 1024 is for its turn during the change,
+# 256 only if that fails, and 2048 with the rights of the system.
 Table 'CustomAction' 1 'Action text!, Type int!, Source text, Target long, ExtendedType big' @(
   @('Newer', 19, '', "A newer version of $Name is installed.", ''),
   @('Arm', 19, '', $OnArm, ''),
+  @('Wait', (34 + 1024 + 2048), 'ProgramFiles64Folder', "`"[System64Folder]WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -Command `"$wait`"", ''),
   @('Before', (18 + 1024 + 2048), $tool, $Before, ''),
   @('Undo', (18 + 256 + 1024 + 2048), $tool, $Undo, ''),
   @('After', (18 + 1024 + 2048), $tool, $After, ''))
@@ -115,12 +124,15 @@ $wrong = if ($Architecture -eq 'x64') { '%PROCESSOR_ARCHITECTURE="ARM64" AND NOT
 Table 'InstallExecuteSequence' 1 'Action text!, Condition text, Sequence int' @(
   @('Arm', $wrong, 20), @('FindRelatedProducts', '', 25), @('Newer', 'LATER', 26), @('CostInitialize', '', 800), @('FileCost', '', 900),
   @('CostFinalize', '', 1000), @('InstallValidate', '', 1400), @('InstallInitialize', '', 1500),
-  # Part of the change, so that the earlier version comes back if this one fails.
-  @('RemoveExistingProducts', '', 1501),
   @('ProcessComponents', '', 1600), @('UnpublishFeatures', '', 1800),
   # Not when a newer version only takes its place.
   @('Before', 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE', 3400),
-  @('RemoveFiles', '', 3500), @('InstallFiles', '', 4000), @('RegisterUser', '', 6000), @('RegisterProduct', '', 6100),
+  @('RemoveFiles', '', 3500), @('Wait', 'NOT REMOVE AND (EARLIER OR Installed)', 3900), @('InstallFiles', '', 4000),
+  # Now the earlier version goes, but not the files that this one has too. If it went first, another program that has
+  # one of them open would make Windows delete the file at the next start, and that would be the new one by then.
+  # It is still part of the change, so that the earlier version comes back if this one fails.
+  @('InstallExecute', '', 4010), @('RemoveExistingProducts', '', 4020),
+  @('RegisterUser', '', 6000), @('RegisterProduct', '', 6100),
   @('PublishFeatures', '', 6300), @('PublishProduct', '', 6400),
   # The last ones, so that little can fail afterwards.
   @('Undo', 'NOT REMOVE', 6450), @('After', 'NOT REMOVE', 6500), @('InstallFinalize', '', 6600))

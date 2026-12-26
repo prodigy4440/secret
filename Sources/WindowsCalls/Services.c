@@ -215,6 +215,18 @@ uint32_t win_set_search_path(win_text text) {
   return error;
 }
 
+uint32_t win_expand(win_text text, uint16_t *result, uint32_t length) {
+  DWORD count = ExpandEnvironmentStringsW(TEXT16(text), (wchar_t *)result, length);
+  if (count == 0) return failed();
+  return count <= length ? 0 : ERROR_INSUFFICIENT_BUFFER;
+}
+
+uint32_t win_long_path(win_text path, uint16_t *result, uint32_t length) {
+  DWORD count = GetLongPathNameW(TEXT16(path), (wchar_t *)result, length);
+  if (count == 0) return failed();
+  return count < length ? 0 : ERROR_INSUFFICIENT_BUFFER;
+}
+
 uint32_t win_delete_later(win_text path) {
   return MoveFileExW(TEXT16(path), NULL, MOVEFILE_DELAY_UNTIL_REBOOT) ? 0 : failed();
 }

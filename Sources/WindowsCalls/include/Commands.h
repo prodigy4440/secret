@@ -68,8 +68,9 @@ uint32_t win_system_folder(uint16_t *path, uint32_t length);
 uint32_t win_variable(win_text name, uint16_t *value, uint32_t length, uint32_t *count);
 uint32_t win_set_variable(win_text name, win_text value);
 
-/// Runs it in the same console and waits for its end. It ends with this program, but what it starts itself
-/// does not. `environment` holds lines with a zero after each and another one at the end, or is null.
+/// Runs it in the same console and waits for its end. Of what is open here, it gets only what it reads and
+/// writes. It ends with this program, but what it starts itself does not. `environment` holds lines with a zero
+/// after each and another one at the end, or is null.
 uint32_t win_run(win_text program, uint16_t *command, const uint16_t *environment, uint32_t *code);
 
 /// Starts this program again with these words and the number of a copy of `pipe`, which is all it gets. It has

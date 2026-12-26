@@ -198,15 +198,41 @@ package struct WindowsServices: Services {
 package enum SearchPath {
   /// Nil if nothing has to change. Everything else in the list stays exactly as it was.
   static func changed(_ list: String, folder: String, isThere: Bool) -> String? {
+    let own = comparable(folder)
     func isIt(_ part: Substring) -> Bool {
-      var part = part.trimmingCharacters(in: ["\""])
-      while part.hasSuffix("\\") { part.removeLast() }
-      return part.lowercased() == folder.lowercased()
+      let part = part.trimmingCharacters(in: ["\""])
+      return comparable(expanded(part), on: own.prefix(3)) == own
     }
     let parts = list.split(separator: ";", omittingEmptySubsequences: false)
     guard parts.contains(where: isIt) != isThere else { return nil }
     guard isThere else { return parts.filter { !isIt($0) }.joined(separator: ";") }
     return list.isEmpty || list.hasSuffix(";") ? list + folder : list + ";" + folder
+  }
+
+  private static func expanded(_ text: String) -> String {
+    let (error, value) = readText(32_768) { win_expand(wide(text), &$0, UInt32($0.count)) }
+    return error == 0 ? value : text
+  }
+
+  /// The same for every way to write the same folder. Only looks on this drive, because the system would sign in
+  /// to other computers for a folder there.
+  private static func comparable(_ path: String, on drive: Substring? = nil) -> String {
+    var path = path.replacingOccurrences(of: "/", with: "\\")
+    if UserPath.isFull(path), drive.map({ path.lowercased().hasPrefix($0) }) ?? true {
+      path = long(UserPath.absolute(path) ?? path)
+    }
+    while path.hasSuffix("\\") { path.removeLast() }
+    return path.lowercased()
+  }
+
+  /// The last folders may no longer exist, because an uninstallation deletes them first.
+  private static func long(_ path: String) -> String {
+    let (error, found) = readText(32_768) { win_long_path(wide(path), &$0, UInt32($0.count)) }
+    if error == 0 { return found }
+    let (folder, name) = UserPath.split(path)
+    guard UserPath.isFull(folder), folder.count < path.count, !name.isEmpty else { return path }
+    let parent = long(folder)
+    return (parent.hasSuffix("\\") ? parent : parent + "\\") + name
   }
 
   static func set(_ folder: URL, isThere: Bool) throws {
