@@ -124,10 +124,10 @@ Later: approve with Windows Hello or a security key, once no other program can c
 
 ## v0.8.4 — Clearer approvals and everyday agent use
 
-- [ ] Show in each approval prompt which verified program asked, and say "unknown" when that cannot be verified
-- [ ] Show in `secret review` when the last backup was made and how many credentials changed since. It cannot know whether the file still exists
-- [ ] Let one agent rule cover all git worktrees of a repository, only if the user chooses it, checking the link from both the repository and the worktree
-- [ ] Add `secret version --check` to look for a newer release, only when the user runs it
+- [x] Show in each approval prompt which verified program asked, and say "unknown" when that cannot be verified
+- [x] Show in `secret review` when the last backup was made and how many credentials changed since. It cannot know whether the file still exists
+- [x] Let one agent rule cover all git worktrees of a repository, only if the user chooses it, checking the link from both the repository and the worktree
+- [x] Add `secret version --check` to look for a newer release, only when the user runs it
 
 ## v0.9.0 — Browser sign-in for agents
 

@@ -20,7 +20,7 @@ This is for a Mac. For Linux and Windows, see below: [Linux](#linux), [Windows](
 Download a release, check it and install it:
 
 ```sh
-version=0.8.3
+version=0.8.4
 file=secret-$version-macos-universal.tar.gz
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file"
 curl -fLO "https://github.com/prodigy4440/secret/releases/download/v$version/$file.sha256"
@@ -54,7 +54,7 @@ It needs systemd 250 or later and is tested on Ubuntu 24.04, Debian 13 and Fedor
 Choose one file:
 
 ```sh
-version=0.8.3
+version=0.8.4
 file=secret_${version}_$(dpkg --print-architecture).deb    # Debian and Ubuntu
 file=secret-$version-1.$(uname -m).rpm                      # Fedora
 file=secret-$version-linux-$(uname -m).tar.gz               # The portable archive
@@ -154,7 +154,7 @@ Windows is new in v0.8.3. Most commands work as on a Mac, and this section says 
 2. Download the installer from the [releases](https://github.com/prodigy4440/secret/releases) and check it, in PowerShell:
 
    ```powershell
-   $file = "secret-0.8.3-windows-x64.msi"      # Or secret-0.8.3-windows-arm64.msi for ARM
+   $file = "secret-0.8.4-windows-x64.msi"      # Or secret-0.8.4-windows-arm64.msi for ARM
    (Get-FileHash $file).Hash -eq (Get-Content "$file.sha256").Split(" ")[0]    # Has to say True
    gh attestation verify $file --repo prodigy4440/secret                       # Optional: GitHub built it from this repository
    ```
