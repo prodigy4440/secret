@@ -4,7 +4,7 @@ import WindowsCalls
 
 /// Which agent seems to have started this program, by the names of the programs above it. Any program can take
 /// such a name, or change another program of the same user. So this only keeps the rules of two honest agents
-/// apart, and every text says "agent not verified".
+/// apart, and every text marks the agent unverified.
 enum Agent {
   static func find(
     from process: Int32, among all: [Int32: win_process], file: (Int32) -> String? = Self.file

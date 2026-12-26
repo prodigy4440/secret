@@ -118,7 +118,7 @@ struct Agents {
         }
       }
       if failed, Words.agentVerified == false {
-        throw Denied("Agents cannot be verified here, so every prompt says \"agent not verified\"")
+        throw Denied("Agents cannot be verified here, so every prompt marks the agent unverified")
       }
       if failed { throw Denied("Unverified clients cannot call MCP tools") }
       return

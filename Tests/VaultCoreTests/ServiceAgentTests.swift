@@ -154,9 +154,9 @@ class ServiceAgentTests: ServiceTestCase {
   /// Only a Mac can tell which agent asks, so everywhere else each prompt says that nobody checked.
   func testPromptsSayWhatIsKnownAboutTheAgent() throws {
     #if os(macOS)
-      let agent = "codex"
+      let agent = "codex (verified)"
     #else
-      let agent = "codex (agent not verified)"
+      let agent = "codex (unverified)"
     #endif
     let read = try rule(.fetch), action = try rule(.action, action: restartAction())
     XCTAssertTrue(read.approval.hasPrefix("Allow \(agent) to read "), read.approval)

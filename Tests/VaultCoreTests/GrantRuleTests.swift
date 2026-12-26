@@ -35,6 +35,14 @@ final class GrantRuleTests: XCTestCase {
     }
   }
 
+  func testPromptsCarryTheAgentLabel() throws {
+    let rule = try samples.grant()
+    let label = Words.agent(rule.agent)
+    for text in [rule.approval, rule.usePrompt, rule.codePrompt, rule.actPrompt(""), rule.reviewText] {
+      XCTAssertTrue(text.contains(label), text)
+    }
+  }
+
   func testExpiryBoundaries() throws {
     let rule = try samples.grant()
     XCTAssertFalse(rule.active(at: start.addingTimeInterval(-1)))

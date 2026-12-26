@@ -718,7 +718,7 @@ final class ApproverTests: XCTestCase {
     person.type(right + "\r", after: "Passphrase: ")
     try approval.run()
     let shown = String(person.shown.dropFirst(before)), text = "GET https://a.example/me using app/token for "
-    XCTAssertEqual(shown.components(separatedBy: text + "codex (agent not verified)").count, 2, shown)
+    XCTAssertEqual(shown.components(separatedBy: text + "codex (unverified)").count, 2, shown)
     XCTAssertTrue(shown.contains("in /tmp/project"), shown)
     XCTAssertTrue(shown.contains("That was not the right passphrase."), shown)
     XCTAssertTrue(shown.hasSuffix("Approved. The agent gets the answer, for this one use.\r\n"), shown)
@@ -780,7 +780,7 @@ final class ApproverTests: XCTestCase {
     person.type(right + "\r", after: "Passphrase: ")
     try approval.run()
     let read = person.shown.components(separatedBy: "An agent asks for your approval:")[1]
-    XCTAssertTrue(read.contains("for claude (agent not verified)"), read)
+    XCTAssertTrue(read.contains("for claude (unverified)"), read)
     XCTAssertEqual(try client(other).send(.waiting), .done)
     XCTAssertEqual(try client(agent).send(.waiting), .notYet)
   }

@@ -2,7 +2,7 @@ import Foundation
 import VaultCore
 
 /// Which agent seems to have started this program. Linux has no signature of its maker, and any program can take
-/// its name. So this only keeps the rules of two honest agents apart, and every text says "agent not verified".
+/// its name. So this only keeps the rules of two honest agents apart, and every text marks the agent unverified.
 enum Agent {
   struct Ancestor {
     let name: String

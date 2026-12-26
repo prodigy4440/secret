@@ -60,8 +60,7 @@ final class AgentTests: HostTestCase {
       XCTAssertEqual(fetches.count, number)
     }
     let text = try XCTUnwrap(screen.questions.last?.text)
-    for part in ["An agent asks", "one use", "claude (agent not verified)", "app/site", site, workspace.path]
-    {
+    for part in ["An agent asks", "one use", "claude (unverified)", "app/site", site, workspace.path] {
       XCTAssertTrue(text.contains(part), "\(part) in \(text)")
     }
     XCTAssertTrue(eventually { screen.open == 0 && host.busy == 0 })
