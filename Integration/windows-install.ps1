@@ -354,28 +354,32 @@ $ProgressPreference = 'SilentlyContinue'
 Invoke-WebRequest -UseBasicParsing "https://github.com/prodigy4440/secret/releases/download/v0.8.3/$(Split-Path -Leaf $published)" -OutFile $published
 $hash = @{ arm64 = '875e4c3c587230c01117012d5185ed98a2ca73a4a892dfbbbdb4c7fd4dac0945'; x64 = '4ad55db49132d071509963bf0a795052b0f3826a5eb52882bdffe9a6d2d55597' }[$kind]
 if ((Get-FileHash $published).Hash -ne $hash) { throw 'This is not the published installer' }
-# TEMPORARY: from which moment on does it matter?
-foreach ($moment in 0, 1, 2, 3) {
-  $long = if ($moment -eq 3) { 45 } else { 3 }
-  $before = (Deleted-Later).Count
-  $reply = Msi "/i $published"
-  Result 'the published version installs' ($code -eq 0 -and (In-Use) -eq '0.8.3') "$reply, in use $(In-Use)"
+# From when Windows' installer has begun this change (1), or the removal of the earlier version in it (2). Until then,
+# it ends such programs. With !, each line is in its log at once.
+function Update-While-Looking([int]$begun, [int]$seconds) {
   Remove-Item "$env:TEMP\msi.txt"
-  if ($moment) {
-    $null = Look-When "$place\package\secret.exe" "@(Select-String -Path '$env:TEMP\msi.txt' -Pattern 'Doing action: InstallInitialize' -ErrorAction SilentlyContinue).Count -ge $(if ($moment -eq 2) { 2 } else { 1 })" $long
-  }
-  # With !, each line is in the log at once.
-  $reply = Msi "/i $newer" '/l*v!'
-  if ($moment) { Result "$moment another program looked at it meanwhile" ((Get-Content "$env:TEMP\looking.txt") -eq 'looks') '' }
-  Result "$moment the update works" ($code -eq 0 -and (Shown) -eq $later -and (In-Use) -eq $later -and (Running) -eq 3) "$reply, shown $(Shown), in use $(In-Use), $(Running) services"
-  Result "$moment Windows will not delete its files at the next start" ((Deleted-Later).Count -eq $before) "$before before, now: $(Deleted-Later)"
+  $script:one = Look-When "$place\package\secret.exe" "@(Select-String -Path '$env:TEMP\msi.txt' -Pattern 'Doing action: InstallInitialize' -ErrorAction SilentlyContinue).Count -ge $begun" $seconds
+  $script:reply = Msi "/i $newer" '/l*v!'
+  $script:looked = (Get-Content "$env:TEMP\looking.txt") -eq 'looks'
+}
+function State { "$reply, looked $looked, shown $(Shown), in use $(In-Use), $(Running) services, deleted later: $(Deleted-Later)" }
+$reply = Msi "/i $published"
+Result 'the published version installs' ($code -eq 0 -and (In-Use) -eq '0.8.3') $reply
+Update-While-Looking 1 600
+Result 'an update fails if the other program never lets go' ($code -eq 1603 -and $looked) (State)
+$reply = Run "$place\package\secret.exe" '--version'
+Result 'and nothing has changed' ($reply -eq 'secret 0.8.3' -and (Shown) -eq '0.8.3' -and (In-Use) -eq '0.8.3' -and (Running) -eq 3 -and -not (Deleted-Later)) (State)
+$one.Kill()
+foreach ($begun in 1, 2) {
+  $reply = Msi "/i $published"
+  Update-While-Looking $begun 3
+  Result "an update waits if it lets go ($begun)" ($code -eq 0 -and $looked -and (Shown) -eq $later -and (In-Use) -eq $later -and (Running) -eq 3) (State)
+  Result 'and Windows deletes none of its files at the next start' (-not (Deleted-Later)) (State)
   $reply = Run "$place\package\secret.exe" '--version'
-  Result "$moment they are the new ones" ($reply -eq "secret $later") $reply
-  Select-String -Path "$env:TEMP\msi.txt" -Pattern 'Doing action: (Install(Validate|Initialize|Files|Finalize)|Remove(Files|Existing))|Info 1|1903|Disallowing|RestartManager|RESTART MANAGER|in use|returning \d+|Executing op: File(Remove|Copy).*secret\.exe' | Select-Object -First 90 | ForEach-Object { "    msi $($_.Line)" }
-  if ($moment -eq 3) { "    package: $((Get-Item "$place\package\secret.exe").Length), pending: $(((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations) -join ' | '), $(Reason)"; Start-Sleep 45 }
-  Start-Sleep 4
+  Result 'which are the new ones' ($reply -eq "secret $later") $reply
+  Until { $one.HasExited }
   $reply = Msi "/x $newer"
-  Result "$moment it is removed" ($code -eq 0 -and (Gone)) $reply
+  Result 'it is removed' ($code -eq 0 -and (Gone)) $reply
 }
 if ($script:failures) { throw "$($script:failures) checks failed" }
 Write-Output 'All checks passed.'
