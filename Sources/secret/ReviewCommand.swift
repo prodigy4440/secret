@@ -59,6 +59,12 @@ struct Review {
   var vault = Vault.ready
   /// Only if that is too short ago to tell what is unused.
   private(set) var recordedSince: Date?
+  /// When a backup was last made, read from the audit log. Advisory: the log can be edited or cleared.
+  var lastBackup: Date?
+  /// Vault credentials changed after `lastBackup`. Login-Keychain ones have no dates to compare.
+  private(set) var changedSinceBackup = 0
+  /// Whether there is anything to back up, so the review stays quiet when there is not.
+  var hasCredentials = false
 
   init(now: Date, calendar: Calendar = Calendar(identifier: .gregorian)) {
     self.now = now
@@ -140,6 +146,27 @@ struct Review {
     recordedSince = entries.compactMap(\.since).min().map(Self.date).flatMap { isLongAgo($0) ? nil : $0 }
   }
 
+  /// Records the last backup and counts the vault credentials changed since then.
+  mutating func noteBackup(_ date: Date?, changedAmong entries: [IsolatedEntry]) {
+    lastBackup = date
+    changedSinceBackup =
+      date.map { since in entries.filter { $0.mode != nil && Self.date($0.modified) > since }.count } ?? 0
+  }
+
+  /// The newest `backup` that succeeded, from audit-log bytes. The log is untrusted, so this is advisory.
+  static func lastBackupTime(in history: Data) -> Date? {
+    let parser = ISO8601DateFormatter()
+    var latest: Date?
+    for line in String(decoding: history, as: UTF8.self).split(separator: "\n") {
+      let parts = line.split(separator: " ").map(String.init)
+      guard parts.count >= 4, parts[1] == "backup", parts.last == "success",
+        let when = parser.date(from: parts[0])
+      else { continue }
+      if latest.map({ when > $0 }) ?? true { latest = when }
+    }
+    return latest
+  }
+
   /// `names` has every credential in both places. It is nil if some could not be read, because then
   /// nobody knows whether one is missing.
   mutating func add(
@@ -217,6 +244,17 @@ struct Review {
     }
     if parts.isEmpty { parts.append(["Nothing needs attention"]) }
     if let recordedSince { parts.append(["Last use is known only since " + text(recordedSince)]) }
+    if hasCredentials {
+      if let lastBackup {
+        var line = "Last backup on " + text(lastBackup)
+        if changedSinceBackup > 0 {
+          line += ", \(changedSinceBackup) credential\(changedSinceBackup == 1 ? "" : "s") changed since"
+        }
+        parts.append([line])
+      } else {
+        parts.append(["No backup recorded. Run secret backup to make one."])
+      }
+    }
     let notes = [loginText, vaultText].compactMap { $0 }
     if !notes.isEmpty { parts.append(notes) }
     return Array(parts.joined(separator: [""]))
@@ -280,6 +318,7 @@ struct Review {
 extension Review: Encodable {
   private enum CodingKeys: CodingKey {
     case access, dates, unused, unreadable, loginCredentials, vault, recordedSince
+    case lastBackup, changedSinceBackup
   }
 
   func encode(to encoder: Encoder) throws {
@@ -291,6 +330,8 @@ extension Review: Encodable {
     try all.encodeIfPresent(loginCredentials, forKey: .loginCredentials)
     try all.encode(vault, forKey: .vault)
     try all.encodeIfPresent(recordedSince?.formatted(.iso8601), forKey: .recordedSince)
+    try all.encodeIfPresent(lastBackup?.formatted(.iso8601), forKey: .lastBackup)
+    if lastBackup != nil { try all.encode(changedSinceBackup, forKey: .changedSinceBackup) }
   }
 }
 
@@ -331,6 +372,7 @@ extension Places {
     let local = localAccess(&review)
 
     var isolated: [AccessRule] = []
+    var foundEntries: [IsolatedEntry] = []
     var names = Set<String>()
     var isReady = false
     do {
@@ -363,6 +405,7 @@ extension Places {
     if isReady {
       do {
         let found = try entries()
+        foundEntries = found
         let damaged = try damagedEntries()
         review.add(found)
         names.formUnion(found.map(\.name) + damaged.compactMap(\.name))
@@ -377,6 +420,8 @@ extension Places {
     }
     review.add(local, isolated: false, names: isComplete ? names : nil)
     review.add(isolated, isolated: true, names: isComplete ? names : nil)
+    review.hasCredentials = (review.loginCredentials ?? 0) > 0 || !foundEntries.isEmpty
+    review.noteBackup(Review.lastBackupTime(in: (try? history()) ?? Data()), changedAmong: foundEntries)
     return review
   }
 
