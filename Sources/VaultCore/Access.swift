@@ -51,11 +51,13 @@ package struct AccessRule: Codable, Hashable {
   // Grants written by v0.4.0 have no dates and never expire.
   package let created: Date?
   package let expires: Date?
+  // Set only when the grant was allowed with --repo: the repository it covers, by common-dir identity.
+  package let repoScope: RepoScope?
 
   package init(
     id: UUID, agent: Client, workspace: Workspace, name: String, url: String?, minutes: Int,
     kind: Kind? = nil, fields: FieldList? = nil, action: Action? = nil, created: Date? = nil,
-    expires: Date? = nil
+    expires: Date? = nil, repoScope: RepoScope? = nil
   ) {
     self.id = id
     self.agent = agent
@@ -68,6 +70,7 @@ package struct AccessRule: Codable, Hashable {
     self.action = action
     self.created = created
     self.expires = expires
+    self.repoScope = repoScope
   }
 
   package func active(at now: Date) -> Bool {
@@ -123,12 +126,12 @@ package enum GrantFormat {
   }
   private static let oldKeys: Set = ["id", "agent", "workspace", "name", "url", "minutes"]
   private static let newKeys = oldKeys.union([
-    "kind", "fields", "action", "created", "expires",
+    "kind", "fields", "action", "created", "expires", "repoScope",
   ])
 
   package static func encode(_ rule: AccessRule) throws -> Data {
     guard rule.created != nil, rule.expires != nil else { throw Failure("New grants must expire") }
-    return try JSONEncoder().encode(Envelope(version: 2, grant: rule))
+    return try JSONEncoder().encode(Envelope(version: 3, grant: rule))
   }
 
   /// Whether a file that cannot be used now could still allow access to `name`, for example with a newer
@@ -154,7 +157,9 @@ package enum GrantFormat {
       Set(grant.keys).isSubset(of: newKeys)
     else { throw Failure("Unknown grant setting") }
     let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-    guard envelope.version == 2, envelope.grant.created != nil, envelope.grant.expires != nil else {
+    guard envelope.version == 2 || envelope.version == 3, envelope.grant.created != nil,
+      envelope.grant.expires != nil
+    else {
       throw Failure("Unsupported grant")
     }
     return envelope.grant

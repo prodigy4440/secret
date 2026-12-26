@@ -95,6 +95,30 @@ final class GrantTests: XCTestCase {
     XCTAssertEqual(try file.rules(), [rule])
   }
 
+  func testRepoScopeRoundTripsAndV2DecodesAsNil() throws {
+    func withRepo(_ r: AccessRule, _ s: RepoScope) -> AccessRule {
+      AccessRule(
+        id: r.id, agent: r.agent, workspace: r.workspace, name: r.name, url: r.url, minutes: r.minutes,
+        kind: r.kind, fields: r.fields, action: r.action, created: r.created, expires: r.expires,
+        repoScope: s)
+    }
+    let scope = RepoScope(path: "/repo/.git", device: 1, inode: 300)
+    let scoped = withRepo(try samples.grant(), scope)
+    let data = try GrantFormat.encode(scoped)
+    XCTAssertTrue(
+      String(decoding: data, as: UTF8.self).contains("\"version\":3"), String(decoding: data, as: UTF8.self))
+    XCTAssertEqual(try GrantFormat.decode(data), scoped)
+    XCTAssertEqual(try GrantFormat.decode(data).repoScope, scope)
+
+    // A v2 grant (no repoScope) still decodes, with repoScope nil.
+    let plain = try samples.grant()
+    let v2Json = String(decoding: try GrantFormat.encode(plain), as: UTF8.self)
+      .replacingOccurrences(of: "\"version\":3", with: "\"version\":2")
+    let decoded = try GrantFormat.decode(Data(v2Json.utf8))
+    XCTAssertNil(decoded.repoScope)
+    XCTAssertEqual(decoded, plain)
+  }
+
   func testV040GrantStillWorksWithoutExpiry() throws {
     for (url, kind) in [(nil, AccessRule.Kind.metadata), ("https://example.invalid", .check)] {
       let old = GrantV040(
@@ -140,7 +164,7 @@ final class GrantTests: XCTestCase {
 
   func testUnknownContentRefusedNamingTheFile() throws {
     let changes: [(inout [String: Any]) -> Void] = [
-      { $0["version"] = 3 }, { $0["version"] = true }, { $0["extra"] = 1 },
+      { $0["version"] = 4 }, { $0["version"] = true }, { $0["extra"] = 1 },
       { json in
         var inner = json["grant"] as! [String: Any]
         inner["limit"] = 1
