@@ -70,7 +70,23 @@ struct ProfileCheck: Encodable {
 }
 
 // Only preflight commands consume --json. Forward child arguments unchanged to run.
-func preflight(_ input: [String], store: Store, places: Places) throws -> Int32? {
+/// Looks for a newer release. Returns the latest tag, or the reason it could not look. Only a Mac makes
+/// the request; elsewhere the command points at the releases page instead of reaching the network here.
+func checkForUpdate() async -> (latest: String?, reason: String?) {
+  #if os(macOS)
+    guard Web.isSafe() else {
+      return (nil, "cannot check for updates (proxy or certificate settings in effect)")
+    }
+    guard let data = try? await Web.publicGet(ReleaseCheck.url),
+      let tag = ReleaseCheck.latest(using: { _ in data })
+    else { return (nil, "could not check for updates right now") }
+    return (tag, nil)
+  #else
+    return (nil, "check the latest release at \(ReleaseCheck.releasesPage)")
+  #endif
+}
+
+func preflight(_ input: [String], store: Store, places: Places) async throws -> Int32? {
   guard let command = input.first,
     ["doctor", "list", "search", "exists", "validate", "review", "version", "--version"].contains(command)
   else { return nil }
@@ -80,6 +96,13 @@ func preflight(_ input: [String], store: Store, places: Places) throws -> Int32?
   switch (command, args.count) {
   case ("version", 0), ("--version", 0):
     if json { try emitJSON(["version": version]) } else { print("secret \(version)") }
+  case ("version", 1) where args.first == "--check":
+    let (latest, reason) = await checkForUpdate()
+    if json {
+      try emitJSON(ReleaseCheck.report(current: version, latest: latest))
+    } else {
+      print(ReleaseCheck.describe(current: version, latest: latest, reason: reason))
+    }
   case ("review", 0) where !store.native:
     let review = places.review()
     if json { try emitJSON(review) } else { print(review.lines().joined(separator: "\n")) }

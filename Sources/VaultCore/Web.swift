@@ -47,7 +47,7 @@ extension Web {
   ]
 
   /// Always true on a Mac, which obeys none of them.
-  static func isSafe(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+  package static func isSafe(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
     #if canImport(FoundationNetworking)
       return refusedVariables.isDisjoint(with: environment.keys.map { $0.lowercased() })
     #else

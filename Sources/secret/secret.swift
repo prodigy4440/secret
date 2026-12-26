@@ -26,7 +26,7 @@ let usage = """
   \(mac("secret agents verify                  Verify installed MCP client signatures"))\
   secret agents list [--json]           Check PATH and skill files
   secret agents install [AGENT...]      Link selected or detected skills
-  secret doctor | version               Optional trailing --json
+  secret doctor | version [--check]     Optional trailing --json
   secret exists NAME | validate PROFILE Optional trailing --json
   secret generate NAME [LENGTH]         Create only, default 32 characters
   secret edit NAME --description TEXT
@@ -206,7 +206,7 @@ struct CLI {
   static func execute(_ args: [String], store: Store) async throws {
     let places = Places(store)
     defer { places.mentionAlerts() }
-    if let status = try preflight(args, store: store, places: places) {
+    if let status = try await preflight(args, store: store, places: places) {
       places.mentionNotices()
       exit(status)
     }
